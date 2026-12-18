@@ -1,0 +1,15 @@
+/target
+*.db
+*.db-*
+stars.db*
+/anchors
+/reference
+/session_logs
+/ux_audit_screenshots
+/.git
+/.github
+/scripts
+/scenarios
+*.md
+*.log
+.env*
