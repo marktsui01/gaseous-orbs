@@ -725,8 +725,17 @@ fn ensure_battle_summary_for_turn(
     Ok(summary)
 }
 
+/// Expected SQLite `PRAGMA user_version` for this server release.
+/// Bump this constant whenever persisted SQL tables/columns or serialized JSON
+/// state require an external migration (see `MIGRATIONS.md`).
+pub const SCHEMA_VERSION: i32 = 1;
+
 impl Db {
     pub fn open(path: &str) -> Result<Self, String> {
+        Self::open_with_expected_version(path, SCHEMA_VERSION)
+    }
+
+    fn open_with_expected_version(path: &str, expected_version: i32) -> Result<Self, String> {
         let conn = if path == ":memory:" {
             Connection::open_in_memory().map_err(|e| format!("Failed to open memory db: {}", e))?
         } else {
@@ -736,6 +745,57 @@ impl Db {
             "
             PRAGMA foreign_keys = ON;
             PRAGMA busy_timeout = 5000;
+            ",
+        )
+        .map_err(|e| format!("Failed to configure sqlite pragmas: {}", e))?;
+
+        let user_version: i32 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|e| format!("Failed to read PRAGMA user_version: {}", e))?;
+        let has_existing_tables: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("Failed to inspect sqlite_master: {}", e))?;
+
+        let mut stamp_version = false;
+        if has_existing_tables {
+            if !has_column(&conn, "games", "owner_user_id")? {
+                return Err(
+                    "Database schema is missing games.owner_user_id; run scripts/migrate_multiuser.py before starting the server"
+                        .to_string(),
+                );
+            }
+            if !has_column(&conn, "games", "mode")?
+                || has_column(&conn, "games", "human_empire_id")?
+            {
+                return Err(
+                    "Database schema is pre-multiplayer; run scripts/migrate_multiplayer.py before starting the server"
+                        .to_string(),
+                );
+            }
+            if user_version == 0 && expected_version == 1 {
+                // One-time bootstrap stamp for v1 databases created before PRAGMA user_version tracking.
+                stamp_version = true;
+            } else if user_version != expected_version {
+                return Err(format!(
+                    "Database schema version mismatch: database has PRAGMA user_version = {}, but server requires SCHEMA_VERSION = {}. Follow MIGRATIONS.md to back up and migrate the database before starting the server.",
+                    user_version, expected_version
+                ));
+            }
+        } else if user_version != 0 && user_version != expected_version {
+            return Err(format!(
+                "Database schema version mismatch: empty database has PRAGMA user_version = {}, but server requires SCHEMA_VERSION = {}. Follow MIGRATIONS.md.",
+                user_version, expected_version
+            ));
+        } else if user_version == 0 {
+            stamp_version = true;
+        }
+
+        conn.execute_batch(
+            "
             CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 username TEXT NOT NULL,
@@ -804,19 +864,6 @@ impl Db {
         )
         .map_err(|e| format!("Failed to initialize sqlite schema: {}", e))?;
 
-        if !has_column(&conn, "games", "owner_user_id")? {
-            return Err(
-                "Database schema is missing games.owner_user_id; run scripts/migrate_multiuser.py before starting the server"
-                    .to_string(),
-            );
-        }
-        if !has_column(&conn, "games", "mode")? || has_column(&conn, "games", "human_empire_id")? {
-            return Err(
-                "Database schema is pre-multiplayer; run scripts/migrate_multiplayer.py before starting the server"
-                    .to_string(),
-            );
-        }
-
         conn.execute_batch(
             "
             CREATE INDEX IF NOT EXISTS idx_games_owner ON games(owner_user_id, updated_at DESC, id DESC);
@@ -832,9 +879,23 @@ impl Db {
         )
         .map_err(|e| format!("Failed to create sqlite indexes: {}", e))?;
 
+        if stamp_version {
+            conn.execute_batch(&format!("PRAGMA user_version = {};", expected_version))
+                .map_err(|e| format!("Failed to stamp PRAGMA user_version: {}", e))?;
+        }
+
         Ok(Self {
             conn: Mutex::new(conn),
         })
+    }
+
+    pub fn schema_version(&self) -> Result<i32, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "DB lock poisoned".to_string())?;
+        conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|e| format!("Read PRAGMA user_version error: {}", e))
     }
 
     pub fn create_user(
@@ -2760,6 +2821,71 @@ mod tests {
         };
         assert!(err2.contains("migrate_multiplayer.py"));
         let _ = std::fs::remove_file(&pre_mp_path);
+    }
+
+    #[test]
+    fn db_schema_version_stamps_v1_and_rejects_mismatched_versions() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = format!("/tmp/stars_schema_ver_{}.db", ts);
+
+        // 1. Brand-new DB stamps PRAGMA user_version = SCHEMA_VERSION (1).
+        {
+            let db = Db::open(&path).unwrap();
+            assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+            db.create_user("tunky", "tunky", "hash_tunky").unwrap();
+        }
+
+        // 2. Existing valid v1 DB with user_version = 0 (created before user_version tracking)
+        //    is stamped to 1 automatically when SCHEMA_VERSION == 1, preserving existing rows.
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("PRAGMA user_version = 0;").unwrap();
+        }
+        {
+            let db = Db::open(&path).unwrap();
+            assert_eq!(db.schema_version().unwrap(), 1);
+            assert!(db.find_user_by_token_hash("hash_tunky").unwrap().is_some());
+        }
+
+        // 3. Future server expecting SCHEMA_VERSION = 2 rejects an unmigrated v1 DB (and also
+        //    rejects an unstamped user_version = 0 DB with existing tables).
+        let err_v2_from_v1 = match Db::open_with_expected_version(&path, 2) {
+            Ok(_) => panic!("expected v2 server to reject unmigrated v1 db"),
+            Err(e) => e,
+        };
+        assert!(err_v2_from_v1.contains("user_version = 1"));
+        assert!(err_v2_from_v1.contains("SCHEMA_VERSION = 2"));
+        assert!(err_v2_from_v1.contains("MIGRATIONS.md"));
+
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("PRAGMA user_version = 0;").unwrap();
+        }
+        let err_v2_from_v0 = match Db::open_with_expected_version(&path, 2) {
+            Ok(_) => panic!("expected v2 server to reject unstamped existing db"),
+            Err(e) => e,
+        };
+        assert!(err_v2_from_v0.contains("user_version = 0"));
+        assert!(err_v2_from_v0.contains("SCHEMA_VERSION = 2"));
+
+        // 4. Older server expecting SCHEMA_VERSION = 1 rejects a newer v2 DB (rollback guard).
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("PRAGMA user_version = 2;").unwrap();
+        }
+        let err_v1_from_v2 = match Db::open(&path) {
+            Ok(_) => panic!("expected v1 server to reject newer v2 db"),
+            Err(e) => e,
+        };
+        assert!(err_v1_from_v2.contains("user_version = 2"));
+        assert!(err_v1_from_v2.contains("SCHEMA_VERSION = 1"));
+
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

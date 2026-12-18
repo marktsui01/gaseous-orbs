@@ -40,7 +40,7 @@ cargo build --bin server && node scripts/e2e_playtest.mjs
 - `crates/sim_cli`: Headless simulation CLI (battle showcase, deterministic sweeps, tournament matrix runner, and `ai_worker` subprocess binary).
 - `web/`: Zero-build ES module Web UI (interactive Starmap canvas, Planet & Fleet panels, Custom Race Wizard, Hull & Starbase Designer, Tech Tree, Empire Reports, `10×10` VCR Battle Viewer, and Multiplayer Lobby / Turn-DAG controls).
 
-See [DESIGN.md](./DESIGN.md) for the full roadmap and math specification.
+See [DESIGN.md](./DESIGN.md) for the full roadmap and math specification, and [MIGRATIONS.md](./MIGRATIONS.md) for the SQLite `SCHEMA_VERSION` policy and Fly.io migration runbook.
 
 ## Acknowledgments
 Inspired by ***Stars!*** (1995), created by **Jeff Johnson** and **Jeff McBride** (Mare Crisium, LLC), with special thanks to the authors of the community-written ***Stars! Strategy Guide*** (1999, Mare Crisium, LLC / `rec.computer.games.stars!`), whose deep breakdowns of classic mechanics, ship design, and empire strategy helped shape both the simulation rules and AI behavior.
