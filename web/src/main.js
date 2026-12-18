@@ -241,15 +241,16 @@ const els = {
   accountSavedList: document.getElementById("account-saved-list"),
   gamesRaceWizardHost: document.getElementById("games-race-wizard-host"),
   raceWizardRoot: document.getElementById("race-wizard-root"),
-  newMpHumans: document.getElementById("new-mp-humans"),
   btnCreateMpLobby: document.getElementById("btn-create-mp-lobby"),
   joinInviteCode: document.getElementById("join-invite-code"),
   btnJoinLobby: document.getElementById("btn-join-lobby"),
   lobbyTitle: document.getElementById("lobby-title"),
+  lobbyInviteRow: document.getElementById("lobby-invite-row"),
   lobbyInviteCode: document.getElementById("lobby-invite-code"),
   btnLobbyCopyCode: document.getElementById("btn-lobby-copy-code"),
   lobbyStatusNote: document.getElementById("lobby-status-note"),
   lobbyTeamsSummary: document.getElementById("lobby-teams-summary"),
+  btnLobbyAddHuman: document.getElementById("btn-lobby-add-human"),
   btnLobbyAddSeat: document.getElementById("btn-lobby-add-seat"),
   lobbySeatsList: document.getElementById("lobby-seats-list"),
   lobbyMyRaceLabel: document.getElementById("lobby-my-race-label"),
@@ -2219,12 +2220,14 @@ async function refreshSavedGamesList() {
         const isMp = g.mode === "multi";
         const isLobby = g.status === "lobby";
         const badge = isLobby
-          ? `<span class="badge badge-warn">Lobby ${g.filled_human_count}/${g.human_count}</span>`
+          ? g.human_count === 1
+            ? `<span class="badge badge-info">Custom Setup</span>`
+            : `<span class="badge badge-warn">Lobby ${g.filled_human_count}/${g.human_count}</span>`
           : isMp
             ? `<span class="badge">${g.status === "finished" ? "MP Done" : `MP ${g.submitted_count}/${g.human_count}`}</span>`
             : "";
         const actionBtn = isLobby
-          ? `<button class="btn btn-sm btn-primary" data-open-lobby="${g.id}">Open Lobby</button>`
+          ? `<button class="btn btn-sm btn-primary" data-open-lobby="${g.id}">${g.human_count === 1 ? "Open Setup" : "Open Lobby"}</button>`
           : `<button class="btn btn-sm btn-primary" data-load-gid="${g.id}">Load</button>`;
         const delBtn =
           g.is_host !== false
@@ -2457,16 +2460,63 @@ function setLobbyError(msg = "") {
   els.lobbyError.classList.toggle("hidden", !msg);
 }
 
+const AI_STANDARD_STRATEGIES = [
+  { value: "Passive", label: "Passive" },
+  { value: "Easy", label: "Easy" },
+  { value: "Standard", label: "Standard" },
+  { value: "Hard", label: "Hard" },
+  { value: "Expert", label: "Expert" },
+];
+
+const AI_CHEESE_STRATEGIES = [
+  { value: "FrigateRush", label: "Frigate Rush" },
+  { value: "EcoTurtle", label: "Eco Turtle" },
+  { value: "PacketSpam", label: "Packet Spam (PP)" },
+  { value: "MineWall", label: "Mine Wall (SD)" },
+];
+
+const AI_RACE_PRESET_OPTIONS = [
+  { value: "random", label: "Random" },
+  { value: "Joat", label: "JOAT" },
+  { value: "He", label: "HE" },
+  { value: "Ss", label: "SS" },
+  { value: "Wm", label: "WM" },
+  { value: "Ca", label: "CA" },
+  { value: "Is", label: "IS" },
+  { value: "Sd", label: "SD" },
+  { value: "Pp", label: "PP" },
+  { value: "It", label: "IT" },
+  { value: "Ar", label: "AR" },
+];
+
+function formatAiStrategyLabel(val) {
+  const all = [...AI_STANDARD_STRATEGIES, ...AI_CHEESE_STRATEGIES];
+  const hit = all.find((x) => x.value === val);
+  return hit ? hit.label : String(val || "Standard");
+}
+
+function lockedPrtForAiStrategy(val) {
+  if (val === "PacketSpam") return "Pp";
+  if (val === "MineWall") return "Sd";
+  return null;
+}
+
 function renderLobbyModal() {
   const lobby = state.lobbyState;
   if (!lobby) return;
+  const humanSeats = lobby.seats.filter((s) => s.is_human);
+  const isMultiHuman = humanSeats.length >= 2;
   if (els.lobbyTitle) {
-    els.lobbyTitle.textContent = `Multiplayer Lobby — ${lobby.name}`;
+    els.lobbyTitle.textContent = isMultiHuman
+      ? `Multiplayer Lobby — ${lobby.name}`
+      : `Custom Game — ${lobby.name}`;
+  }
+  if (els.lobbyInviteRow) {
+    els.lobbyInviteRow.classList.toggle("hidden", !isMultiHuman);
   }
   if (els.lobbyInviteCode) {
     els.lobbyInviteCode.textContent = lobby.invite_code || "—";
   }
-  const humanSeats = lobby.seats.filter((s) => s.is_human);
   const filledHumans = humanSeats.filter((s) => s.user_id != null).length;
   const readyHumans = humanSeats.filter((s) => s.empire_id === 1 || s.ready).length;
   const teamGroups = new Map();
@@ -2481,7 +2531,9 @@ function renderLobbyModal() {
   const sortedTeams = [...teamGroups.entries()].sort((a, b) => a[0] - b[0]);
   const distinctTeams = sortedTeams.length;
   if (els.lobbyStatusNote) {
-    els.lobbyStatusNote.textContent = `${filledHumans}/${humanSeats.length} humans joined • ${readyHumans}/${humanSeats.length} ready • ${distinctTeams} team${distinctTeams === 1 ? "" : "s"}`;
+    els.lobbyStatusNote.textContent = isMultiHuman
+      ? `${filledHumans}/${humanSeats.length} humans joined • ${readyHumans}/${humanSeats.length} ready • ${distinctTeams} team${distinctTeams === 1 ? "" : "s"}`
+      : `Solo Custom Game • ${lobby.seats.length} empires • ${distinctTeams} team${distinctTeams === 1 ? "" : "s"}`;
   }
   if (els.lobbyTeamsSummary) {
     const groupsTxt = sortedTeams
@@ -2492,6 +2544,9 @@ function renderLobbyModal() {
         ? `Teams (${distinctTeams}): ${groupsTxt} — assign at least 2 distinct teams to start`
         : `Teams (${distinctTeams}): ${groupsTxt}`;
     els.lobbyTeamsSummary.classList.toggle("is-warn", distinctTeams < 2);
+  }
+  if (els.btnLobbyAddHuman) {
+    els.btnLobbyAddHuman.classList.toggle("hidden", !lobby.is_host || lobby.seats.length >= 16);
   }
   if (els.btnLobbyAddSeat) {
     els.btnLobbyAddSeat.classList.toggle("hidden", !lobby.is_host || lobby.seats.length >= 16);
@@ -2521,7 +2576,6 @@ function renderLobbyModal() {
   }
 
   if (els.lobbySeatsList) {
-    const diffs = ["Passive", "Easy", "Standard", "Hard", "Expert"];
     const maxTeamOpt = Math.min(
       16,
       Math.max(8, lobby.seats.length, ...lobby.seats.map((seat) => Number(seat.team_id) || 1))
@@ -2529,6 +2583,9 @@ function renderLobbyModal() {
     els.lobbySeatsList.innerHTML = lobby.seats
       .map((s) => {
         const isSelf = s.empire_id === lobby.viewer_empire_id;
+        const lockedPrt = !s.is_human ? lockedPrtForAiStrategy(s.ai_difficulty) : null;
+        const aiRaceVal = lockedPrt || s.race?.prt || "random";
+        const aiRaceLabel = aiRaceVal === "random" ? "Random" : aiRaceVal.toUpperCase();
         const roleBadge = s.is_human
           ? `<span class="badge ${s.user_id != null ? "badge-ok" : "badge-warn"}">${s.empire_id === 1 ? "Host" : "Human"}</span>`
           : `<span class="badge">AI</span>`;
@@ -2536,11 +2593,13 @@ function renderLobbyModal() {
           ? s.username
             ? `<strong>${escHtml(s.username)}</strong>`
             : `<span class="muted">Open Slot (waiting for join)</span>`
-          : `<span class="muted">AI Commander (${escHtml(s.ai_difficulty)})</span>`;
+          : `<span class="muted">AI Commander (${escHtml(formatAiStrategyLabel(s.ai_difficulty))})</span>`;
         const raceTxt =
           s.is_human && s.race
             ? `<span class="badge">${escHtml(s.race.prt)}</span>`
-            : "";
+            : !s.is_human && !lobby.is_host
+              ? `<span class="badge">${escHtml(aiRaceLabel)}</span>`
+              : "";
         const readyBadge = s.is_human
           ? s.ready || s.empire_id === 1
             ? `<span class="badge badge-ok">Ready</span>`
@@ -2566,19 +2625,24 @@ function renderLobbyModal() {
             const toggleBtn = canToggleRole
               ? `<button type="button" class="btn btn-sm btn-secondary" data-seat-toggle="${s.empire_id}" data-next-human="${s.is_human ? "0" : "1"}">${s.is_human ? "Make AI" : "Make Human"}</button>`
               : "";
+            const raceTitle = lockedPrt
+              ? `Locked to ${lockedPrt.toUpperCase()} for ${formatAiStrategyLabel(s.ai_difficulty)}`
+              : "Choose AI race preset or Random (distinct PRTs from seed)";
+            const raceSel = !s.is_human
+              ? `<select class="input-sm" data-seat-ai-race="${s.empire_id}" aria-label="AI Race for Seat ${s.empire_id}" title="${escHtml(raceTitle)}" ${lockedPrt ? "disabled" : ""}>${AI_RACE_PRESET_OPTIONS.map((r) => `<option value="${r.value}" ${aiRaceVal === r.value ? "selected" : ""}>${r.label}</option>`).join("")}</select>`
+              : "";
             const diffSel = !s.is_human
-              ? `<select class="input-sm" data-seat-diff="${s.empire_id}" aria-label="AI Difficulty for Seat ${s.empire_id}">${diffs.map((d) => `<option value="${d}" ${s.ai_difficulty === d ? "selected" : ""}>${d}</option>`).join("")}</select>`
+              ? `<select class="input-sm" data-seat-diff="${s.empire_id}" aria-label="AI Strategy for Seat ${s.empire_id}"><optgroup label="Difficulty">${AI_STANDARD_STRATEGIES.map((d) => `<option value="${d.value}" ${s.ai_difficulty === d.value ? "selected" : ""}>${d.label}</option>`).join("")}</optgroup><optgroup label="Cheese Strategies">${AI_CHEESE_STRATEGIES.map((c) => `<option value="${c.value}" ${s.ai_difficulty === c.value ? "selected" : ""}>${c.label}</option>`).join("")}</optgroup></select>`
               : "";
             const kickBtn =
               s.is_human && s.user_id != null
                 ? `<button type="button" class="btn btn-sm btn-danger" data-seat-kick="${s.empire_id}">Kick</button>`
                 : "";
-            const canRemove =
-              lobby.seats.length > 2 && (!s.is_human || humanSeats.length > 2);
+            const canRemove = lobby.seats.length > 2;
             const removeBtn = canRemove
               ? `<button type="button" class="btn btn-sm btn-danger" data-seat-remove="${s.empire_id}">Remove</button>`
               : "";
-            hostBtns = `<div class="lobby-seat-actions">${teamSel}${diffSel}${toggleBtn}${kickBtn}${removeBtn}</div>`;
+            hostBtns = `<div class="lobby-seat-actions">${teamSel}${raceSel}${diffSel}${toggleBtn}${kickBtn}${removeBtn}</div>`;
           }
         }
 
@@ -3805,9 +3869,9 @@ function wireMpControls() {
       const universe_density = document.getElementById("new-game-density")?.value || "normal";
       const name_theme = document.getElementById("new-game-name-theme")?.value || "astronomical";
       const num_planets = Number(document.getElementById("new-game-planets").value || 96);
-      const num_humans = Math.max(2, Math.min(16, Number(els.newMpHumans?.value || 2)));
-      const rawEmpires = Number(document.getElementById("new-game-empires").value || num_humans);
-      const num_empires = Math.max(num_humans, Math.min(16, rawEmpires));
+      const num_humans = 1;
+      const rawEmpires = Number(document.getElementById("new-game-empires").value || 2);
+      const num_empires = Math.max(2, Math.min(16, rawEmpires));
       const ai_difficulty = document.getElementById("new-game-ai-difficulty")?.value || "standard";
       try {
         try { await flushPendingOrders(); } catch {}
@@ -3827,7 +3891,7 @@ function wireMpControls() {
         renderLobbyModal();
         openModal("modal-lobby");
         startLobbyPolling();
-        toast(`Lobby created! Invite code: ${lobby.invite_code}`);
+        toast("Custom game setup created!");
       } catch (err) {
         toast(err.message, true);
       }
@@ -3894,6 +3958,17 @@ function wireMpControls() {
     return run;
   }
 
+  els.btnLobbyAddHuman?.addEventListener("click", () => {
+    const gameId = state.lobbyState?.game_id;
+    if (!gameId) return;
+    enqueueLobbyMutation(async () => {
+      state.lobbyState = await api.updateLobbySeat(gameId, {
+        action: "add",
+        is_human: true,
+      });
+    });
+  });
+
   els.btnLobbyAddSeat?.addEventListener("click", () => {
     const gameId = state.lobbyState?.game_id;
     if (!gameId) return;
@@ -3939,8 +4014,9 @@ function wireMpControls() {
     const gameId = state.lobbyState?.game_id;
     if (!gameId) return;
     const diffSel = e.target.closest("[data-seat-diff]");
+    const raceSel = e.target.closest("[data-seat-ai-race]");
     const teamSel = e.target.closest("[data-seat-team]");
-    if (!diffSel && !teamSel) return;
+    if (!diffSel && !raceSel && !teamSel) return;
 
     const payload = diffSel
       ? {
@@ -3948,11 +4024,17 @@ function wireMpControls() {
           empire_id: Number(diffSel.dataset.seatDiff),
           ai_difficulty: diffSel.value,
         }
-      : {
-          action: "configure",
-          empire_id: Number(teamSel.dataset.seatTeam),
-          team_id: Number(teamSel.value),
-        };
+      : raceSel
+        ? {
+            action: "configure",
+            empire_id: Number(raceSel.dataset.seatAiRace),
+            ai_race_prt: raceSel.value,
+          }
+        : {
+            action: "configure",
+            empire_id: Number(teamSel.dataset.seatTeam),
+            team_id: Number(teamSel.value),
+          };
     enqueueLobbyMutation(async () => {
       state.lobbyState = await api.updateLobbySeat(gameId, payload);
     });
@@ -4045,7 +4127,11 @@ function wireMpControls() {
       state.lobbyState = null;
       closeModal("modal-lobby");
       applyLoadedGame(gs, false);
-      toast(`Started multiplayer sector "${gs.name}"!`);
+      toast(
+        gs.mode === "multi"
+          ? `Started multiplayer sector "${gs.name}"!`
+          : `Started custom sector "${gs.name}"!`
+      );
     } catch (err) {
       setLobbyError(err.message);
     } finally {

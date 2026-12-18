@@ -1,9 +1,11 @@
 use crate::auth::{UserId, UserInfo};
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use sim_core::rules::{compute_empire_turn_stats, design_combat_tonnage_kt, same_team_map};
+use sim_core::rules::{
+    compute_empire_turn_stats, design_combat_tonnage_kt, race_preset, same_team_map,
+};
 use sim_core::state::{
-    BattleEvent, BattleReplay, EmpireId, EmpireOrders, EmpireTurnStats, RaceConfig, TeamId,
+    BattleEvent, BattleReplay, EmpireId, EmpireOrders, EmpireTurnStats, Prt, RaceConfig, TeamId,
     UniverseState,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -83,6 +85,7 @@ pub enum LobbySeatAction {
         is_human: bool,
         ai_difficulty: String,
         team_id: Option<u8>,
+        race: Option<RaceConfig>,
     },
     RemoveSeat {
         empire_id: EmpireId,
@@ -92,6 +95,7 @@ pub enum LobbySeatAction {
         is_human: Option<bool>,
         ai_difficulty: Option<String>,
         team_id: Option<u8>,
+        race: Option<Option<RaceConfig>>,
         kick: bool,
     },
 }
@@ -1375,6 +1379,7 @@ impl Db {
                 is_human,
                 ai_difficulty,
                 team_id,
+                race,
             } => {
                 if !is_host {
                     return Err("Forbidden: only host can add seats".to_string());
@@ -1391,15 +1396,32 @@ impl Db {
                         seats.iter().map(|s| s.team_id).collect();
                     next_free_team_id(&used, new_eid as u8)
                 };
+                let effective_race = if !is_human {
+                    match ai_difficulty.as_str() {
+                        "PacketSpam" => Some(race_preset(Prt::Pp)),
+                        "MineWall" => Some(race_preset(Prt::Sd)),
+                        _ => race,
+                    }
+                } else {
+                    race
+                };
+                let race_json = match &effective_race {
+                    Some(r) => Some(
+                        serde_json::to_string(r)
+                            .map_err(|e| format!("Serialize added seat race error: {}", e))?,
+                    ),
+                    None => None,
+                };
                 tx.execute(
                     "INSERT INTO game_players (game_id, empire_id, user_id, is_human, team_id, ai_difficulty, race_json, ready, submitted_turn_id)
-                     VALUES (?1, ?2, NULL, ?3, ?4, ?5, NULL, 0, NULL)",
+                     VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, 0, NULL)",
                     params![
                         game_id,
                         new_eid as i64,
                         i64::from(is_human),
                         assigned_team as i64,
                         ai_difficulty,
+                        race_json,
                     ],
                 )
                 .map_err(|e| format!("Insert added seat error: {}", e))?;
@@ -1418,7 +1440,7 @@ impl Db {
                 }
                 let seats = load_seats_for_game(&tx, game_id, None)?;
                 if seats.len() <= 2 {
-                    return Err("Multiplayer game requires at least 2 seats".to_string());
+                    return Err("Custom game requires at least 2 seats".to_string());
                 }
                 let Some(target) = seats.iter().find(|s| s.empire_id == empire_id) else {
                     return Err(format!("Seat #{} not found", empire_id));
@@ -1427,8 +1449,8 @@ impl Db {
                     .iter()
                     .filter(|s| s.empire_id != empire_id && s.is_human)
                     .count();
-                if remaining_humans < 2 {
-                    return Err("Multiplayer lobby requires at least 2 human seats".to_string());
+                if remaining_humans < 1 {
+                    return Err("Custom game requires at least 1 human seat".to_string());
                 }
                 let _ = target;
                 tx.execute(
@@ -1461,6 +1483,7 @@ impl Db {
                 is_human,
                 ai_difficulty,
                 team_id,
+                race,
                 kick,
             } => {
                 if !is_host {
@@ -1493,22 +1516,44 @@ impl Db {
                         .iter()
                         .filter(|s| s.empire_id != empire_id && s.is_human)
                         .count();
-                    if rem_humans < 2 {
-                        return Err("Multiplayer lobby requires at least 2 human seats".to_string());
+                    if rem_humans < 1 {
+                        return Err("Custom game requires at least 1 human seat".to_string());
                     }
                 }
                 let next_diff = ai_difficulty.unwrap_or(target.ai_difficulty);
                 let next_team = team_id.map(|t| t.clamp(1, 16)).unwrap_or(target.team_id);
+                let mut next_race = if let Some(explicit_opt) = race {
+                    explicit_opt
+                } else if kick || target.is_human != next_is_human {
+                    None
+                } else {
+                    target.race.clone()
+                };
+                if !next_is_human {
+                    if next_diff == "PacketSpam" {
+                        next_race = Some(race_preset(Prt::Pp));
+                    } else if next_diff == "MineWall" {
+                        next_race = Some(race_preset(Prt::Sd));
+                    }
+                }
+                let next_race_json = match &next_race {
+                    Some(r) => Some(
+                        serde_json::to_string(r)
+                            .map_err(|e| format!("Serialize configured seat race error: {}", e))?,
+                    ),
+                    None => None,
+                };
                 tx.execute(
                     "UPDATE game_players
                      SET is_human = ?1, ai_difficulty = ?2, team_id = ?3,
-                         race_json = CASE WHEN ?1 = 0 THEN NULL ELSE race_json END,
+                         race_json = ?4,
                          ready = CASE WHEN ?1 = 0 THEN 0 ELSE ready END
-                     WHERE game_id = ?4 AND empire_id = ?5",
+                     WHERE game_id = ?5 AND empire_id = ?6",
                     params![
                         i64::from(next_is_human),
                         next_diff,
                         next_team as i64,
+                        next_race_json,
                         game_id,
                         empire_id as i64,
                     ],
@@ -1584,6 +1629,9 @@ impl Db {
 
         let seats_now = load_seats_for_game(&tx, game_id, None)?;
         let human_seats_now: Vec<&SeatInfo> = seats_now.iter().filter(|s| s.is_human).collect();
+        if human_seats_now.is_empty() {
+            return Err("Custom game requires at least 1 human seat".to_string());
+        }
         if human_seats_now.iter().any(|s| s.user_id.is_none()) {
             return Err("All human seats must be filled before starting".to_string());
         }
@@ -1591,6 +1639,12 @@ impl Db {
             return Err("All joined players must be Ready before starting".to_string());
         }
         let human_eids: Vec<EmpireId> = human_seats_now.into_iter().map(|s| s.empire_id).collect();
+        let final_mode = if human_eids.len() >= 2 {
+            "multi"
+        } else {
+            "solo"
+        };
+        let clear_invite = i64::from(human_eids.len() < 2);
         for eid in human_eids {
             let sum_json = serde_json::to_string(&summarize_replays_for_empire(
                 &universe.replays,
@@ -1620,10 +1674,14 @@ impl Db {
 
         tx.execute(
             "UPDATE games
-             SET status = 'active', seed = ?1, year = ?2, num_empires = ?3,
-                 universe_json = ?4, current_turn_id = ?5, updated_at = datetime('now')
-             WHERE id = ?6",
+             SET mode = ?1,
+                 invite_code = CASE WHEN ?2 = 1 THEN NULL ELSE invite_code END,
+                 status = 'active', seed = ?3, year = ?4, num_empires = ?5,
+                 universe_json = ?6, current_turn_id = ?7, updated_at = datetime('now')
+             WHERE id = ?8",
             params![
+                final_mode,
+                clear_invite,
                 universe.seed as i64,
                 universe.year as i64,
                 universe.empires.len() as i64,

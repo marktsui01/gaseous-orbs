@@ -1631,24 +1631,69 @@ async function main() {
     await cdp.click(`#account-saved-list [data-auth-pick="${revealedTok}"]`, "Switch to tunky_ui");
     await cdp.waitFor(`document.getElementById("modal-account").classList.contains("hidden") && document.getElementById("btn-account").textContent === "tunky_ui"`, "Active account is tunky_ui");
 
-    await cdp.click("#btn-games-modal", "Open Games modal to create MP lobby");
+    await cdp.click("#btn-games-modal", "Open Games modal to create Custom Game");
     await cdp.waitFor(`Boolean(document.getElementById("modal-games")) && !document.getElementById("modal-games").classList.contains("hidden")`, "Games modal opened");
     await cdp.eval(`(() => {
       document.getElementById("new-game-name").value = "MP Browser Sector";
       document.getElementById("new-game-planets").value = "24";
       document.getElementById("new-game-empires").value = "3";
-      document.getElementById("new-mp-humans").value = "2";
     })()`);
-    await cdp.click("#btn-create-mp-lobby", "Create 2-human + 1-AI MP lobby");
-    await cdp.waitFor(`Boolean(document.getElementById("modal-lobby")) && !document.getElementById("modal-lobby").classList.contains("hidden")`, "MP Lobby modal opened for host");
-    const lobbyTeamDom = await cdp.eval(`({
+    await cdp.click("#btn-create-mp-lobby", "Open Custom Game / Multiplayer setup (starts with 1 human + 2 AIs)");
+    await cdp.waitFor(`Boolean(document.getElementById("modal-lobby")) && !document.getElementById("modal-lobby").classList.contains("hidden")`, "Custom Game modal opened for host");
+
+    const soloSetupCheck = await cdp.eval(`({
+      inviteHidden: document.getElementById("lobby-invite-row").classList.contains("hidden"),
       totalTeamSelects: document.querySelectorAll('#lobby-seats-list [data-seat-team]').length,
+      aiRaceSelects: document.querySelectorAll('#lobby-seats-list [data-seat-ai-race]').length,
+      aiDiffSelects: document.querySelectorAll('#lobby-seats-list [data-seat-diff]').length,
       hasAiSoloBadge: document.getElementById("lobby-seats-list").textContent.includes("Solo (AI)"),
       aiSeatTeamVal: document.querySelector('#lobby-seats-list [data-seat-team="3"]')?.value,
     })`);
-    assert.equal(lobbyTeamDom.totalTeamSelects, 3, `Expected Team selector on all 3 seats (including AI), got ${JSON.stringify(lobbyTeamDom)}`);
-    assert.equal(lobbyTeamDom.hasAiSoloBadge, false, "AI seats should no longer show Solo (AI) lock badge");
-    assert.equal(lobbyTeamDom.aiSeatTeamVal, "3", `Expected AI Seat 3 to default to Team 3, got ${JSON.stringify(lobbyTeamDom)}`);
+    assert.equal(soloSetupCheck.inviteHidden, true, "Invite code row must be hidden for 1-human custom game");
+    assert.equal(soloSetupCheck.totalTeamSelects, 3, `Expected Team selector on all 3 seats, got ${JSON.stringify(soloSetupCheck)}`);
+    assert.equal(soloSetupCheck.aiRaceSelects, 2, `Expected AI Race selector on 2 AI seats, got ${JSON.stringify(soloSetupCheck)}`);
+    assert.equal(soloSetupCheck.aiDiffSelects, 2, `Expected AI Strategy selector on 2 AI seats, got ${JSON.stringify(soloSetupCheck)}`);
+    assert.equal(soloSetupCheck.hasAiSoloBadge, false, "AI seats should no longer show Solo (AI) lock badge");
+    assert.equal(soloSetupCheck.aiSeatTeamVal, "3", `Expected AI Seat 3 to default to Team 3, got ${JSON.stringify(soloSetupCheck)}`);
+
+    // Cheese strategy PRT coupling: PacketSpam auto-sets and locks Seat 3 race to Pp; Standard unlocks it
+    await cdp.eval(`(() => {
+      const sel = document.querySelector('#lobby-seats-list [data-seat-diff="3"]');
+      sel.value = "PacketSpam";
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await cdp.waitFor(
+      `document.querySelector('#lobby-seats-list [data-seat-diff="3"]')?.value === "PacketSpam" && document.querySelector('#lobby-seats-list [data-seat-ai-race="3"]')?.value === "Pp" && document.querySelector('#lobby-seats-list [data-seat-ai-race="3"]')?.disabled === true`,
+      "PacketSpam locks AI Seat 3 race to PP"
+    );
+    await cdp.eval(`(() => {
+      const sel = document.querySelector('#lobby-seats-list [data-seat-diff="3"]');
+      sel.value = "Standard";
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await cdp.waitFor(
+      `document.querySelector('#lobby-seats-list [data-seat-diff="3"]')?.value === "Standard" && document.querySelector('#lobby-seats-list [data-seat-ai-race="3"]')?.disabled === false`,
+      "Switching off PacketSpam unlocks AI Seat 3 race selector"
+    );
+    await cdp.eval(`(() => {
+      const sel = document.querySelector('#lobby-seats-list [data-seat-ai-race="3"]');
+      sel.value = "Wm";
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await cdp.waitFor(
+      `document.querySelector('#lobby-seats-list [data-seat-ai-race="3"]')?.value === "Wm"`,
+      "AI Seat 3 race updated to WM"
+    );
+
+    // Convert Seat 2 from AI to Human -> invite code row appears AND Seat 2 stays removable
+    await cdp.click('[data-seat-toggle="2"]', "Convert Seat 2 to Human for MP test");
+    await cdp.waitFor(
+      `!document.getElementById("lobby-invite-row").classList.contains("hidden") && Boolean(document.querySelector('#lobby-seats-list [data-seat-remove="2"]'))`,
+      "Invite code row shown for 2-human lobby and 2nd human seat remains removable"
+    );
+    const mpInviteCode = await cdp.eval(`document.getElementById("lobby-invite-code").textContent.trim()`);
+    assert.equal(mpInviteCode.length, 8, `Expected 8-char invite code, got ${mpInviteCode}`);
+
     await cdp.eval(`(() => {
       const sel = document.querySelector('#lobby-seats-list [data-seat-team="2"]');
       sel.value = "1";
@@ -1676,8 +1721,6 @@ async function main() {
       `document.querySelector('#lobby-seats-list [data-seat-team="3"]')?.value === "4" && document.getElementById("lobby-teams-summary").textContent.includes("T4: #3 AI")`,
       "AI seat assigned to Team 4 and reflected in team summary"
     );
-    const mpInviteCode = await cdp.eval(`document.getElementById("lobby-invite-code").textContent.trim()`);
-    assert.equal(mpInviteCode.length, 8, `Expected 8-char invite code, got ${mpInviteCode}`);
     await cdp.click("#btn-lobby-close", "Close lobby modal before switching to guest");
 
     // Switch to bob_ui via Token Sign-In, join via invite code, and Mark Ready

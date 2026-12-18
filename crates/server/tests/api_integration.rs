@@ -2446,7 +2446,7 @@ async fn multiplayer_fixed_teams_coop_shared_vision_and_shared_victory() {
             "universe_size": "tiny",
             "num_planets": 24,
             "num_empires": 3,
-            "human_count": 2,
+            "num_humans": 2,
             "ai_difficulty": "Easy"
         })),
     )
@@ -2845,4 +2845,223 @@ async fn multiplayer_flexible_ai_teams_human_plus_ai_and_ai_allies() {
     assert_eq!(rep_of(ai_ally_hw)["intel"]["owner"], 3);
     assert_eq!(rep_of(enemy_p2_hw)["in_scanner_range"], false);
     assert_eq!(rep_of(enemy_ai_hw)["in_scanner_range"], false);
+}
+
+#[tokio::test]
+async fn custom_game_solo_2v2_with_ai_partner_races_and_cheese_strategies() {
+    let (router, db) = test_app_with_db();
+    let p1 = register_client(&router, "p1_custom").await;
+
+    // 1. Verify a 2-human lobby now allows removing the 2nd human seat down to 1 human
+    let (st_2h, lob_2h) = json_req(
+        &p1,
+        "POST",
+        "/api/games/lobby",
+        Some(json!({
+            "name": "Removable Human",
+            "seed": 111,
+            "num_planets": 24,
+            "num_humans": 2,
+            "num_empires": 3
+        })),
+    )
+    .await;
+    assert_eq!(st_2h, StatusCode::CREATED);
+    let gid_rm = lob_2h["game_id"].as_i64().unwrap();
+    let (st_rm_h, after_rm) = json_req(
+        &p1,
+        "PUT",
+        &format!("/api/games/{}/lobby/seat", gid_rm),
+        Some(json!({ "action": "remove", "empire_id": 2 })),
+    )
+    .await;
+    assert_eq!(st_rm_h, StatusCode::OK);
+    assert_eq!(after_rm["seats"].as_array().unwrap().len(), 2);
+    assert_eq!(after_rm["seats"][0]["is_human"], true);
+    assert_eq!(after_rm["seats"][1]["is_human"], false);
+
+    // 2. Create a 4-seat Custom Game with 1 Human (default num_humans=1) + 3 AIs for 2v2
+    let (st_c, created) = json_req(
+        &p1,
+        "POST",
+        "/api/games/lobby",
+        Some(json!({
+            "name": "Solo 2v2 Custom",
+            "seed": 2026,
+            "universe_size": "tiny",
+            "num_planets": 28,
+            "num_empires": 4
+        })),
+    )
+    .await;
+    assert_eq!(st_c, StatusCode::CREATED, "create failed: {:?}", created);
+    let gid = created["game_id"].as_i64().unwrap();
+    let seats = created["seats"].as_array().unwrap();
+    assert_eq!(seats.len(), 4);
+    assert_eq!(seats[0]["is_human"], true);
+    assert_eq!(seats[1]["is_human"], false);
+    assert_eq!(seats[2]["is_human"], false);
+    assert_eq!(seats[3]["is_human"], false);
+
+    // 3. Configure Seat 2 (AI ally) -> Team 1, Wm, Hard
+    let (st_s2, l2) = json_req(
+        &p1,
+        "PUT",
+        &format!("/api/games/{}/lobby/seat", gid),
+        Some(json!({
+            "action": "configure",
+            "empire_id": 2,
+            "team_id": 1,
+            "ai_race_prt": "Wm",
+            "ai_difficulty": "Hard"
+        })),
+    )
+    .await;
+    assert_eq!(st_s2, StatusCode::OK);
+    assert_eq!(l2["seats"][1]["team_id"], 1);
+    assert_eq!(l2["seats"][1]["race"]["prt"], "Wm");
+    assert_eq!(l2["seats"][1]["ai_difficulty"], "Hard");
+
+    // 4. Configure Seat 3 (AI) -> Team 2, PacketSpam (auto-locks race to Pp even if Wm requested)
+    let (st_s3, l3) = json_req(
+        &p1,
+        "PUT",
+        &format!("/api/games/{}/lobby/seat", gid),
+        Some(json!({
+            "action": "configure",
+            "empire_id": 3,
+            "team_id": 2,
+            "ai_race_prt": "Wm",
+            "ai_difficulty": "PacketSpam"
+        })),
+    )
+    .await;
+    assert_eq!(st_s3, StatusCode::OK);
+    assert_eq!(l3["seats"][2]["team_id"], 2);
+    assert_eq!(l3["seats"][2]["ai_difficulty"], "PacketSpam");
+    assert_eq!(l3["seats"][2]["race"]["prt"], "Pp");
+
+    // Switching away from PacketSpam to FrigateRush + random clears race back to None
+    let (st_s3_fr, l3_fr) = json_req(
+        &p1,
+        "PUT",
+        &format!("/api/games/{}/lobby/seat", gid),
+        Some(json!({
+            "action": "configure",
+            "empire_id": 3,
+            "ai_difficulty": "FrigateRush",
+            "ai_race_prt": "random"
+        })),
+    )
+    .await;
+    assert_eq!(st_s3_fr, StatusCode::OK);
+    assert_eq!(l3_fr["seats"][2]["ai_difficulty"], "FrigateRush");
+    assert!(l3_fr["seats"][2]["race"].is_null());
+
+    // Switch Seat 3 back to PacketSpam (auto-locks Pp) and Seat 4 to Team 2, MineWall (auto-locks Sd)
+    let (st_s3_pp, l3_pp) = json_req(
+        &p1,
+        "PUT",
+        &format!("/api/games/{}/lobby/seat", gid),
+        Some(json!({
+            "action": "configure",
+            "empire_id": 3,
+            "ai_difficulty": "PacketSpam"
+        })),
+    )
+    .await;
+    assert_eq!(st_s3_pp, StatusCode::OK);
+    assert_eq!(l3_pp["seats"][2]["race"]["prt"], "Pp");
+
+    let (st_s4, l4) = json_req(
+        &p1,
+        "PUT",
+        &format!("/api/games/{}/lobby/seat", gid),
+        Some(json!({
+            "action": "configure",
+            "empire_id": 4,
+            "team_id": 2,
+            "ai_difficulty": "MineWall"
+        })),
+    )
+    .await;
+    assert_eq!(st_s4, StatusCode::OK);
+    assert_eq!(l4["seats"][3]["team_id"], 2);
+    assert_eq!(l4["seats"][3]["ai_difficulty"], "MineWall");
+    assert_eq!(l4["seats"][3]["race"]["prt"], "Sd");
+
+    // 5. Start the 1-human custom game -> enters Solo mode with invite_code cleared
+    let (st_start, gs) = json_req(&p1, "POST", &format!("/api/games/{}/start", gid), None).await;
+    assert_eq!(st_start, StatusCode::OK, "start failed: {:?}", gs);
+    assert_eq!(gs["mode"], "solo");
+    assert_eq!(gs["status"], "active");
+    assert_eq!(gs["view"]["teams"]["1"], 1);
+    assert_eq!(gs["view"]["teams"]["2"], 1);
+    assert_eq!(gs["view"]["teams"]["3"], 2);
+    assert_eq!(gs["view"]["teams"]["4"], 2);
+
+    let me = json_req(&p1, "GET", "/api/auth/me", None).await.1;
+    let p1_uid = me["user"]["id"].as_i64().unwrap();
+    let stored = db.load_game(gid, p1_uid).unwrap().unwrap();
+    assert_eq!(stored.mode, "solo");
+    let e2 = &stored.universe.empires[&2];
+    let e3 = &stored.universe.empires[&3];
+    let e4 = &stored.universe.empires[&4];
+    assert_eq!(e2.race.prt, Prt::Wm);
+    assert_eq!(e2.ai_difficulty, sim_core::state::AiDifficulty::Hard);
+    assert_eq!(e2.ai_cheese, None);
+    assert!(e2.name.starts_with("AI Syndicate "), "got {}", e2.name);
+    assert_eq!(e3.race.prt, Prt::Pp);
+    assert_eq!(e3.ai_cheese, Some(sim_core::state::AiCheeseStrategy::PacketSpam));
+    assert_eq!(e4.race.prt, Prt::Sd);
+    assert_eq!(e4.ai_cheese, Some(sim_core::state::AiCheeseStrategy::MineWall));
+
+    // Confirm invite code is cleared in games list summary & shared vision works with AI ally (#2)
+    let (_, games_list) = json_req(&p1, "GET", "/api/games", None).await;
+    let g_entry = games_list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["id"].as_i64() == Some(gid))
+        .unwrap();
+    assert_eq!(g_entry["mode"], "solo");
+    assert!(g_entry["invite_code"].is_null());
+
+    let ally_hw = stored
+        .universe
+        .planets
+        .iter()
+        .find(|p| p.owner == Some(2))
+        .unwrap()
+        .id as u64;
+    let ally_rep = gs["view"]["planet_reports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"].as_u64() == Some(ally_hw))
+        .unwrap();
+    assert_eq!(ally_rep["in_scanner_range"], true);
+    assert_eq!(ally_rep["intel"]["owner"], 2);
+
+    // 6. Verify Solo features work: 1-click /turn, Turn-DAG /checkout, and /export
+    let turn0_id = gs["timeline"]["current_turn_id"].as_i64().unwrap();
+    let (st_turn, after_turn) =
+        json_req(&p1, "POST", &format!("/api/games/{}/turn", gid), None).await;
+    assert_eq!(st_turn, StatusCode::OK);
+    assert_eq!(after_turn["view"]["year"], 2401);
+
+    let (st_exp, exp_body) =
+        json_req(&p1, "GET", &format!("/api/games/{}/export", gid), None).await;
+    assert_eq!(st_exp, StatusCode::OK);
+    assert_eq!(exp_body["universe"]["year"], 2401);
+
+    let (st_chk, chk_body) = json_req(
+        &p1,
+        "POST",
+        &format!("/api/games/{}/checkout", gid),
+        Some(json!({ "turn_id": turn0_id })),
+    )
+    .await;
+    assert_eq!(st_chk, StatusCode::OK);
+    assert_eq!(chk_body["view"]["year"], 2400);
 }

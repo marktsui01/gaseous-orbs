@@ -6674,6 +6674,7 @@ fn make_ar_test_empire(tech: sim_core::state::TechLevels) -> sim_core::state::Em
         name: "AR Test".to_string(),
         race: sim_core::rules::race_preset(Prt::Ar),
         ai_difficulty: AiDifficulty::Expert,
+        ai_cheese: None,
         tech,
         research_field: sim_core::state::TechField::Energy,
         research_pct: 20,
@@ -11081,4 +11082,50 @@ fn team_awareness_uses_ally_stargates_pit_stops_and_colony_defense() {
         p2_id,
         ord.fleet_waypoints.get(&9503)
     );
+}
+
+#[test]
+fn plan_turn_dispatches_cheese_strategies_matching_profiles() {
+    use sim_core::galaxy::generate_galaxy_with_races;
+    use sim_core::rules::race_preset;
+    use sim_core::state::{AiCheeseStrategy, Prt};
+    use sim_core::visibility::build_player_view;
+
+    let cases = [
+        (
+            AiCheeseStrategy::FrigateRush,
+            AiArchetype::FrigateRushCheese,
+            Prt::Wm,
+        ),
+        (
+            AiCheeseStrategy::EcoTurtle,
+            AiArchetype::PureEcoTurtle,
+            Prt::Joat,
+        ),
+        (
+            AiCheeseStrategy::PacketSpam,
+            AiArchetype::PacketSpamCheese,
+            Prt::Pp,
+        ),
+        (
+            AiCheeseStrategy::MineWall,
+            AiArchetype::MineWallCheese,
+            Prt::Sd,
+        ),
+    ];
+
+    for (cheese, arch, prt) in cases {
+        let mut g = generate_galaxy_with_races(9901, 24, 2, 600.0, 600.0, race_preset(prt));
+        let emp = g.empires.get_mut(&1).unwrap();
+        emp.ai_difficulty = AiDifficulty::Standard;
+        emp.ai_cheese = Some(cheese);
+        let view = build_player_view(&g, 1).unwrap();
+
+        let mut rng_a = ChaCha8Rng::seed_from_u64(12345);
+        let mut rng_b = ChaCha8Rng::seed_from_u64(12345);
+        let got = plan_turn(&view, &mut rng_a);
+        let profile = profile_for(arch, view.empire.race.prt);
+        let expected = plan_turn_with_profile(&view, &profile, &mut rng_b);
+        assert_eq!(got, expected, "Mismatch for cheese {:?}", cheese);
+    }
 }

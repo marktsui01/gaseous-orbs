@@ -12,6 +12,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use rand::rngs::OsRng;
+use rand::seq::SliceRandom;
 use rand::Rng;
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha8Rng;
@@ -32,9 +33,9 @@ use sim_core::rules::{
 };
 use sim_core::scenarios::{all_scenario_metas, build_scenario, ScenarioMeta};
 use sim_core::state::{
-    AiDifficulty, ComponentId, ComputedShipStats, Cost, DesignId, EmpireId, EmpireOrders,
-    EmpireTurnStats, Fleet, FleetId, FleetOp, HullId, Minerals, PlanetId, PlayerView, Prt,
-    QueueItemKind, RaceConfig, ShipDesign, TechField, TechLevels, UniverseState,
+    AiCheeseStrategy, AiDifficulty, ComponentId, ComputedShipStats, Cost, DesignId, EmpireId,
+    EmpireOrders, EmpireTurnStats, Fleet, FleetId, FleetOp, HullId, Minerals, PlanetId, PlayerView,
+    Prt, QueueItemKind, RaceConfig, ShipDesign, TechField, TechLevels, UniverseState,
 };
 use sim_core::turn::{
     apply_fleet_op, fleet_cargo_capacity, proportional_cargo_split, rename_fleet, resolve_turn,
@@ -284,6 +285,8 @@ pub struct CreateLobbySeatSpec {
     pub team_id: Option<u8>,
     #[serde(default)]
     pub ai_difficulty: Option<String>,
+    #[serde(default)]
+    pub ai_race_prt: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -340,6 +343,8 @@ pub struct UpdateLobbySeatRequest {
     pub is_human: Option<bool>,
     #[serde(default)]
     pub ai_difficulty: Option<String>,
+    #[serde(default)]
+    pub ai_race_prt: Option<String>,
     #[serde(default)]
     pub team_id: Option<u8>,
     #[serde(default)]
@@ -775,6 +780,71 @@ fn parse_ai_difficulty_opt(raw: Option<&str>) -> Result<AiDifficulty, ApiError> 
                 ),
             )),
         },
+    }
+}
+
+fn parse_lobby_ai_strategy_opt(
+    raw: Option<&str>,
+) -> Result<(AiDifficulty, Option<AiCheeseStrategy>, &'static str), ApiError> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok((AiDifficulty::Standard, None, "Standard")),
+        Some(s) => match s.to_ascii_lowercase().as_str() {
+            "passive" => Ok((AiDifficulty::Passive, None, "Passive")),
+            "easy" => Ok((AiDifficulty::Easy, None, "Easy")),
+            "standard" | "normal" => Ok((AiDifficulty::Standard, None, "Standard")),
+            "hard" => Ok((AiDifficulty::Hard, None, "Hard")),
+            "expert" => Ok((AiDifficulty::Expert, None, "Expert")),
+            "frigaterush" | "frigate_rush" | "frigate-rush" | "frigate-cheese" => Ok((
+                AiDifficulty::Standard,
+                Some(AiCheeseStrategy::FrigateRush),
+                "FrigateRush",
+            )),
+            "ecoturtle" | "eco_turtle" | "eco-turtle" | "pureecoturtle" => Ok((
+                AiDifficulty::Standard,
+                Some(AiCheeseStrategy::EcoTurtle),
+                "EcoTurtle",
+            )),
+            "packetspam" | "packet_spam" | "packet-spam" | "packet-cheese" => Ok((
+                AiDifficulty::Standard,
+                Some(AiCheeseStrategy::PacketSpam),
+                "PacketSpam",
+            )),
+            "minewall" | "mine_wall" | "mine-wall" | "mine-cheese" => Ok((
+                AiDifficulty::Standard,
+                Some(AiCheeseStrategy::MineWall),
+                "MineWall",
+            )),
+            _ => Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "Unknown AI strategy '{}'; expected passive, easy, standard, hard, expert, FrigateRush, EcoTurtle, PacketSpam, or MineWall",
+                    s
+                ),
+            )),
+        },
+    }
+}
+
+fn parse_ai_race_prt_opt(raw: &str) -> Result<Option<RaceConfig>, ApiError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "random" => Ok(None),
+        "joat" => Ok(Some(race_preset(Prt::Joat))),
+        "he" => Ok(Some(race_preset(Prt::He))),
+        "ss" => Ok(Some(race_preset(Prt::Ss))),
+        "wm" => Ok(Some(race_preset(Prt::Wm))),
+        "ca" => Ok(Some(race_preset(Prt::Ca))),
+        "is" => Ok(Some(race_preset(Prt::Is))),
+        "sd" => Ok(Some(race_preset(Prt::Sd))),
+        "pp" => Ok(Some(race_preset(Prt::Pp))),
+        "it" => Ok(Some(race_preset(Prt::It))),
+        "ar" => Ok(Some(race_preset(Prt::Ar))),
+        other => Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "Unknown ai_race_prt '{}'; expected random, Joat, He, Ss, Wm, Ca, Is, Sd, Pp, It, or Ar",
+                other
+            ),
+        )),
     }
 }
 
@@ -1310,10 +1380,10 @@ async fn create_lobby_handler(
             ));
         }
         let human_cnt = specs.iter().filter(|s| s.is_human).count();
-        if human_cnt < 2 {
+        if human_cnt < 1 {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
-                "Multiplayer lobby requires at least 2 human seats".to_string(),
+                "Custom game requires at least 1 human seat".to_string(),
             ));
         }
         let mut out = Vec::with_capacity(specs.len());
@@ -1325,13 +1395,21 @@ async fn create_lobby_handler(
         }
         for (i, sp) in specs.into_iter().enumerate() {
             let eid = (i + 1) as EmpireId;
-            let diff = if sp.is_human {
-                default_diff_str.clone()
+            let (diff, race) = if sp.is_human {
+                (default_diff_str.clone(), None)
             } else {
-                format!(
-                    "{:?}",
-                    parse_ai_difficulty_opt(sp.ai_difficulty.as_deref())?
-                )
+                let (_, cheese, label) =
+                    parse_lobby_ai_strategy_opt(sp.ai_difficulty.as_deref())?;
+                let parsed_race = match sp.ai_race_prt.as_deref() {
+                    Some(raw) => parse_ai_race_prt_opt(raw)?,
+                    None => None,
+                };
+                let effective_race = match cheese {
+                    Some(AiCheeseStrategy::PacketSpam) => Some(race_preset(Prt::Pp)),
+                    Some(AiCheeseStrategy::MineWall) => Some(race_preset(Prt::Sd)),
+                    _ => parsed_race,
+                };
+                (label.to_string(), effective_race)
             };
             let team_id = if let Some(tid) = sp.team_id {
                 tid.clamp(1, 16)
@@ -1346,14 +1424,15 @@ async fn create_lobby_handler(
                 is_human: sp.is_human,
                 team_id,
                 ai_difficulty: diff,
-                race: None,
+                race,
                 ready: false,
             });
         }
         out
     } else {
-        let num_humans = req.num_humans.unwrap_or(2).clamp(2, 16);
-        let num_empires = req.num_empires.unwrap_or(num_humans).clamp(num_humans, 16);
+        let num_humans = req.num_humans.unwrap_or(1).clamp(1, 16);
+        let min_empires = num_humans.max(2);
+        let num_empires = req.num_empires.unwrap_or(min_empires).clamp(min_empires, 16);
         (1..=num_empires)
             .map(|idx| {
                 let eid = idx as EmpireId;
@@ -1371,6 +1450,7 @@ async fn create_lobby_handler(
             .collect()
     };
 
+    let human_total = seats.iter().filter(|s| s.is_human).count();
     let invite_code = generate_invite_code();
     let name = req
         .name
@@ -1378,7 +1458,13 @@ async fn create_lobby_handler(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .unwrap_or_else(|| format!("MP Sector {}", &invite_code[..4]));
+        .unwrap_or_else(|| {
+            if human_total >= 2 {
+                format!("MP Sector {}", &invite_code[..4])
+            } else {
+                format!("Custom Sector {}", &invite_code[..4])
+            }
+        });
 
     let lobby = state
         .db
@@ -1465,11 +1551,16 @@ async fn update_lobby_seat_handler(
             }
         }
         "add" => {
-            let diff = parse_ai_difficulty_opt(req.ai_difficulty.as_deref())?;
+            let (_, _, label) = parse_lobby_ai_strategy_opt(req.ai_difficulty.as_deref())?;
+            let race = match req.ai_race_prt.as_deref() {
+                Some(raw) => parse_ai_race_prt_opt(raw)?,
+                None => None,
+            };
             LobbySeatAction::AddSeat {
                 is_human: req.is_human.unwrap_or(false),
-                ai_difficulty: format!("{:?}", diff),
+                ai_difficulty: label.to_string(),
                 team_id: req.team_id,
+                race,
             }
         }
         "remove" => {
@@ -1489,18 +1580,21 @@ async fn update_lobby_seat_handler(
                 )
             })?;
             let diff = if req.ai_difficulty.is_some() {
-                Some(format!(
-                    "{:?}",
-                    parse_ai_difficulty_opt(req.ai_difficulty.as_deref())?
-                ))
+                let (_, _, label) = parse_lobby_ai_strategy_opt(req.ai_difficulty.as_deref())?;
+                Some(label.to_string())
             } else {
                 None
+            };
+            let race = match req.ai_race_prt.as_deref() {
+                Some(raw) => Some(parse_ai_race_prt_opt(raw)?),
+                None => None,
             };
             LobbySeatAction::ConfigureSeat {
                 empire_id: eid,
                 is_human: req.is_human,
                 ai_difficulty: diff,
                 team_id: req.team_id,
+                race,
                 kick: req.kick.unwrap_or(false),
             }
         }
@@ -1564,10 +1658,10 @@ async fn start_lobby_handler(
         ));
     }
     let human_seats: Vec<&SeatInfo> = lobby.seats.iter().filter(|s| s.is_human).collect();
-    if human_seats.len() < 2 {
+    if human_seats.is_empty() {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
-            "Multiplayer game requires at least 2 human seats".to_string(),
+            "Custom game requires at least 1 human seat".to_string(),
         ));
     }
     if human_seats.iter().any(|s| s.user_id.is_none()) {
@@ -1599,6 +1693,47 @@ async fn start_lobby_handler(
         .unwrap_or(PlanetNameTheme::Astronomical);
     let mut custom_races: BTreeMap<EmpireId, RaceConfig> = BTreeMap::new();
     let mut empire_names: BTreeMap<EmpireId, String> = BTreeMap::new();
+
+    // Reserve explicitly chosen/strategy-locked AI PRTs so Random AI seats prefer distinct PRTs.
+    let mut used_ai_prts: Vec<Prt> = Vec::new();
+    for s in &lobby.seats {
+        if !s.is_human {
+            let (_, cheese, _) = parse_lobby_ai_strategy_opt(Some(&s.ai_difficulty))?;
+            let fixed_prt = match cheese {
+                Some(AiCheeseStrategy::PacketSpam) => Some(Prt::Pp),
+                Some(AiCheeseStrategy::MineWall) => Some(Prt::Sd),
+                _ => s.race.as_ref().map(|r| r.prt),
+            };
+            if let Some(p) = fixed_prt {
+                if !used_ai_prts.contains(&p) {
+                    used_ai_prts.push(p);
+                }
+            }
+        }
+    }
+    let mut all_prts = [
+        Prt::Joat,
+        Prt::He,
+        Prt::Ss,
+        Prt::Wm,
+        Prt::Ca,
+        Prt::Is,
+        Prt::Sd,
+        Prt::Pp,
+        Prt::It,
+        Prt::Ar,
+    ];
+    let mut prt_rng = ChaCha8Rng::seed_from_u64(seed ^ 0xA1B2_C3D4_E5F6_0719);
+    all_prts.shuffle(&mut prt_rng);
+    let random_pool: Vec<Prt> = all_prts
+        .iter()
+        .copied()
+        .filter(|p| !used_ai_prts.contains(p))
+        .chain(all_prts.iter().copied().filter(|p| used_ai_prts.contains(p)))
+        .collect();
+
+    let mut ai_num = 0usize;
+    let mut rand_idx = 0usize;
     for s in &lobby.seats {
         if s.is_human {
             let r = s.race.clone().unwrap_or_default();
@@ -1606,6 +1741,23 @@ async fn start_lobby_handler(
             if let Some(ref uname) = s.username {
                 empire_names.insert(s.empire_id, uname.clone());
             }
+        } else {
+            ai_num += 1;
+            let (_, cheese, _) = parse_lobby_ai_strategy_opt(Some(&s.ai_difficulty))?;
+            let r = match cheese {
+                Some(AiCheeseStrategy::PacketSpam) => race_preset(Prt::Pp),
+                Some(AiCheeseStrategy::MineWall) => race_preset(Prt::Sd),
+                _ => match &s.race {
+                    Some(preset) => preset.clone(),
+                    None => {
+                        let prt = random_pool[rand_idx % random_pool.len()];
+                        rand_idx += 1;
+                        race_preset(prt)
+                    }
+                },
+            };
+            custom_races.insert(s.empire_id, r);
+            empire_names.insert(s.empire_id, format!("AI Syndicate {}", ai_num));
         }
     }
 
@@ -1640,7 +1792,9 @@ async fn start_lobby_handler(
         universe.teams.insert(s.empire_id, s.team_id);
         if !s.is_human {
             if let Some(emp) = universe.empires.get_mut(&s.empire_id) {
-                emp.ai_difficulty = parse_ai_difficulty_opt(Some(&s.ai_difficulty))?;
+                let (diff, cheese, _) = parse_lobby_ai_strategy_opt(Some(&s.ai_difficulty))?;
+                emp.ai_difficulty = diff;
+                emp.ai_cheese = cheese;
             }
         }
     }
@@ -2227,10 +2381,7 @@ fn resolve_game_turn_sync(
                 ^ ((stored.universe.year as u64) << 16)
                 ^ (seat.empire_id as u64);
             let mut rng = ChaCha8Rng::seed_from_u64(ai_seed);
-            all_orders.insert(
-                seat.empire_id,
-                ai::plan_turn_with_difficulty(&ai_view, ai_view.empire.ai_difficulty, &mut rng),
-            );
+            all_orders.insert(seat.empire_id, ai::plan_turn(&ai_view, &mut rng));
         }
     }
 
@@ -2848,8 +2999,13 @@ async fn get_score_history(
                 name: disp_name,
                 is_human,
                 prt_label: reveal_traits.then(|| format!("{:?}", emp.race.prt)),
-                ai_difficulty: (!is_human && reveal_traits)
-                    .then(|| format!("{:?}", emp.ai_difficulty)),
+                ai_difficulty: (!is_human && reveal_traits).then(|| match emp.ai_cheese {
+                    Some(AiCheeseStrategy::FrigateRush) => "Frigate Rush".to_string(),
+                    Some(AiCheeseStrategy::EcoTurtle) => "Eco Turtle".to_string(),
+                    Some(AiCheeseStrategy::PacketSpam) => "Packet Spam".to_string(),
+                    Some(AiCheeseStrategy::MineWall) => "Mine Wall".to_string(),
+                    None => format!("{:?}", emp.ai_difficulty),
+                }),
                 eliminated_year: elim_year.get(&eid).copied().flatten(),
             });
         }

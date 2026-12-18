@@ -691,6 +691,7 @@ fn generate_galaxy_internal(
                 name,
                 race,
                 ai_difficulty: AiDifficulty::default(),
+                ai_cheese: None,
                 tech,
                 research_field: TechField::Weapons,
                 research_pct: 25,

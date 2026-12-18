@@ -326,6 +326,7 @@ fn synthetic_default_empire(emp: &Empire) -> Empire {
         name: String::new(),
         race: RaceConfig::default(),
         ai_difficulty: emp.ai_difficulty,
+        ai_cheese: None,
         tech: emp.tech,
         research_field: emp.research_field,
         research_pct: emp.research_pct,

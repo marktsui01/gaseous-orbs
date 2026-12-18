@@ -306,10 +306,7 @@
           </div>
           <div class="row-actions" style="flex-wrap:wrap;gap:8px;">
             <button id="btn-create-game" class="btn btn-primary">Launch New Game</button>
-            <label class="row-actions" style="gap:4px;font-size:12.5px;">Humans
-              <input id="new-mp-humans" type="number" min="2" max="16" value="2" style="width:52px;" />
-            </label>
-            <button id="btn-create-mp-lobby" class="btn btn-secondary" type="button" title="Create a multiplayer lobby using these sector settings">Create Multiplayer Lobby</button>
+            <button id="btn-create-mp-lobby" class="btn btn-secondary" type="button" title="Configure custom solo or multiplayer seats, teams, AI races, and AI strategies">Custom Game / Multiplayer</button>
             <span id="new-game-ap-warn" class="muted small-note"></span>
           </div>
         </div>
@@ -536,16 +533,16 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <!-- Multiplayer Lobby Modal -->
-  <div id="modal-lobby" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Multiplayer Lobby">
+  <!-- Custom Game / Multiplayer Lobby Modal -->
+  <div id="modal-lobby" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Custom Game and Multiplayer Setup">
     <div class="modal-card modal-lg">
       <div class="modal-header">
-        <h2 id="lobby-title">Multiplayer Lobby</h2>
+        <h2 id="lobby-title">Custom Game / Multiplayer</h2>
         <button class="btn-icon modal-close" data-close="modal-lobby" aria-label="Close">✕</button>
       </div>
       <div class="modal-body">
         <div class="panel-box row-between" style="gap:8px;flex-wrap:wrap;">
-          <div class="row-actions" style="gap:8px;flex-wrap:wrap;">
+          <div id="lobby-invite-row" class="row-actions" style="gap:8px;flex-wrap:wrap;">
             <span class="muted">Invite Code:</span>
             <code id="lobby-invite-code" class="mono lobby-code-pill">--------</code>
             <button id="btn-lobby-copy-code" class="btn btn-secondary btn-sm" type="button">Copy Code</button>
@@ -556,7 +553,10 @@
         <div class="panel-box">
           <div class="row-between" style="gap:8px;flex-wrap:wrap;margin-bottom:8px;">
             <h3 style="margin:0;">Empire Seats</h3>
-            <button id="btn-lobby-add-seat" class="btn btn-secondary btn-sm hidden" type="button">+ Add AI Seat</button>
+            <div class="row-actions" style="gap:6px;flex-wrap:wrap;">
+              <button id="btn-lobby-add-human" class="btn btn-secondary btn-sm hidden" type="button">+ Add Human Seat</button>
+              <button id="btn-lobby-add-seat" class="btn btn-secondary btn-sm hidden" type="button">+ Add AI Seat</button>
+            </div>
           </div>
           <div id="lobby-teams-summary" class="lobby-teams-summary muted small-note"></div>
           <div id="lobby-seats-list" class="saved-games-list"></div>

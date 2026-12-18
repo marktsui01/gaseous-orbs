@@ -358,7 +358,15 @@ fn compute_retiring_ship_designs(
 
 /// Non-cheating AI commander operating strictly on fog-filtered `PlayerView`.
 pub fn plan_turn(view: &PlayerView, rng: &mut ChaCha8Rng) -> EmpireOrders {
-    plan_turn_with_difficulty(view, view.empire.ai_difficulty, rng)
+    let arch = match view.empire.ai_cheese {
+        Some(sim_core::state::AiCheeseStrategy::FrigateRush) => AiArchetype::FrigateRushCheese,
+        Some(sim_core::state::AiCheeseStrategy::EcoTurtle) => AiArchetype::PureEcoTurtle,
+        Some(sim_core::state::AiCheeseStrategy::PacketSpam) => AiArchetype::PacketSpamCheese,
+        Some(sim_core::state::AiCheeseStrategy::MineWall) => AiArchetype::MineWallCheese,
+        None => AiArchetype::Standard(view.empire.ai_difficulty),
+    };
+    let profile = profile_for(arch, view.empire.race.prt);
+    plan_turn_with_profile(view, &profile, rng)
 }
 
 /// Plan a turn using one of the 5 calibrated difficulty tiers.

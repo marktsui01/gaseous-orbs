@@ -1373,6 +1373,14 @@ pub enum AiDifficulty {
     Expert,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AiCheeseStrategy {
+    FrigateRush,
+    EcoTurtle,
+    PacketSpam,
+    MineWall,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Empire {
     pub id: EmpireId,
@@ -1381,6 +1389,8 @@ pub struct Empire {
     pub race: RaceConfig,
     #[serde(default)]
     pub ai_difficulty: AiDifficulty,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_cheese: Option<AiCheeseStrategy>,
     pub tech: TechLevels,
     pub research_field: TechField,
     pub research_pct: u8,
