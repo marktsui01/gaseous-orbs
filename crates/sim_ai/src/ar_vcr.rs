@@ -2,7 +2,7 @@
 //! and matching combat tactic selection. Uses strictly fog-honest inputs (`emp.seen_designs`,
 //! `view.scanned_fleets`) and deterministic `BTreeMap`/`BTreeSet` structures.
 
-use crate::ai_common::DesignIndex;
+use crate::ai_common::{is_ally_empire, is_hostile_empire, DesignIndex};
 use crate::ai_t2::{
     build_starbase_design_t2, component_unlocked, component_unlocked_any, hull_unlocked,
     StarbaseRole,
@@ -2111,7 +2111,7 @@ pub fn best_known_enemy_starbase_for_planet(
         let mut alive: BTreeMap<u32, u32> = rep
             .initial_stacks
             .iter()
-            .filter(|s| s.empire_id != view.empire.id && hull_spec(s.design.hull).is_starbase)
+            .filter(|s| is_hostile_empire(view, s.empire_id) && hull_spec(s.design.hull).is_starbase)
             .map(|s| (s.stack_id, s.count))
             .collect();
         if alive.is_empty() {
@@ -2722,7 +2722,7 @@ pub fn choose_ar_fleet_battle_tactic_for_target(
         let mut global_tot_w = 0u64;
 
         for sf in &view.scanned_fleets {
-            if sf.owner == view.empire.id {
+            if is_ally_empire(view, sf.owner) {
                 continue;
             }
             let is_local = (sf.x - ref_x).hypot(sf.y - ref_y) <= 150.0;

@@ -1,3 +1,4 @@
+use crate::ai_common::{is_hostile_empire, seen_design_is_hostile};
 use crate::ai_profile::AiProfile;
 use sim_core::rules::{
     component_spec, component_trait_req, compute_design_stats_for_race, hull_spec, hull_trait_req,
@@ -18,25 +19,29 @@ pub struct SeenThreatProfile {
     pub enemy_has_packets: bool,
 }
 
+fn accumulate_seen_design_threat(emp: &Empire, d: &ShipDesign, prof: &mut SeenThreatProfile) {
+    let st = compute_design_stats_for_race(d, &emp.tech, &emp.race);
+    prof.enemy_shields += st.shields;
+    prof.enemy_armor += st.armor;
+    if !st.is_starbase && st.cloak_pts > 0 {
+        prof.enemy_has_cloak = true;
+    }
+    for w in &st.weapons {
+        if w.is_torpedo {
+            prof.enemy_torps += w.count;
+        } else {
+            prof.enemy_beams += w.count;
+        }
+    }
+}
+
 pub fn analyze_seen_threats(emp: &Empire, enable_counter: bool) -> SeenThreatProfile {
     let mut prof = SeenThreatProfile::default();
     if !enable_counter {
         return prof;
     }
     for d in emp.seen_designs.values() {
-        let st = compute_design_stats_for_race(d, &emp.tech, &emp.race);
-        prof.enemy_shields += st.shields;
-        prof.enemy_armor += st.armor;
-        if !st.is_starbase && st.cloak_pts > 0 {
-            prof.enemy_has_cloak = true;
-        }
-        for w in &st.weapons {
-            if w.is_torpedo {
-                prof.enemy_torps += w.count;
-            } else {
-                prof.enemy_beams += w.count;
-            }
-        }
+        accumulate_seen_design_threat(emp, d, &mut prof);
     }
     prof
 }
@@ -46,9 +51,14 @@ pub fn analyze_seen_threats_from_view(
     view: &PlayerView,
     enable_counter: bool,
 ) -> SeenThreatProfile {
-    let mut prof = analyze_seen_threats(&view.empire, enable_counter);
+    let mut prof = SeenThreatProfile::default();
     if !enable_counter {
         return prof;
+    }
+    for (key, d) in &view.empire.seen_designs {
+        if seen_design_is_hostile(view, key) {
+            accumulate_seen_design_threat(&view.empire, d, &mut prof);
+        }
     }
     if view.log_history.iter().rev().take(24).any(|e| {
         let m = e.message.to_ascii_lowercase();
@@ -59,7 +69,7 @@ pub fn analyze_seen_threats_from_view(
     if view
         .visible_packets
         .iter()
-        .any(|pk| pk.owner != view.empire.id)
+        .any(|pk| is_hostile_empire(view, pk.owner))
         || view
             .log_history
             .iter()
@@ -2270,6 +2280,12 @@ pub fn ensure_modern_designs_for_view_t2(
                 && p.surface.ironium < 120
         })
         .count();
+    let hostile_scanned: Vec<sim_core::state::ScannedFleet> = view
+        .scanned_fleets
+        .iter()
+        .filter(|sf| is_hostile_empire(view, sf.owner))
+        .cloned()
+        .collect();
     ensure_modern_designs_inner(
         &view.empire,
         profile,
@@ -2277,7 +2293,7 @@ pub fn ensure_modern_designs_for_view_t2(
         view.width,
         starved_yards,
         &threats,
-        &view.scanned_fleets,
+        &hostile_scanned,
         new_designs,
     );
 }

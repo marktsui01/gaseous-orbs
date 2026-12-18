@@ -524,7 +524,9 @@ pub fn refresh_intel_for_empire(universe: &mut UniverseState, empire_id: EmpireI
     // WM: automatically inspect ship designs on normal scans of enemy fleets.
     if emp_snapshot.race.prt == Prt::Wm {
         for f in universe.fleets.values() {
-            if f.owner != empire_id && is_fleet_visible_with(universe, empire_id, &idx, f) {
+            if !same_team(universe, empire_id, f.owner)
+                && is_fleet_visible_with(universe, empire_id, &idx, f)
+            {
                 if let Some(enemy) = universe.empires.get(&f.owner) {
                     for (&did, &cnt) in &f.ships {
                         if cnt > 0 {

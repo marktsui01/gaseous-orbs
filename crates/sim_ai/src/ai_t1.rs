@@ -1,4 +1,4 @@
-use crate::ai_common::{at_same_pos, fleet_is_moving, DesignIndex};
+use crate::ai_common::{at_same_pos, fleet_is_moving, is_hostile_empire, DesignIndex};
 use crate::ai_profile::AiProfile;
 use sim_core::rules::{
     compute_design_stats_for_race, hull_spec, planet_gross_resources,
@@ -53,11 +53,10 @@ pub fn early_rush_alarm_radius(view: &PlayerView, radius_ly: f32) -> bool {
     if view.year >= 2420 {
         return false;
     }
-    let emp_id = view.empire.id;
     let r2 = radius_ly * radius_ly;
     for p in &view.owned_planets {
         if view.scanned_fleets.iter().any(|sf| {
-            sf.owner != emp_id
+            is_hostile_empire(view, sf.owner)
                 && (!sf.ships_by_design.is_empty() || sf.estimated_mass >= 60)
                 && ((sf.x - p.x).powi(2) + (sf.y - p.y).powi(2)) <= r2
         }) {
@@ -67,7 +66,7 @@ pub fn early_rush_alarm_radius(view: &PlayerView, radius_ly: f32) -> bool {
             pr.intel
                 .as_ref()
                 .and_then(|i| i.owner)
-                .is_some_and(|o| o != emp_id)
+                .is_some_and(|o| is_hostile_empire(view, o))
                 && ((pr.x - p.x).powi(2) + (pr.y - p.y).powi(2)) <= r2
         }) {
             return true;
@@ -217,7 +216,7 @@ pub fn plan_research_t1(
             .scanned_fleets
             .iter()
             .filter(|sf| {
-                sf.owner != emp.id
+                is_hostile_empire(view, sf.owner)
                     && sf.total_ships > 0
                     && view
                         .owned_planets
@@ -260,7 +259,7 @@ pub fn plan_research_t1(
                 .scanned_fleets
                 .iter()
                 .filter(|sf| {
-                    sf.owner != emp.id
+                    is_hostile_empire(view, sf.owner)
                         && sf.total_ships > 0
                         && view
                             .owned_planets
@@ -293,7 +292,10 @@ pub fn plan_research_t1(
         }
     }
 
-    let enemy_has_packets = view.visible_packets.iter().any(|pk| pk.owner != emp.id)
+    let enemy_has_packets = view
+        .visible_packets
+        .iter()
+        .any(|pk| is_hostile_empire(view, pk.owner))
         || view
             .log_history
             .iter()
@@ -672,7 +674,10 @@ pub fn plan_colonies_t1_with_index(
 
     // Sort owned planets by resource power so top yards build fleet ships cleanly first.
     let under_packet_threat = profile.difficulty == AiDifficulty::Expert
-        && (view.visible_packets.iter().any(|pk| pk.owner != emp.id)
+        && (view
+            .visible_packets
+            .iter()
+            .any(|pk| is_hostile_empire(view, pk.owner))
             || view
                 .log_history
                 .iter()
@@ -681,7 +686,7 @@ pub fn plan_colonies_t1_with_index(
                 .any(|e| e.message.to_ascii_lowercase().contains("packet")));
     let mut incoming_pkt_by_planet: BTreeMap<PlanetId, u8> = BTreeMap::new();
     for pk in &view.visible_packets {
-        if pk.owner != emp.id {
+        if is_hostile_empire(view, pk.owner) {
             let entry = incoming_pkt_by_planet.entry(pk.dest_planet_id).or_insert(0);
             *entry = (*entry).max(pk.warp);
         }
@@ -723,10 +728,10 @@ pub fn plan_colonies_t1_with_index(
             pr.intel
                 .as_ref()
                 .and_then(|i| i.owner)
-                .is_some_and(|o| o != emp.id)
+                .is_some_and(|o| is_hostile_empire(view, o))
                 && ((pr.x - op.x).powi(2) + (pr.y - op.y).powi(2)) <= frontier_r2
         }) || view.scanned_fleets.iter().any(|sf| {
-            sf.owner != emp.id
+            is_hostile_empire(view, sf.owner)
                 && (!sf.ships_by_design.is_empty() || sf.estimated_mass >= 60)
                 && ((sf.x - op.x).powi(2) + (sf.y - op.y).powi(2)) <= frontier_r2
         })
@@ -2033,7 +2038,7 @@ pub fn plan_colonies_t1_with_index(
                     let hostile_mines_seen = view
                         .visible_minefields
                         .iter()
-                        .any(|mf| mf.owner != emp.id && mf.mines > 0);
+                        .any(|mf| is_hostile_empire(view, mf.owner) && mf.mines > 0);
                     let support_cap = (inv.warships / 6).min(16);
                     let need_tach_support = emp.race.prt == Prt::Is
                         && threats.enemy_has_cloak
@@ -3468,7 +3473,7 @@ pub fn try_breeder_or_germ_freight_t1(
                                 return None;
                             }
                             let hostile_near = view.scanned_fleets.iter().any(|sf| {
-                                sf.owner != emp.id
+                                is_hostile_empire(view, sf.owner)
                                     && sf.total_ships > 0
                                     && (sf.x - pr.x).hypot(sf.y - pr.y) < 50.0
                             });

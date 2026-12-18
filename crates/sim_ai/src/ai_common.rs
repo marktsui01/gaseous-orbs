@@ -1,8 +1,9 @@
 //! Shared per-turn design cache, canonical design roles, and geometry helpers for `sim_ai`.
 
-use sim_core::rules::{compute_design_stats_for_race, hull_spec, HullSpec};
+use sim_core::rules::{compute_design_stats_for_race, hull_spec, same_team_map, HullSpec};
 use sim_core::state::{
-    ComponentId, ComputedShipStats, DesignId, Empire, Fleet, HullId, ShipDesign,
+    ComponentId, ComputedShipStats, DesignId, Empire, EmpireId, Fleet, HullId, PlanetId,
+    PlanetReportView, PlayerView, ShipDesign,
 };
 use std::collections::BTreeMap;
 
@@ -342,4 +343,90 @@ pub fn at_same_pos(ax: f32, ay: f32, bx: f32, by: f32) -> bool {
 #[inline]
 pub fn dist_sq_i32(ax: f32, ay: f32, bx: f32, by: f32) -> i32 {
     ((ax - bx).powi(2) + (ay - by).powi(2)) as i32
+}
+
+/// Returns true if `other` belongs to the viewing empire's team (including self).
+#[inline]
+pub fn is_ally_empire(view: &PlayerView, other: EmpireId) -> bool {
+    same_team_map(&view.teams, view.empire.id, other)
+}
+
+/// Returns true if `other` is a different empire on the viewing empire's team.
+#[inline]
+pub fn is_teammate_empire(view: &PlayerView, other: EmpireId) -> bool {
+    other != view.empire.id && is_ally_empire(view, other)
+}
+
+/// Returns true if `other` is hostile to the viewing empire (not self and not a teammate).
+#[inline]
+pub fn is_hostile_empire(view: &PlayerView, other: EmpireId) -> bool {
+    !is_ally_empire(view, other)
+}
+
+/// Parses `"<empire_id>:<design_id>"` keys in `seen_designs` and filters out teammate blueprints.
+#[inline]
+pub fn seen_design_is_hostile(view: &PlayerView, key: &str) -> bool {
+    key.split(':')
+        .next()
+        .and_then(|s| s.parse::<EmpireId>().ok())
+        .is_none_or(|owner| is_hostile_empire(view, owner))
+}
+
+/// Returns true if `pid` is owned by us or is a known teammate starbase planet.
+pub fn is_friendly_starbase_planet(
+    view: &PlayerView,
+    report_by_id: &BTreeMap<PlanetId, &PlanetReportView>,
+    pid: PlanetId,
+) -> bool {
+    view.owned_planets.iter().any(|op| op.id == pid)
+        || report_by_id
+            .get(&pid)
+            .and_then(|pr| pr.intel.as_ref())
+            .is_some_and(|i| {
+                i.has_starbase && i.owner.is_some_and(|o| is_teammate_empire(view, o))
+            })
+}
+
+/// Returns the nearest friendly starbase `(planet_id, x, y)` suitable for refueling or armor repair.
+pub fn nearest_friendly_starbase(
+    view: &PlayerView,
+    f: &Fleet,
+    for_refuel: bool,
+) -> Option<(PlanetId, f32, f32)> {
+    let own_best = view
+        .owned_planets
+        .iter()
+        .filter(|p| crate::ai_t1::planet_can_refuel(p, &view.empire))
+        .min_by_key(|p| dist_sq_i32(p.x, p.y, f.x, f.y))
+        .map(|p| (p.id, p.x, p.y, (p.x - f.x).hypot(p.y - f.y)));
+
+    let ally_best = view
+        .planet_reports
+        .iter()
+        .filter(|pr| {
+            pr.intel.as_ref().is_some_and(|i| {
+                i.has_starbase && i.owner.is_some_and(|o| is_teammate_empire(view, o))
+            }) && (!for_refuel || !at_same_pos(pr.x, pr.y, f.x, f.y))
+        })
+        .min_by_key(|pr| dist_sq_i32(pr.x, pr.y, f.x, f.y))
+        .map(|pr| (pr.id, pr.x, pr.y, (pr.x - f.x).hypot(pr.y - f.y)));
+
+    match (own_best, ally_best) {
+        (Some(own), Some(ally)) => {
+            let prefer_ally = if for_refuel {
+                ally.3 < own.3 * 0.75
+                    || (view.ally_stargates.contains_key(&ally.0) && ally.3 < own.3)
+            } else {
+                ally.3 < own.3
+            };
+            if prefer_ally {
+                Some((ally.0, ally.1, ally.2))
+            } else {
+                Some((own.0, own.1, own.2))
+            }
+        }
+        (Some(own), None) => Some((own.0, own.1, own.2)),
+        (None, Some(ally)) => Some((ally.0, ally.1, ally.2)),
+        (None, None) => None,
+    }
 }

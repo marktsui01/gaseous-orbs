@@ -10437,3 +10437,648 @@ fn ar_wave27b_stale_or_deadlocked_queue_replan() {
         q_3b
     );
 }
+
+#[test]
+fn team_awareness_blocks_friendly_fire_packets_steals_and_wm_seen_designs() {
+    use sim_core::galaxy::generate_galaxy_with_races;
+    use sim_core::rules::{compute_design_stats_for_race, race_preset, starter_designs_for_race};
+    use sim_core::state::{
+        BattlePlan, ComponentId, Fleet, HullId, MineType, Minefield, MineralPacket, Minerals,
+        PlanetIntel, Prt, ShipDesign, SlotAssignment, TechLevels, WaypointTask,
+    };
+    use sim_core::visibility::{build_player_view, refresh_intel_for_empire};
+
+    let mut g = generate_galaxy_with_races(8801, 24, 3, 900.0, 900.0, race_preset(Prt::Joat));
+    g.year = 2430;
+    g.teams.insert(1, 1);
+    g.teams.insert(2, 1);
+    g.teams.insert(3, 3);
+    for p in &mut g.planets {
+        p.owner = None;
+        p.is_homeworld = false;
+        p.is_orbital_colony = false;
+        p.starbase = None;
+        p.population = 0;
+        p.defenses = 0;
+        p.queue.clear();
+    }
+    g.fleets.clear();
+    g.minefields.clear();
+    g.packets.clear();
+
+    // Place E1 (own), E2 (teammate, close by), and E3 (hostile, far away).
+    let p1_id = g.planets[0].id;
+    let p2_id = g.planets[1].id;
+    let p3_id = g.planets[2].id;
+    g.planets[0].x = 120.0;
+    g.planets[0].y = 120.0;
+    g.planets[0].owner = Some(1);
+    g.planets[0].population = 180_000;
+    g.planets[0].factories = 40;
+    g.planets[0].mines = 40;
+    g.planets[0].surface = Minerals::new(500, 500, 500);
+
+    g.planets[1].x = 155.0;
+    g.planets[1].y = 120.0;
+    g.planets[1].owner = Some(2);
+    g.planets[1].population = 45_000;
+    g.planets[1].defenses = 0;
+    g.planets[1].starbase = None;
+
+    g.planets[2].x = 760.0;
+    g.planets[2].y = 760.0;
+    g.planets[2].owner = Some(3);
+    g.planets[2].population = 120_000;
+    g.planets[2].has_scanner = true;
+
+    let setup_emp = |g: &mut sim_core::state::UniverseState, eid: u32, prt: Prt| {
+        let race = race_preset(prt);
+        let designs = starter_designs_for_race(eid, g.next_design_id, &race);
+        g.next_design_id += designs.len() as u32;
+        let emp = g.empires.get_mut(&eid).unwrap();
+        emp.race = race;
+        emp.tech = TechLevels::new(8, 8, 8, 8, 8, 4);
+        emp.designs = designs;
+        emp.seen_designs.clear();
+        emp.planet_intel.clear();
+    };
+    setup_emp(&mut g, 2, Prt::Joat);
+    setup_emp(&mut g, 3, Prt::Joat);
+
+    // Give E2 a nearby warship fleet inside E1's territory, a minefield, and a packet.
+    let e2_war_id = {
+        let e2 = g.empires.get_mut(&2).unwrap();
+        let did = g.next_design_id;
+        g.next_design_id += 1;
+        e2.designs.push(ShipDesign {
+            id: did,
+            name: "Ally DD".into(),
+            hull: HullId::Destroyer,
+            slots: vec![
+                SlotAssignment {
+                    slot_index: 0,
+                    component: ComponentId::QuickJump5,
+                    count: 1,
+                },
+                SlotAssignment {
+                    slot_index: 1,
+                    component: ComponentId::Laser,
+                    count: 1,
+                },
+                SlotAssignment {
+                    slot_index: 2,
+                    component: ComponentId::Tritanium,
+                    count: 1,
+                },
+            ],
+        });
+        did
+    };
+    g.fleets.insert(
+        9201,
+        Fleet {
+            id: 9201,
+            name: "E2 Ally Fleet".into(),
+            owner: 2,
+            x: 138.0,
+            y: 120.0,
+            ships: BTreeMap::from([(e2_war_id, 4)]),
+            armor_damage: BTreeMap::new(),
+            cargo_colonists: 0,
+            cargo_minerals: Minerals::zero(),
+            fuel: 400,
+            repeat_orders: false,
+            battle_plan: BattlePlan::default(),
+            waypoints: Vec::new(),
+        },
+    );
+    g.minefields.insert(
+        9202,
+        Minefield {
+            id: 9202,
+            owner: 2,
+            mine_type: MineType::Standard,
+            x: 145.0,
+            y: 120.0,
+            mines: 1600,
+        },
+    );
+    g.packets.insert(
+        9203,
+        MineralPacket {
+            id: 9203,
+            owner: 2,
+            x: 140.0,
+            y: 125.0,
+            dest_planet_id: p1_id,
+            warp: 7,
+            safe_warp: 6,
+            minerals: Minerals::new(50, 50, 50),
+        },
+    );
+
+    // 1. WM passive scan inspection must NOT store teammate blueprints in seen_designs, and
+    //    E2's nearby planet/fleet/packet must NOT trigger early_rush_alarm.
+    setup_emp(&mut g, 1, Prt::Wm);
+    g.year = 2408;
+    refresh_intel_for_empire(&mut g, 1);
+    assert!(
+        !g.empires[&1]
+            .seen_designs
+            .keys()
+            .any(|k| k.starts_with("2:")),
+        "WM must not record teammate E2 blueprints in seen_designs: {:?}",
+        g.empires[&1].seen_designs.keys().collect::<Vec<_>>()
+    );
+    let view_wm = build_player_view(&g, 1).unwrap();
+    assert!(
+        !crate::ai_t1::early_rush_alarm(&view_wm),
+        "Teammate E2 planet/fleet nearby must not trigger early_rush_alarm"
+    );
+
+    // 2. Test friendly-fire suppression across Pp (packet + warship/bomber + troop freighter),
+    //    Sd (mine detonation), and Ss (cargo stealing) when E2 has the ONLY nearby targets
+    //    and E3 is far away at (760, 760) — also check intel visibility to E1.
+    g.year = 2430;
+    for prt in [Prt::Pp, Prt::Sd, Prt::Ss] {
+        setup_emp(&mut g, 1, prt);
+        let (sb_did, war_did, bmb_did, fr_did, raider_did) = {
+            let e1 = g.empires.get_mut(&1).unwrap();
+            let sb_comp = if prt == Prt::Pp {
+                ComponentId::MassDriver6
+            } else {
+                ComponentId::Laser
+            };
+            let sb_id = g.next_design_id;
+            g.next_design_id += 1;
+            e1.designs.push(ShipDesign {
+                id: sb_id,
+                name: "E1 Base".into(),
+                hull: HullId::OrbitalStarbase,
+                slots: vec![SlotAssignment {
+                    slot_index: 2,
+                    component: sb_comp,
+                    count: 1,
+                }],
+            });
+            let war_id = g.next_design_id;
+            g.next_design_id += 1;
+            e1.designs.push(ShipDesign {
+                id: war_id,
+                name: "E1 DD".into(),
+                hull: HullId::Destroyer,
+                slots: vec![
+                    SlotAssignment {
+                        slot_index: 0,
+                        component: ComponentId::QuickJump5,
+                        count: 1,
+                    },
+                    SlotAssignment {
+                        slot_index: 1,
+                        component: ComponentId::Laser,
+                        count: 2,
+                    },
+                    SlotAssignment {
+                        slot_index: 2,
+                        component: ComponentId::Tritanium,
+                        count: 1,
+                    },
+                ],
+            });
+            let bmb_id = g.next_design_id;
+            g.next_design_id += 1;
+            e1.designs.push(ShipDesign {
+                id: bmb_id,
+                name: "E1 Bmb".into(),
+                hull: HullId::B17Bomber,
+                slots: vec![
+                    SlotAssignment {
+                        slot_index: 0,
+                        component: ComponentId::QuickJump5,
+                        count: 1,
+                    },
+                    SlotAssignment {
+                        slot_index: 1,
+                        component: ComponentId::LadyFingerBomb,
+                        count: 2,
+                    },
+                ],
+            });
+            let fr_id = g.next_design_id;
+            g.next_design_id += 1;
+            e1.designs.push(ShipDesign {
+                id: fr_id,
+                name: "E1 Freighter".into(),
+                hull: HullId::MediumFreighter,
+                slots: vec![SlotAssignment {
+                    slot_index: 0,
+                    component: ComponentId::QuickJump5,
+                    count: 1,
+                }],
+            });
+            let rdr_id = g.next_design_id;
+            g.next_design_id += 1;
+            e1.designs.push(ShipDesign {
+                id: rdr_id,
+                name: "E1 Raider".into(),
+                hull: HullId::Scout,
+                slots: vec![
+                    SlotAssignment {
+                        slot_index: 0,
+                        component: ComponentId::QuickJump5,
+                        count: 1,
+                    },
+                    SlotAssignment {
+                        slot_index: 1,
+                        component: ComponentId::RobberBaronScanner,
+                        count: 1,
+                    },
+                ],
+            });
+            e1.planet_intel.insert(
+                p3_id,
+                PlanetIntel {
+                    planet_id: p3_id,
+                    last_seen_year: 2430,
+                    owner: Some(3),
+                    env: None,
+                    original_env: None,
+                    concentrations: None,
+                    surface: None,
+                    estimated_pop: Some(120_000),
+                    has_starbase: false,
+                    is_orbital_colony: false,
+                    defenses: Some(0),
+                },
+            );
+            (sb_id, war_id, bmb_id, fr_id, rdr_id)
+        };
+        g.planets[0].starbase = Some(sb_did);
+        g.fleets.retain(|&id, _| id == 9201);
+        g.minefields.retain(|&id, _| id == 9202);
+        if prt == Prt::Sd {
+            g.minefields.insert(
+                9109,
+                Minefield {
+                    id: 9109,
+                    owner: 1,
+                    mine_type: MineType::Standard,
+                    x: 138.0,
+                    y: 120.0,
+                    mines: 1600,
+                },
+            );
+        }
+        let mk_f = |fid: u32, name: &str, did: u32, cnt: u32, cols: u32, emp: &sim_core::state::Empire| {
+            let d = emp.designs.iter().find(|d| d.id == did).unwrap();
+            let st = compute_design_stats_for_race(d, &emp.tech, &emp.race);
+            Fleet {
+                id: fid,
+                name: name.into(),
+                owner: 1,
+                x: 120.0,
+                y: 120.0,
+                ships: BTreeMap::from([(did, cnt)]),
+                armor_damage: BTreeMap::new(),
+                cargo_colonists: cols,
+                cargo_minerals: Minerals::zero(),
+                fuel: st.fuel_capacity.saturating_mul(cnt),
+                repeat_orders: false,
+                battle_plan: BattlePlan::default(),
+                waypoints: Vec::new(),
+            }
+        };
+        let e1_snap = g.empires[&1].clone();
+        g.fleets.insert(9101, mk_f(9101, "War", war_did, 6, 0, &e1_snap));
+        g.fleets.insert(9102, mk_f(9102, "Bmb", bmb_did, 6, 0, &e1_snap));
+        g.fleets.insert(9103, mk_f(9103, "Inv", fr_did, 4, 80_000, &e1_snap));
+        if prt == Prt::Ss {
+            g.fleets.insert(9104, mk_f(9104, "Rdr", raider_did, 2, 0, &e1_snap));
+        }
+
+        refresh_intel_for_empire(&mut g, 1);
+        let view = build_player_view(&g, 1).unwrap();
+        let mut rng = ChaCha8Rng::seed_from_u64(42);
+        let ord = plan_turn_with_difficulty(&view, AiDifficulty::Expert, &mut rng);
+
+        for (&fid, wps) in &ord.fleet_waypoints {
+            for w in wps {
+                assert_ne!(
+                    w.target_fleet_id,
+                    Some(9201),
+                    "{:?} fleet {} must never target teammate fleet 9201: {:?}",
+                    prt, fid, wps
+                );
+                if w.planet_id == Some(p2_id) {
+                    assert!(
+                        w.task != WaypointTask::Bombard
+                            && w.task != WaypointTask::StealCargo
+                            && w.task != WaypointTask::UnloadAll,
+                        "{:?} fleet {} must never Bombard/Steal/Invade teammate planet {}: {:?}",
+                        prt, fid, p2_id, wps
+                    );
+                }
+            }
+        }
+        assert!(
+            ord.planet_packet_orders.get(&p1_id).is_none_or(|(dst, _)| *dst != Some(p2_id)),
+            "{:?} must never launch packets onto teammate planet {}: {:?}",
+            prt, p2_id, ord.planet_packet_orders
+        );
+        if prt == Prt::Sd {
+            assert!(
+                !ord.detonate_minefields.contains(&9109),
+                "Sd must never detonate its own minefield only for teammate fleet 9201"
+            );
+        }
+    }
+}
+
+#[test]
+fn team_awareness_uses_ally_stargates_pit_stops_and_colony_defense() {
+    use sim_core::galaxy::generate_galaxy_with_races;
+    use sim_core::rules::{compute_design_stats_for_race, race_preset, starter_designs_for_race};
+    use sim_core::state::{
+        BattlePlan, ComponentId, Fleet, HullId, Minerals, Prt, ShipDesign, SlotAssignment,
+        TechLevels,
+    };
+    use sim_core::visibility::{build_player_view, refresh_intel_for_empire};
+
+    let mut g = generate_galaxy_with_races(8802, 24, 3, 900.0, 900.0, race_preset(Prt::It));
+    g.year = 2440;
+    g.teams.insert(1, 1);
+    g.teams.insert(2, 1);
+    g.teams.insert(3, 3);
+    for p in &mut g.planets {
+        p.owner = None;
+        p.is_homeworld = false;
+        p.is_orbital_colony = false;
+        p.starbase = None;
+        p.population = 0;
+        p.defenses = 0;
+        p.queue.clear();
+    }
+    g.fleets.clear();
+
+    let p2_id = g.planets[1].id;
+    let p3_id = g.planets[2].id;
+    g.planets[0].x = 100.0;
+    g.planets[0].y = 100.0;
+    g.planets[0].owner = Some(1);
+    g.planets[0].population = 120_000;
+    g.planets[0].has_scanner = true;
+
+    // Teammate E2 planet closer to E3 than P1 (200 ly from P1, well inside gate range).
+    g.planets[1].x = 300.0;
+    g.planets[1].y = 100.0;
+    g.planets[1].owner = Some(2);
+    g.planets[1].population = 90_000;
+    g.planets[1].has_scanner = true;
+
+    // Enemy E3 planet near P2.
+    g.planets[2].x = 340.0;
+    g.planets[2].y = 100.0;
+    g.planets[2].owner = Some(3);
+    g.planets[2].population = 80_000;
+
+    let add_design = |g: &mut sim_core::state::UniverseState, eid: u32, prt: Prt, mut extra: Vec<ShipDesign>| {
+        let race = race_preset(prt);
+        let mut designs = starter_designs_for_race(eid, g.next_design_id, &race);
+        g.next_design_id += designs.len() as u32;
+        designs.append(&mut extra);
+        let emp = g.empires.get_mut(&eid).unwrap();
+        emp.race = race;
+        emp.tech = TechLevels::new(10, 10, 10, 10, 10, 4);
+        emp.designs = designs;
+        emp.seen_designs.clear();
+        emp.planet_intel.clear();
+    };
+
+    let sb1_id = g.next_design_id;
+    g.next_design_id += 1;
+    let war1_id = g.next_design_id;
+    g.next_design_id += 1;
+    add_design(
+        &mut g,
+        1,
+        Prt::Joat,
+        vec![
+            ShipDesign {
+                id: sb1_id,
+                name: "E1 Gate Base".into(),
+                hull: HullId::OrbitalStarbase,
+                slots: vec![SlotAssignment {
+                    slot_index: 2,
+                    component: ComponentId::StargateAnyTo300,
+                    count: 1,
+                }],
+            },
+            ShipDesign {
+                id: war1_id,
+                name: "E1 War DD".into(),
+                hull: HullId::Destroyer,
+                slots: vec![
+                    SlotAssignment {
+                        slot_index: 0,
+                        component: ComponentId::AlphaDrive8,
+                        count: 1,
+                    },
+                    SlotAssignment {
+                        slot_index: 1,
+                        component: ComponentId::Laser,
+                        count: 2,
+                    },
+                    SlotAssignment {
+                        slot_index: 2,
+                        component: ComponentId::Tritanium,
+                        count: 1,
+                    },
+                ],
+            },
+        ],
+    );
+
+    let sb2_id = g.next_design_id;
+    g.next_design_id += 1;
+    add_design(
+        &mut g,
+        2,
+        Prt::It,
+        vec![ShipDesign {
+            id: sb2_id,
+            name: "E2 Ally Gate".into(),
+            hull: HullId::OrbitalStarbase,
+            slots: vec![SlotAssignment {
+                slot_index: 2,
+                component: ComponentId::StargateAnyTo300,
+                count: 1,
+            }],
+        }],
+    );
+
+    let war3_id = g.next_design_id;
+    g.next_design_id += 1;
+    add_design(
+        &mut g,
+        3,
+        Prt::Joat,
+        vec![ShipDesign {
+            id: war3_id,
+            name: "E3 Raider".into(),
+            hull: HullId::Destroyer,
+            slots: vec![
+                SlotAssignment {
+                    slot_index: 0,
+                    component: ComponentId::QuickJump5,
+                    count: 1,
+                },
+                SlotAssignment {
+                    slot_index: 1,
+                    component: ComponentId::Laser,
+                    count: 2,
+                },
+                SlotAssignment {
+                    slot_index: 2,
+                    component: ComponentId::Tritanium,
+                    count: 1,
+                },
+            ],
+        }],
+    );
+
+    g.planets[0].starbase = Some(sb1_id);
+    g.planets[1].starbase = Some(sb2_id);
+
+    // Put E1's fleet at P1 and verify collect_gated_planets + try_stargate_shortcut_t3 uses E2's ally stargate.
+    let e1_emp = g.empires[&1].clone();
+    let war_st = compute_design_stats_for_race(
+        e1_emp.designs.iter().find(|d| d.id == war1_id).unwrap(),
+        &e1_emp.tech,
+        &e1_emp.race,
+    );
+    g.fleets.insert(
+        9501,
+        Fleet {
+            id: 9501,
+            name: "E1 Gate Taskforce".into(),
+            owner: 1,
+            x: 100.0,
+            y: 100.0,
+            ships: BTreeMap::from([(war1_id, 6)]),
+            armor_damage: BTreeMap::new(),
+            cargo_colonists: 0,
+            cargo_minerals: Minerals::zero(),
+            fuel: war_st.fuel_capacity * 6,
+            repeat_orders: false,
+            battle_plan: BattlePlan::default(),
+            waypoints: Vec::new(),
+        },
+    );
+
+    // Put a damaged low-fuel E1 fleet near P2 (at x=275, y=100; distance 25 ly to E2 SB vs 175 ly to E1 SB)
+    // and verify repair/refuel retreat picks E2's starbase.
+    g.fleets.insert(
+        9502,
+        Fleet {
+            id: 9502,
+            name: "E1 Limping DD".into(),
+            owner: 1,
+            x: 275.0,
+            y: 100.0,
+            ships: BTreeMap::from([(war1_id, 4)]),
+            armor_damage: BTreeMap::from([(war1_id, war_st.armor * 2)]), // >50% armor damage
+            cargo_colonists: 0,
+            cargo_minerals: Minerals::zero(),
+            fuel: 10,
+            repeat_orders: false,
+            battle_plan: BattlePlan::default(),
+            waypoints: Vec::new(),
+        },
+    );
+
+    // Put E1's scramble defender at x=255, y=100 (within 45 ly of P2) and E3 hostile fleet attacking P2.
+    g.fleets.insert(
+        9503,
+        Fleet {
+            id: 9503,
+            name: "E1 Ally Guard".into(),
+            owner: 1,
+            x: 255.0,
+            y: 100.0,
+            ships: BTreeMap::from([(war1_id, 8)]),
+            armor_damage: BTreeMap::new(),
+            cargo_colonists: 0,
+            cargo_minerals: Minerals::zero(),
+            fuel: war_st.fuel_capacity * 8,
+            repeat_orders: false,
+            battle_plan: BattlePlan::default(),
+            waypoints: Vec::new(),
+        },
+    );
+    g.fleets.insert(
+        9601,
+        Fleet {
+            id: 9601,
+            name: "E3 Besieger".into(),
+            owner: 3,
+            x: 300.0,
+            y: 100.0,
+            ships: BTreeMap::from([(war3_id, 4)]),
+            armor_damage: BTreeMap::new(),
+            cargo_colonists: 0,
+            cargo_minerals: Minerals::zero(),
+            fuel: 400,
+            repeat_orders: false,
+            battle_plan: BattlePlan::default(),
+            waypoints: Vec::new(),
+        },
+    );
+
+    refresh_intel_for_empire(&mut g, 1);
+    let view = build_player_view(&g, 1).unwrap();
+
+    let gated = crate::ai_t3::collect_gated_planets(&view);
+    assert!(
+        gated.iter().any(|g| g.0 == p2_id),
+        "collect_gated_planets must include ally stargate {}: {:?}",
+        p2_id, gated
+    );
+    let gate_hop = crate::ai_t3::try_stargate_shortcut_t3(
+        &g.fleets[&9501],
+        &view.empire,
+        (340.0, 100.0),
+        &gated,
+    );
+    assert!(
+        matches!(
+            gate_hop.as_ref().map(|w| &w.task),
+            Some(sim_core::state::WaypointTask::Stargate { dest_planet_id }) if *dest_planet_id == p2_id
+        ),
+        "E1 fleet at own gate must hop through ally gate {} toward E3 ({}): {:?}",
+        p2_id, p3_id, gate_hop
+    );
+
+    let mut rng = ChaCha8Rng::seed_from_u64(99);
+    let ord = plan_turn_with_difficulty(&view, AiDifficulty::Expert, &mut rng);
+
+    assert_eq!(
+        ord.fleet_waypoints
+            .get(&9502)
+            .and_then(|w| w.last())
+            .and_then(|w| w.planet_id),
+        Some(p2_id),
+        "Damaged low-fuel E1 fleet near E2 starbase must retreat to ally starbase {}: {:?}",
+        p2_id,
+        ord.fleet_waypoints.get(&9502)
+    );
+    assert_eq!(
+        ord.fleet_waypoints
+            .get(&9503)
+            .and_then(|w| w.last())
+            .and_then(|w| w.target_fleet_id),
+        Some(9601),
+        "Nearby E1 guard must scramble to intercept hostile E3 fleet 9601 besieging ally E2 colony {}: {:?}",
+        p2_id,
+        ord.fleet_waypoints.get(&9503)
+    );
+}

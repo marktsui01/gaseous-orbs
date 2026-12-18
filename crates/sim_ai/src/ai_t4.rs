@@ -1,4 +1,6 @@
-use crate::ai_common::DesignIndex;
+use crate::ai_common::{
+    is_ally_empire, is_hostile_empire, is_teammate_empire, seen_design_is_hostile, DesignIndex,
+};
 use crate::ai_profile::{AiArchetype, AiProfile};
 use crate::ai_t1;
 use crate::ai_t3::{try_stargate_shortcut_t3, GatedPlanet};
@@ -70,7 +72,7 @@ pub fn build_tactical_context(view: &PlayerView, hostile_mfs: &[&Minefield]) -> 
     let emp = &view.empire;
     let mut fleet_grid = SpatialGrid::with_capacity(60.0, view.scanned_fleets.len());
     for (idx, sf) in view.scanned_fleets.iter().enumerate() {
-        if sf.owner != emp.id && sf.total_ships > 0 {
+        if is_hostile_empire(view, sf.owner) && sf.total_ships > 0 {
             let pwr = estimate_scanned_fleet_power(sf, emp);
             fleet_grid.insert(sf.x, sf.y, (idx, pwr));
         }
@@ -90,13 +92,13 @@ pub fn build_tactical_context(view: &PlayerView, hostile_mfs: &[&Minefield]) -> 
         let mut alive_cnt: BTreeMap<u32, u32> = rep
             .initial_stacks
             .iter()
-            .filter(|s| s.empire_id != emp.id && !hull_spec(s.design.hull).is_starbase)
+            .filter(|s| is_hostile_empire(view, s.empire_id) && !hull_spec(s.design.hull).is_starbase)
             .map(|s| (s.stack_id, s.count))
             .collect();
         let mut sb_alive: BTreeMap<u32, u32> = rep
             .initial_stacks
             .iter()
-            .filter(|s| s.empire_id != emp.id && hull_spec(s.design.hull).is_starbase)
+            .filter(|s| is_hostile_empire(view, s.empire_id) && hull_spec(s.design.hull).is_starbase)
             .map(|s| (s.stack_id, s.count))
             .collect();
         for ev in &rep.events {
@@ -154,9 +156,9 @@ pub fn build_tactical_context(view: &PlayerView, hostile_mfs: &[&Minefield]) -> 
     }
     let seen_sb_power = emp
         .seen_designs
-        .values()
-        .filter(|d| hull_spec(d.hull).is_starbase)
-        .map(|d| estimate_design_power(d, emp))
+        .iter()
+        .filter(|(k, d)| seen_design_is_hostile(view, k) && hull_spec(d.hull).is_starbase)
+        .map(|(_, d)| estimate_design_power(d, emp))
         .max()
         .unwrap_or(0);
     TacticalContext {
@@ -711,14 +713,14 @@ pub fn find_colony_defender_target_t4<'a>(
         165.0
     };
     let mut best: Option<(i32, &'a ScannedFleet)> = None;
-    for p in &view.owned_planets {
+    let mut scan_def_colony = |cx: f32, cy: f32, radius: f32, score_bias: i32| {
         ctx.fleet_grid
-            .for_each_within(p.x, p.y, threat_r, |_, _, &(sf_idx, pwr)| {
+            .for_each_within(cx, cy, radius, |_, _, &(sf_idx, pwr)| {
                 if pwr == 0 {
                     return;
                 }
                 if let Some(sf) = view.scanned_fleets.get(sf_idx) {
-                    if sf.owner == emp.id {
+                    if is_ally_empire(view, sf.owner) {
                         return;
                     }
                     if is_ar {
@@ -732,18 +734,31 @@ pub fn find_colony_defender_target_t4<'a>(
                     if is_ar
                         && f.total_ships() >= 14
                         && pwr * 5 < own_fleet_pwr
-                        && (sf.x - p.x).hypot(sf.y - p.y) > 105.0
+                        && (sf.x - cx).hypot(sf.y - cy) > 105.0
                     {
                         return;
                     }
                     if d <= intercept_r {
-                        let score = d as i32 - (pwr as i32 / 8);
+                        let score = d as i32 - (pwr as i32 / 8) + score_bias;
                         if best.is_none_or(|b| score < b.0) {
                             best = Some((score, sf));
                         }
                     }
                 }
             });
+    };
+    for p in &view.owned_planets {
+        scan_def_colony(p.x, p.y, threat_r, 0);
+    }
+    for pr in &view.planet_reports {
+        if pr
+            .intel
+            .as_ref()
+            .and_then(|i| i.owner)
+            .is_some_and(|o| is_teammate_empire(view, o))
+        {
+            scan_def_colony(pr.x, pr.y, 65.0, 30);
+        }
     }
     best.map(|(_, sf)| sf)
 }
@@ -924,14 +939,21 @@ fn try_defensive_scramble_t4(
     }
     let threat_pwr = estimate_scanned_fleet_power(threat_sf, emp);
     let def_own_pwr = estimate_owned_fleet_power_with_index(f, didx);
-    let near_any_owned = view
+    let near_any_friendly = view
         .owned_planets
         .iter()
-        .any(|p| (p.x - threat_sf.x).hypot(p.y - threat_sf.y) <= 35.0);
+        .any(|p| (p.x - threat_sf.x).hypot(p.y - threat_sf.y) <= 35.0)
+        || view.planet_reports.iter().any(|pr| {
+            pr.intel
+                .as_ref()
+                .and_then(|i| i.owner)
+                .is_some_and(|o| is_teammate_empire(view, o))
+                && (pr.x - threat_sf.x).hypot(pr.y - threat_sf.y) <= 35.0
+        });
     let overkill_pest_chase = f.total_ships() >= 30
         && def_own_pwr > threat_pwr.saturating_mul(6)
         && !args.enemy_worlds.is_empty()
-        && !near_any_owned;
+        && !near_any_friendly;
     if overkill_pest_chase || already_cnt >= 2 || already_pwr >= threat_pwr.saturating_mul(2) {
         return false;
     }
@@ -1169,7 +1191,7 @@ pub fn dispatch_combat_fleet_t4_with_index(
     let packet_senders: BTreeSet<u32> = if profile.difficulty == AiDifficulty::Expert {
         view.visible_packets
             .iter()
-            .filter(|pk| pk.owner != emp.id)
+            .filter(|pk| is_hostile_empire(view, pk.owner))
             .map(|pk| pk.owner)
             .collect()
     } else {
@@ -1230,6 +1252,11 @@ pub fn dispatch_combat_fleet_t4_with_index(
                             cd.stats.is_armed() && cd.stats.mine_layers.is_empty()
                         })
                 })
+        }) || view.scanned_fleets.iter().any(|sf| {
+            is_teammate_empire(view, sf.owner)
+                && (sf.x - ew.x).abs() < 0.5
+                && (sf.y - ew.y).abs() < 0.5
+                && estimate_scanned_fleet_power(sf, emp) > 0
         });
         let siege_ready_sb = is_armed && has_sb && own_power >= raw_threat.saturating_mul(13) / 10;
         let siege_ready_pkt = profile.difficulty == AiDifficulty::Expert
@@ -1553,7 +1580,7 @@ pub fn dispatch_combat_fleet_t4_with_index(
                     return;
                 }
                 if let Some(sf) = view.scanned_fleets.get(sf_idx) {
-                    if sf.owner == emp.id {
+                    if is_ally_empire(view, sf.owner) {
                         return;
                     }
                     let dist = (fx - target.x).hypot(fy - target.y);
@@ -1583,7 +1610,7 @@ pub fn dispatch_combat_fleet_t4_with_index(
                 }
             });
         for sf in &view.scanned_fleets {
-            if sf.owner == emp.id || estimate_scanned_fleet_power(sf, emp) == 0 {
+            if is_ally_empire(view, sf.owner) || estimate_scanned_fleet_power(sf, emp) == 0 {
                 continue;
             }
             let armed_cnt = if !sf.ships_by_design.is_empty() {
@@ -1863,22 +1890,41 @@ pub fn dispatch_combat_fleet_t4_with_index(
                 let mut rally_target = (hub.id, hub.x, hub.y);
                 let mut rally_w = w;
                 if gated_planets.is_empty() && w + 2 <= desired_w {
-                    if let Some((hop_p, hop_w)) = view
+                    let mut hop_cands: Vec<(PlanetId, f32, f32, bool)> = view
                         .owned_planets
                         .iter()
-                        .filter(|p| {
-                            p.id != hub.id
-                                && ai_t1::planet_can_refuel(p, emp)
-                                && ((p.x - f.x).abs() > 0.5 || (p.y - f.y).abs() > 0.5)
-                                && ((p.x - hub.x).hypot(p.y - hub.y) + 40.0 < d_hub)
+                        .filter(|p| p.id != hub.id && ai_t1::planet_can_refuel(p, emp))
+                        .map(|p| (p.id, p.x, p.y, true))
+                        .collect();
+                    for pr in &view.planet_reports {
+                        if pr.id != hub.id
+                            && pr.intel.as_ref().is_some_and(|i| {
+                                i.has_starbase && i.owner.is_some_and(|o| is_teammate_empire(view, o))
+                            })
+                        {
+                            hop_cands.push((
+                                pr.id,
+                                pr.x,
+                                pr.y,
+                                view.ally_stargates.contains_key(&pr.id),
+                            ));
+                        }
+                    }
+                    if let Some((hop_id, hop_x, hop_y, hop_w, _)) = hop_cands
+                        .into_iter()
+                        .filter(|&(_, px, py, _)| {
+                            ((px - f.x).abs() > 0.5 || (py - f.y).abs() > 0.5)
+                                && ((px - hub.x).hypot(py - hub.y) + 40.0 < d_hub)
                         })
-                        .filter_map(|p| {
-                            let hw = ai_t1::safe_fuel_warp_t1(f, emp, &[], (p.x, p.y), desired_w);
-                            (hw >= desired_w.saturating_sub(1)).then_some((p, hw))
+                        .filter_map(|(pid, px, py, prio)| {
+                            let hw = ai_t1::safe_fuel_warp_t1(f, emp, &[], (px, py), desired_w);
+                            (hw >= desired_w.saturating_sub(1)).then_some((pid, px, py, hw, prio))
                         })
-                        .min_by_key(|(p, _)| ((p.x - hub.x).powi(2) + (p.y - hub.y).powi(2)) as i32)
+                        .min_by_key(|&(_, px, py, _, prio)| {
+                            (!prio, ((px - hub.x).powi(2) + (py - hub.y).powi(2)) as i32)
+                        })
                     {
-                        rally_target = (hop_p.id, hop_p.x, hop_p.y);
+                        rally_target = (hop_id, hop_x, hop_y);
                         rally_w = hop_w;
                     }
                 }

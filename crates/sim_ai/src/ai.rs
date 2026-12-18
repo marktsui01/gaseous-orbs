@@ -11,7 +11,10 @@ use sim_core::turn::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::ai_common::{at_same_pos, dist_sq_i32, fleet_is_moving, DesignIndex};
+use crate::ai_common::{
+    at_same_pos, dist_sq_i32, fleet_is_moving, is_ally_empire, is_friendly_starbase_planet,
+    is_hostile_empire, is_teammate_empire, nearest_friendly_starbase, DesignIndex,
+};
 pub use crate::ai_profile::{profile_for, AiArchetype, AiProfile, AiTuningOverrides};
 use crate::ai_t1;
 use sim_core::state::AiDifficulty;
@@ -1150,25 +1153,22 @@ fn dispatch_combat_or_bomber_fleet(
         );
         *micro_left = micro_left.saturating_sub(1);
     } else if needs_repair_retreat || low_combat_fuel {
-        if let Some(sb_p) = view
-            .owned_planets
-            .iter()
-            .filter(|p| ai_t1::planet_can_refuel(p, emp))
-            .min_by_key(|p| dist_sq_i32(p.x, p.y, f.x, f.y))
+        if let Some((sb_id, sb_x, sb_y)) =
+            nearest_friendly_starbase(view, f, !needs_repair_retreat)
         {
-            if (sb_p.x - f.x).hypot(sb_p.y - f.y) >= 0.5 {
+            if (sb_x - f.x).hypot(sb_y - f.y) >= 0.5 {
                 let desired_w = if needs_repair_retreat {
                     ai_t1::fleet_ideal_warp(f, emp)
                 } else {
                     6
                 };
-                let w = ai_t1::safe_fuel_warp_t1(f, emp, hostile_mfs, (sb_p.x, sb_p.y), desired_w);
+                let w = ai_t1::safe_fuel_warp_t1(f, emp, hostile_mfs, (sb_x, sb_y), desired_w);
                 orders.fleet_waypoints.insert(
                     f.id,
                     vec![Waypoint {
-                        x: sb_p.x,
-                        y: sb_p.y,
-                        planet_id: Some(sb_p.id),
+                        x: sb_x,
+                        y: sb_y,
+                        planet_id: Some(sb_id),
                         target_fleet_id: None,
                         warp: w,
                         task: WaypointTask::None,
@@ -1422,7 +1422,7 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
             pr.intel
                 .as_ref()
                 .and_then(|i| i.owner)
-                .is_some_and(|o| o != emp.id)
+                .is_some_and(|o| is_hostile_empire(view, o))
         })
         .collect();
     let hostile_mfs: Vec<&Minefield> = if profile.difficulty <= AiDifficulty::Easy {
@@ -1430,7 +1430,7 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
     } else {
         view.visible_minefields
             .iter()
-            .filter(|mf| mf.owner != emp.id && mf.mines > 0)
+            .filter(|mf| is_hostile_empire(view, mf.owner) && mf.mines > 0)
             .collect()
     };
 
@@ -1668,7 +1668,7 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
                                 .and_then(|pr| pr.intel.as_ref())
                                 .is_some_and(|i| {
                                     i.owner.is_none()
-                                        || i.owner == Some(emp.id)
+                                        || i.owner.is_some_and(|o| is_ally_empire(view, o))
                                         || i.estimated_pop == Some(0)
                                         || (!fc.is_armed
                                             && i.has_starbase
@@ -1728,7 +1728,7 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
                             .is_some_and(|i| match w.task {
                                 WaypointTask::Bombard => {
                                     i.owner.is_none()
-                                        || i.owner == Some(emp.id)
+                                        || i.owner.is_some_and(|o| is_ally_empire(view, o))
                                         || (!fc.is_armed
                                             && i.has_starbase
                                             && !armed_fleet_targets_planet(
@@ -1749,6 +1749,31 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
                         && w.target_fleet_id.is_none()
                         && w.task == WaypointTask::None
                 });
+            let stale_ally_intercept = (fc.is_armed || fc.has_bombs)
+                && f.waypoints.iter().any(|w| {
+                    w.target_fleet_id.is_some_and(|tid| {
+                        view.scanned_fleets
+                            .iter()
+                            .any(|sf| sf.id == tid && is_ally_empire(view, sf.owner))
+                    })
+                });
+            let stale_ally_invasion = fc.role == FleetRole::Freighter
+                && f.cargo_colonists > 0
+                && f.waypoints.last().is_some_and(|w| {
+                    (matches!(w.task, WaypointTask::UnloadAll)
+                        || matches!(
+                            &w.task,
+                            WaypointTask::Transport(t)
+                                if matches!(t.colonists, CargoAction::UnloadAll)
+                        ))
+                        && w.planet_id.is_some_and(|pid| {
+                            report_by_id
+                                .get(&pid)
+                                .and_then(|pr| pr.intel.as_ref())
+                                .and_then(|i| i.owner)
+                                .is_some_and(|o| is_teammate_empire(view, o))
+                        })
+                });
             let empty_unload_freight = profile.difficulty >= AiDifficulty::Standard
                 && fc.role == FleetRole::Freighter
                 && f.waypoints.len() == 1
@@ -1768,7 +1793,7 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
                 .waypoints
                 .last()
                 .and_then(|w| w.planet_id)
-                .is_some_and(|pid| view.owned_planets.iter().any(|op| op.id == pid));
+                .is_some_and(|pid| is_friendly_starbase_planet(view, &report_by_id, pid));
             let ar_damaged_in_transit = emp.race.prt == sim_core::state::Prt::Ar
                 && profile.difficulty == AiDifficulty::Expert
                 && fc.role == FleetRole::CombatWarship
@@ -1786,7 +1811,7 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
                                 .intel
                                 .as_ref()
                                 .and_then(|i| i.owner)
-                                .is_some_and(|o| o != emp.id);
+                                .is_some_and(|o| is_hostile_empire(view, o));
                             let has_sb = pr.intel.as_ref().is_some_and(|i| i.has_starbase);
                             if !is_enemy || has_sb || (pr.x - f.x).hypot(pr.y - f.y) > 95.0 {
                                 return false;
@@ -1812,6 +1837,8 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
                 continue;
             }
             if orphaned_intercept
+                || stale_ally_intercept
+                || stale_ally_invasion
                 || empty_unload_freight
                 || stale_combat_target
                 || ar_damaged_in_transit
@@ -2050,7 +2077,7 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
                 && effective_wps
                     .last()
                     .and_then(|w| w.planet_id)
-                    .is_some_and(|pid| view.owned_planets.iter().any(|op| op.id == pid));
+                    .is_some_and(|pid| is_friendly_starbase_planet(view, &report_by_id, pid));
             if retreating_disengage {
                 continue;
             }
@@ -2073,7 +2100,9 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
                     .and_then(|w| w.planet_id)
                     .and_then(|pid| report_by_id.get(&pid))
                     .and_then(|pr| pr.intel.as_ref())
-                    .is_some_and(|i| i.owner.is_some_and(|o| o != emp.id) && i.has_starbase);
+                    .is_some_and(|i| {
+                        i.owner.is_some_and(|o| is_hostile_empire(view, o)) && i.has_starbase
+                    });
                 let desired = crate::ar_vcr::choose_ar_fleet_battle_tactic_for_target(
                     f,
                     view,

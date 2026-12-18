@@ -1,4 +1,6 @@
-use crate::ai_common::{at_same_pos, dist_sq_i32, fleet_is_moving, DesignIndex};
+use crate::ai_common::{
+    at_same_pos, dist_sq_i32, fleet_is_moving, is_ally_empire, is_hostile_empire, DesignIndex,
+};
 use crate::ai_t1;
 use sim_core::rules::compute_design_stats_for_race;
 use sim_core::state::{
@@ -11,7 +13,8 @@ pub type GatedPlanet = (PlanetId, f32, f32, u32, u32);
 
 pub fn collect_gated_planets(view: &PlayerView) -> Vec<GatedPlanet> {
     let emp = &view.empire;
-    view.owned_planets
+    let mut gated: Vec<GatedPlanet> = view
+        .owned_planets
         .iter()
         .filter_map(|p| {
             let sbid = p.starbase?;
@@ -23,7 +26,19 @@ pub fn collect_gated_planets(view: &PlayerView) -> Vec<GatedPlanet> {
                 None
             }
         })
-        .collect()
+        .collect();
+    if !view.ally_stargates.is_empty() {
+        let report_xy: BTreeMap<PlanetId, (f32, f32)> =
+            view.planet_reports.iter().map(|pr| (pr.id, (pr.x, pr.y))).collect();
+        for (&pid, &(mass, range)) in &view.ally_stargates {
+            if mass > 0 && range > 0 && !gated.iter().any(|g| g.0 == pid) {
+                if let Some(&(x, y)) = report_xy.get(&pid) {
+                    gated.push((pid, x, y, mass, range));
+                }
+            }
+        }
+    }
+    gated
 }
 
 /// Returns a safe zero-fuel Stargate hop waypoint if `f` is currently orbiting a friendly gated
@@ -182,6 +197,7 @@ fn eff_queue_has_ship(pl: &sim_core::state::Planet, orders: &EmpireOrders, is_ar
 fn plan_mass_driver_packets_t3(
     view: &PlayerView,
     didx: &DesignIndex<'_>,
+    report_by_id: &BTreeMap<PlanetId, &PlanetReportView>,
     enemy_worlds: &[&PlanetReportView],
     orders: &mut EmpireOrders,
     micro_left: &mut usize,
@@ -215,11 +231,17 @@ fn plan_mass_driver_packets_t3(
                     orders.planet_packet_orders.insert(p.id, (None, 0));
                 }
             } else {
+                let dst_is_ally = report_by_id
+                    .get(&dst_id)
+                    .and_then(|pr| pr.intel.as_ref())
+                    .and_then(|i| i.owner)
+                    .is_some_and(|o| is_ally_empire(view, o));
                 let target_has_sb = enemy_worlds
                     .iter()
                     .any(|ew| ew.id == dst_id && ew.intel.as_ref().is_some_and(|i| i.has_starbase));
                 let yard_needs_fe = donor_has_ship_q && p.surface.ironium < 220;
-                if p.surface.total() < 200
+                if dst_is_ally
+                    || p.surface.total() < 200
                     || (yard_needs_fe && p.surface.boranium < 180 && p.surface.germanium < 200)
                     || (target_has_sb && p_drv_warp < 10)
                 {
@@ -598,7 +620,7 @@ fn plan_sd_detonation_t3(view: &PlayerView, didx: &DesignIndex<'_>, orders: &mut
                 continue;
             }
             let hit = view.scanned_fleets.iter().any(|sf| {
-                sf.owner != emp.id
+                is_hostile_empire(view, sf.owner)
                     && (sf.x - mf.x).powi(2) + (sf.y - mf.y).powi(2) <= mf.mines as f32
                     && (mf.mines < 3_500 || sf.total_ships >= 3 || sf.estimated_mass >= 120)
             });
@@ -667,7 +689,7 @@ fn dispatch_ss_raider_fleet_t3(
     let sf_target = view
         .scanned_fleets
         .iter()
-        .filter(|sf| sf.owner != emp.id)
+        .filter(|sf| is_hostile_empire(view, sf.owner))
         .min_by_key(|sf| dist_sq_i32(sf.x, sf.y, f.x, f.y));
     if let Some(ew) = planet_target {
         let w = ai_t1::safe_fuel_warp_t1(
@@ -832,7 +854,7 @@ pub fn plan_prt_signatures_t3_with_index(
     let mut handled: BTreeSet<FleetId> = BTreeSet::new();
 
     // 1. P4 Safe Inter-Colony Mass Driver Mineral Highways + Pp Offensive Packets.
-    plan_mass_driver_packets_t3(view, didx, enemy_worlds, orders, micro_left);
+    plan_mass_driver_packets_t3(view, didx, report_by_id, enemy_worlds, orders, micro_left);
 
     // 2. Sd: Detonate friendly minefields when enemy fleets enter their perimeter.
     plan_sd_detonation_t3(view, didx, orders);
