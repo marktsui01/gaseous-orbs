@@ -14,7 +14,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 COPY --from=builder /build/target/release/server /app/server
-COPY web /app/web
+COPY --chown=app:app web /app/web
+RUN chmod -R u+rwX,go+rX /app/web
 
 ENV STARS_ADDR=0.0.0.0:8080
 ENV STARS_DB_PATH=/data/stars.db
