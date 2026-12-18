@@ -1,0 +1,14 @@
+/target/
+*.swp
+.DS_Store
+*.db
+*.db-*
+stars.db*
+reference/
+session_logs/
+ux_audit_screenshots/
+/anchors/
+__pycache__/
+*.pyc
+.env*
+*.log

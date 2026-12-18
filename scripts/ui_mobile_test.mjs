@@ -1,0 +1,644 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, "..");
+const SERVER_BIN = path.join(ROOT, "target", "debug", "server");
+const CHROMIUM_BIN = fs.existsSync("/usr/bin/chromium") ? "/usr/bin/chromium" : "chromium";
+
+async function findFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      srv.close((err) => (err ? reject(err) : resolve(addr.port)));
+    });
+    srv.on("error", reject);
+  });
+}
+
+async function waitForHealth(baseUrl, child) {
+  for (let i = 0; i < 60; i++) {
+    if (child.exitCode !== null) {
+      throw new Error(`Server exited early with code ${child.exitCode}`);
+    }
+    try {
+      const res = await fetch(`${baseUrl}/api/health`);
+      if (res.ok) return;
+    } catch {
+      // retry
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error("Timed out waiting for /api/health");
+}
+
+async function waitForCdpWsUrl(port, child) {
+  for (let i = 0; i < 200; i++) {
+    if (child.exitCode !== null) {
+      throw new Error(`Chromium exited early with code ${child.exitCode}`);
+    }
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/json/list`);
+      if (res.ok) {
+        const targets = await res.json();
+        const page = targets.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
+        if (page) return page.webSocketDebuggerUrl;
+      }
+    } catch {
+      // retry
+    }
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  throw new Error("Timed out waiting for Chromium CDP endpoint");
+}
+
+async function stopProc(child) {
+  if (!child || child.exitCode !== null) return;
+  child.kill("SIGTERM");
+  await new Promise((resolve) => {
+    const t = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+      resolve();
+    }, 2000);
+    child.once("exit", () => {
+      clearTimeout(t);
+      resolve();
+    });
+  });
+}
+
+class CdpClient {
+  constructor(ws) {
+    this.ws = ws;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.consoleErrors = [];
+    this.pageExceptions = [];
+
+    ws.addEventListener("message", (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.id) {
+        const p = this.pending.get(msg.id);
+        if (p) {
+          this.pending.delete(msg.id);
+          if (msg.error) p.reject(new Error(`${msg.error.message || "CDP error"}`));
+          else p.resolve(msg.result);
+        }
+        return;
+      }
+      if (msg.method === "Runtime.consoleAPICalled" && msg.params?.type === "error") {
+        const args = (msg.params.args || []).map((a) => a.value ?? a.description ?? "").join(" ");
+        this.consoleErrors.push(args);
+      } else if (msg.method === "Runtime.exceptionThrown") {
+        const desc =
+          msg.params?.exceptionDetails?.exception?.description ||
+          msg.params?.exceptionDetails?.text ||
+          "Uncaught exception";
+        this.pageExceptions.push(desc);
+      }
+    });
+  }
+
+  static async connect(wsUrl) {
+    const ws = new WebSocket(wsUrl);
+    await new Promise((resolve, reject) => {
+      ws.addEventListener("open", resolve, { once: true });
+      ws.addEventListener("error", reject, { once: true });
+    });
+    const client = new CdpClient(ws);
+    await client.send("Page.enable");
+    await client.send("Runtime.enable");
+    return client;
+  }
+
+  send(method, params = {}) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  async eval(expression) {
+    const res = await this.send("Runtime.evaluate", {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    if (res.exceptionDetails) {
+      throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text);
+    }
+    return res.result?.value;
+  }
+
+  async waitFor(expression, label, timeoutMs = 8000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const val = await this.eval(expression);
+      if (val) return val;
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    throw new Error(`Timed out waiting for: ${label}`);
+  }
+
+  async click(selector, label = selector) {
+    await this.waitFor(`Boolean(document.querySelector(${JSON.stringify(selector)}))`, `exists: ${label}`);
+    const clicked = await this.eval(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el || el.disabled) return false;
+      el.click();
+      return true;
+    })()`);
+    assert(clicked, `Element ${label} (${selector}) missing or disabled`);
+  }
+
+  async touchTap(x, y) {
+    await this.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x, y, radiusX: 4, radiusY: 4, force: 1, id: 1 }],
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    await this.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
+  }
+
+  async touchDrag(x1, y1, x2, y2) {
+    await this.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: x1, y: y1, radiusX: 4, radiusY: 4, force: 1, id: 1 }],
+    });
+    for (let i = 1; i <= 5; i++) {
+      const x = x1 + ((x2 - x1) * i) / 5;
+      const y = y1 + ((y2 - y1) * i) / 5;
+      await this.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: [{ x, y, radiusX: 4, radiusY: 4, force: 1, id: 1 }],
+      });
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    await this.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
+  }
+
+  close() {
+    try {
+      this.ws.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function setMobileViewport(cdp, width, height) {
+  await cdp.send("Emulation.setDeviceMetricsOverride", {
+    width,
+    height,
+    deviceScaleFactor: 1,
+    mobile: true,
+  });
+  await cdp.send("Emulation.setTouchEmulationEnabled", {
+    enabled: true,
+    maxTouchPoints: 5,
+  });
+  await new Promise((r) => setTimeout(r, 150));
+}
+
+async function main() {
+  assert(fs.existsSync(SERVER_BIN), `Missing server binary at ${SERVER_BIN}`);
+  assert(fs.existsSync(CHROMIUM_BIN), `Chromium not found at ${CHROMIUM_BIN}`);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "stars-ui-mobile-"));
+  const dbPath = path.join(tmpDir, "mobile_test.db");
+  const chromeProfile = path.join(tmpDir, "chrome-profile");
+  fs.mkdirSync(chromeProfile, { recursive: true });
+
+  const srvPort = await findFreePort();
+  const cdpPort = await findFreePort();
+  const baseUrl = `http://127.0.0.1:${srvPort}`;
+
+  const serverChild = spawn(SERVER_BIN, [], {
+    cwd: ROOT,
+    env: {
+      ...process.env,
+      STARS_ADDR: `127.0.0.1:${srvPort}`,
+      STARS_DB_PATH: dbPath,
+      STARS_WEB_DIR: path.join(ROOT, "web"),
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  let chromeChild = null;
+  let cdp = null;
+
+  try {
+    await waitForHealth(baseUrl, serverChild);
+
+    chromeChild = spawn(
+      CHROMIUM_BIN,
+      [
+        "--headless",
+        "--disable-gpu",
+        "--disable-dev-shm-usage",
+        "--no-sandbox",
+        `--remote-debugging-port=${cdpPort}`,
+        `--user-data-dir=${chromeProfile}`,
+        "about:blank",
+      ],
+      { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] }
+    );
+
+    const wsUrl = await waitForCdpWsUrl(cdpPort, chromeChild);
+    cdp = await CdpClient.connect(wsUrl);
+
+    // 1. 390x844 iPhone 14 Portrait flow (including mobile registration modal & account dialog)
+    await setMobileViewport(cdp, 390, 844);
+    await cdp.send("Page.navigate", { url: baseUrl });
+    await cdp.waitFor(
+      `Boolean(document.getElementById("modal-auth")) && !document.getElementById("modal-auth").classList.contains("hidden") && Boolean(document.getElementById("auth-panel-register")) && !document.getElementById("auth-panel-register").classList.contains("hidden")`,
+      "mobile auth registration modal visible",
+      12000
+    );
+    assert.equal(
+      await cdp.eval(`document.documentElement.scrollWidth - window.innerWidth`),
+      0,
+      "Auth modal must have zero horizontal overflow on 390x844 mobile"
+    );
+    await cdp.eval(`(() => {
+      document.getElementById("auth-register-username").value = "mob_tunky";
+      document.getElementById("auth-register-form").requestSubmit();
+    })()`);
+    await cdp.waitFor(
+      `Boolean(document.getElementById("auth-panel-created")) && !document.getElementById("auth-panel-created").classList.contains("hidden")`,
+      "mobile created token screen visible"
+    );
+    await cdp.click("#btn-auth-continue", "Mobile continue to game");
+    await cdp.waitFor(
+      `Boolean(document.getElementById("btn-mobile-menu")) && document.getElementById("hud-game-name")?.textContent !== "No Sector Loaded" && document.getElementById("hud-game-name")?.textContent !== ""`,
+      "mobile boot ready",
+      12000
+    );
+
+    await cdp.click("#btn-mobile-menu", "Open Mobile Menu for Account check");
+    await cdp.waitFor(`!document.getElementById("modal-mobile-menu").classList.contains("hidden")`, "Mobile Menu opened for Account check");
+    await cdp.click("#btn-mob-account", "Open Account modal on mobile");
+    await cdp.waitFor(`!document.getElementById("modal-account").classList.contains("hidden")`, "Mobile Account modal opened");
+    assert.equal(
+      await cdp.eval(`document.documentElement.scrollWidth - window.innerWidth`),
+      0,
+      "Mobile Account modal must have zero horizontal overflow on 390x844"
+    );
+    await cdp.click('#modal-account [data-close="modal-account"]', "Close Mobile Account modal");
+
+    const initMetrics = await cdp.eval(`(() => {
+      const tb = document.querySelector(".map-toolbar").getBoundingClientRect();
+      const zg = document.querySelector(".map-zoom-group").getBoundingClientRect();
+      const ov = document.getElementById("map-overlay-mode").getBoundingClientRect();
+      const bannerDisp = getComputedStyle(document.getElementById("mobile-plot-banner")).display;
+      return {
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+        hudH: document.querySelector(".hud-bar").getBoundingClientRect().height,
+        bannerDisp,
+        ovRight: ov.right,
+        tbBottom: tb.bottom,
+        zgTop: zg.top,
+        menuBtnH: document.getElementById("btn-mobile-menu").getBoundingClientRect().height,
+        endBtnH: document.getElementById("btn-end-turn").getBoundingClientRect().height,
+      };
+    })()`);
+    assert.equal(initMetrics.overflow, 0, `Root horizontal overflow at 390px: ${JSON.stringify(initMetrics)}`);
+    assert.equal(initMetrics.bannerDisp, "none", "Plot banner must stay hidden when Plot Route is off");
+    assert(initMetrics.ovRight <= 390, `View overlay select clipped off screen: ${JSON.stringify(initMetrics)}`);
+    assert(initMetrics.zgTop >= initMetrics.tbBottom, `Zoom group overlaps 2-row toolbar: ${JSON.stringify(initMetrics)}`);
+    assert(initMetrics.menuBtnH >= 36 && initMetrics.endBtnH >= 36, "Top mobile buttons must be >= 36px");
+
+    // Open mobile menu -> Launch m1_expansion_and_colonize -> switch to Habitability view
+    await cdp.click("#btn-mobile-menu", "Open Mobile Menu");
+    await cdp.waitFor(`!document.getElementById("modal-mobile-menu").classList.contains("hidden")`, "Mobile Menu opened");
+    await cdp.click("#btn-mob-games", "Open Sectors from Mobile Menu");
+    await cdp.waitFor(`document.querySelectorAll('#scenarios-list [data-launch-scen]').length === 5`, "Scenarios listed");
+    await cdp.click('[data-launch-scen="m1_expansion_and_colonize"]', "Launch M1");
+    await cdp.waitFor(`document.getElementById("modal-games").classList.contains("hidden")`, "M1 launched");
+
+    // Touch drag pan & real touch tap on Sol
+    const solPt = await cdp.eval(`(() => {
+      const c = document.getElementById("starmap-canvas");
+      const r = c.getBoundingClientRect();
+      return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+    })()`);
+    await cdp.touchDrag(solPt.x, solPt.y, solPt.x + 60, solPt.y + 40);
+    await cdp.click("#btn-zoom-fit", "Fit galaxy after pan");
+
+    // Open Planet sheet via bottom nav -> verify half & full states -> back to Map
+    await cdp.click('[data-mobile-nav="planet"]', "Open Planet bottom sheet");
+    await cdp.waitFor(
+      `document.querySelector('.inspector-dock')?.getAttribute('data-sheet') === 'half'`,
+      "Sheet at half"
+    );
+    await cdp.click("#btn-sheet-expand", "Expand Planet sheet");
+    await cdp.waitFor(
+      `document.querySelector('.inspector-dock')?.getAttribute('data-sheet') === 'full'`,
+      "Sheet at full"
+    );
+    const mineralGapOk = await cdp.eval(`(() => {
+      const grid = document.querySelector('.mineral-grid');
+      const box = grid?.closest('.panel-box')?.getBoundingClientRect();
+      const labels = [...document.querySelectorAll('.mineral-row > span:first-child')];
+      const tracks = [...document.querySelectorAll('.mineral-row .bar-track')];
+      const stocks = [...document.querySelectorAll('.mineral-row .mineral-stock')];
+      const rates = [...document.querySelectorAll('.mineral-row .mineral-rate')];
+      return Boolean(box) &&
+        labels.length === 3 &&
+        stocks.length === 3 &&
+        rates.length === 3 &&
+        rates.every((r) => /\\+\\d+\\/yr/.test(r.textContent)) &&
+        labels.every((l, i) =>
+          l.getBoundingClientRect().right < tracks[i].getBoundingClientRect().left &&
+          tracks[i].getBoundingClientRect().right < stocks[i].getBoundingClientRect().left &&
+          stocks[i].getBoundingClientRect().right < rates[i].getBoundingClientRect().left &&
+          rates[i].getBoundingClientRect().right <= box.right + 1
+        );
+    })()`);
+    assert(mineralGapOk, "Expected clean non-overlapping 4-column mineral stock, +rate/yr, and conc layout");
+
+    // Verify mobile-only x10 build queue toggle works for Factories and stays within sheet width
+    await cdp.waitFor(
+      `Boolean(document.getElementById("btn-queue-x10")) && getComputedStyle(document.getElementById("btn-queue-x10")).display !== "none"`,
+      "Mobile x10 toggle visible in Planet sheet"
+    );
+    await cdp.click("#btn-queue-x10", "Toggle x10 ON on mobile");
+    await cdp.waitFor(
+      `document.querySelector('[data-add-q="Factory:1"]')?.textContent === "+10 Factories" && document.querySelector('[data-add-q="Factory:5"]')?.textContent === "+50 Factories"`,
+      "Build queue labels switched to x10"
+    );
+    await cdp.click('[data-add-q="Factory:1"]', "Queue +10 Factories via mobile x10 toggle");
+    await cdp.waitFor(
+      `document.querySelector('.queue-item strong')?.textContent.includes("10x Manual Factory")`,
+      "10x Manual Factory queued via mobile x10 toggle"
+    );
+    await cdp.click("#btn-queue-x10", "Toggle x10 OFF on mobile");
+    await cdp.waitFor(
+      `document.querySelector('[data-add-q="Factory:1"]')?.textContent === "+1 Factory"`,
+      "Build queue labels restored after toggling x10 OFF"
+    );
+
+    await cdp.click('[data-mobile-nav="map"]', "Collapse sheet via Map button");
+    await cdp.waitFor(
+      `document.querySelector('.inspector-dock')?.getAttribute('data-sheet') === 'closed'`,
+      "Sheet closed via Map nav"
+    );
+
+    // Fleet sheet Option A Orbital Cargo sliders + Plot Route mobile banner
+    await cdp.click('[data-mobile-nav="fleet"]', "Open Fleet sheet");
+    await cdp.waitFor(`Boolean(document.getElementById("btn-fleet-rendezvous"))`, "Fleet controls visible");
+    const pickedMobCol = await cdp.eval(`(() => {
+      const chips = [...document.querySelectorAll('[data-pick-fleet]')];
+      const target = chips.find((c) => c.textContent.includes("Mayflower II"));
+      if (!target) return false;
+      target.click();
+      return true;
+    })()`);
+    assert(pickedMobCol, "Expected Mayflower II chip on mobile Fleet sheet");
+    await cdp.waitFor(
+      `Boolean(document.getElementById("cargo-slider-col")) && Boolean(document.getElementById("btn-cargo-apply"))`,
+      "Mobile Option A Orbital Cargo sliders rendered"
+    );
+    const mobCargoOverflow = await cdp.eval(`(() => {
+      const p = document.getElementById("orbital-cargo-panel");
+      return p ? p.scrollWidth - p.clientWidth : 999;
+    })()`);
+    assert(mobCargoOverflow <= 1, `Mobile Orbital Cargo overflow at 390px: ${mobCargoOverflow}`);
+    await cdp.eval(`(() => {
+      const sl = document.getElementById("cargo-slider-col");
+      sl.value = "5";
+      sl.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await cdp.waitFor(`!document.getElementById("btn-cargo-apply").disabled`, "Mobile Apply Cargo enabled");
+    await cdp.click("#btn-cargo-apply", "Apply mobile cargo load");
+    await cdp.waitFor(
+      `document.getElementById("inspector-content").textContent.includes("500 col")`,
+      "Mobile cargo transfer applied cleanly"
+    );
+    await cdp.click("#btn-plot-mode", "Activate Plot Route mode");
+    await cdp.waitFor(
+      `document.querySelector('.inspector-dock')?.getAttribute('data-sheet') === 'closed' && getComputedStyle(document.getElementById("mobile-plot-banner")).display === "flex"`,
+      "Plot Route collapses sheet and shows mobile banner"
+    );
+    const tapWorldPt = await cdp.eval(`(() => {
+      const c = document.getElementById("starmap-canvas").getBoundingClientRect();
+      return { x: Math.round(c.left + c.width * 0.45), y: Math.round(c.top + c.height * 0.45) };
+    })()`);
+    await cdp.touchTap(tapWorldPt.x, tapWorldPt.y);
+    await cdp.click("#btn-mobile-plot-done", "Finish mobile plot mode");
+    await cdp.waitFor(
+      `getComputedStyle(document.getElementById("mobile-plot-banner")).display === "none" && document.querySelector('.inspector-dock')?.getAttribute('data-sheet') === 'half' && document.querySelectorAll('[data-wp-del]').length >= 1`,
+      "Waypoint plotted via touch and Plot banner dismissed"
+    );
+
+    // Verify Designer, Tech Tree, and Reports modals have zero horizontal overflow on 390px
+    await cdp.click("#btn-mobile-menu", "Open Menu for Designer");
+    await cdp.click("#btn-mob-designer", "Open Designer");
+    await cdp.waitFor(
+      `Boolean(document.getElementById("des-name")) && document.getElementById("des-stats-col")?.textContent.includes("Blueprint Preview")`,
+      "Designer & preview loaded"
+    );
+    const designerMobileOk = await cdp.eval(`(() => {
+      const body = document.getElementById("designer-body");
+      const visPanels = [...body.querySelectorAll(":scope > .panel-box")].filter(
+        (p) => getComputedStyle(p).display !== "none"
+      );
+      return {
+        tabsCount: body.querySelectorAll("[data-des-mob-tab]").length,
+        overflow: body.scrollWidth - body.clientWidth,
+        panelHeights: visPanels.map((p) => p.getBoundingClientRect().height),
+      };
+    })()`);
+    assert.equal(designerMobileOk.tabsCount, 3, `Expected 3 Designer mobile tabs, got ${JSON.stringify(designerMobileOk)}`);
+    assert(designerMobileOk.overflow <= 1, `Designer horizontal overflow: ${JSON.stringify(designerMobileOk)}`);
+    assert(
+      designerMobileOk.panelHeights.length === 1 && designerMobileOk.panelHeights[0] >= 180,
+      `Designer active tab panel crushed: ${JSON.stringify(designerMobileOk)}`
+    );
+    for (const tab of ["blueprints", "preview", "editor"]) {
+      await cdp.click(`[data-des-mob-tab="${tab}"]`, `Designer mobile tab ${tab}`);
+      const tabOk = await cdp.eval(`(() => {
+        const body = document.getElementById("designer-body");
+        const active = body.querySelector(':scope > .panel-box.des-mob-active');
+        const footer = document.getElementById("des-mobile-footer");
+        const footerHidden = !footer || getComputedStyle(footer).display === "none";
+        const footerBottom = footer ? footer.getBoundingClientRect().bottom : 0;
+        return {
+          overflow: body.scrollWidth - body.clientWidth,
+          h: active ? active.getBoundingClientRect().height : 0,
+          footerHidden,
+          footerBottom,
+          innerH: window.innerHeight,
+        };
+      })()`);
+      assert(tabOk.overflow <= 1 && tabOk.h >= 180, `Designer mobile tab ${tab} broken: ${JSON.stringify(tabOk)}`);
+      if (tab === "preview") {
+        assert(tabOk.footerHidden, `Designer mobile footer should be hidden on preview tab: ${JSON.stringify(tabOk)}`);
+      } else {
+        assert(!tabOk.footerHidden && tabOk.footerBottom <= tabOk.innerH + 1, `Designer mobile footer off-screen on ${tab}: ${JSON.stringify(tabOk)}`);
+      }
+    }
+    await cdp.click('[data-close="modal-designer"]', "Close Designer");
+
+    await cdp.click("#btn-mobile-menu", "Open Menu for Tech Tree");
+    await cdp.click("#btn-mob-tech-tree", "Open Tech Tree");
+    await cdp.waitFor(`document.querySelectorAll("#tech-modal-body .tech-card").length >= 6`, "Tech cards loaded");
+    const techOverflow = await cdp.eval(`(() => {
+      const b = document.getElementById("tech-modal-body");
+      return b.scrollWidth - b.clientWidth;
+    })()`);
+    assert(techOverflow <= 1, `Tech Tree horizontal overflow: ${techOverflow}`);
+    await cdp.click('[data-close="modal-tech"]', "Close Tech Tree");
+
+    await cdp.click("#btn-mobile-menu", "Open Menu for Scores & Graphs");
+    await cdp.click("#btn-mob-scores", "Open Scores & Graphs");
+    await cdp.waitFor(`Boolean(document.getElementById("victory-chart-svg"))`, "Scores & Graphs SVG chart loaded on mobile");
+    const scoresOverflow = await cdp.eval(`(() => {
+      const b = document.getElementById("victory-modal-body");
+      return b.scrollWidth - b.clientWidth;
+    })()`);
+    assert(scoresOverflow <= 1, `Scores/Victory modal overflowed horizontally on mobile: ${scoresOverflow}`);
+    await cdp.click('[data-close="modal-victory"]', "Close Scores & Graphs");
+
+    // Verify Custom Race Wizard fits 390px mobile modal cleanly with zero horizontal overflow
+    await cdp.click("#btn-mobile-menu", "Open Menu for Games/Race Wizard");
+    await cdp.click("#btn-mob-games", "Open Games & Race Wizard on mobile");
+    await cdp.waitFor(
+      `!document.getElementById("modal-games").classList.contains("hidden") && Boolean(document.getElementById("rw-ap-badge"))`,
+      "Race Wizard rendered in mobile modal"
+    );
+    const rwMobCheck = await cdp.eval(`(() => {
+      const b = document.querySelector("#modal-games .modal-body");
+      const activeTab = document.querySelector(".rw-tab.active");
+      const yr = document.getElementById("hud-year")?.getBoundingClientRect();
+      return {
+        overflow: b.scrollWidth - b.clientWidth,
+        tabBg: activeTab ? getComputedStyle(activeTab).backgroundColor : "",
+        yrWidth: yr?.width || 0,
+      };
+    })()`);
+    assert(rwMobCheck.overflow <= 1, `Mobile Race Wizard horizontal overflow: ${rwMobCheck.overflow}`);
+    assert(rwMobCheck.yrWidth > 0, `Mobile #hud-year should be visible (width=${rwMobCheck.yrWidth})`);
+    assert(rwMobCheck.tabBg && !rwMobCheck.tabBg.includes("255, 255, 255"), `Race Wizard active tab should not render white: ${rwMobCheck.tabBg}`);
+    await cdp.click('[data-close="modal-games"]', "Close Games modal");
+
+    // 2. 375x667 iPhone SE check
+    await setMobileViewport(cdp, 375, 667);
+    const seMetrics = await cdp.eval(`(() => {
+      const tb = document.querySelector(".map-toolbar").getBoundingClientRect();
+      const zg = document.querySelector(".map-zoom-group").getBoundingClientRect();
+      const ov = document.getElementById("map-overlay-mode").getBoundingClientRect();
+      return {
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+        ovRight: ov.right,
+        zgTop: zg.top,
+        tbBottom: tb.bottom,
+      };
+    })()`);
+    assert.equal(seMetrics.overflow, 0, `SE horizontal overflow: ${JSON.stringify(seMetrics)}`);
+    assert(seMetrics.ovRight <= 375, `View overlay clipped at 375px: ${JSON.stringify(seMetrics)}`);
+    assert(seMetrics.zgTop >= seMetrics.tbBottom, `Zoom pill overlaps toolbar at 375px: ${JSON.stringify(seMetrics)}`);
+    await cdp.click('[data-mobile-nav="fleet"]', "Open Fleet sheet at 375px");
+    await cdp.waitFor(`Boolean(document.getElementById("orbital-cargo-panel"))`, "375px Orbital Cargo visible");
+    const seCargoOverflow = await cdp.eval(`(() => {
+      const p = document.getElementById("orbital-cargo-panel");
+      const ic = document.getElementById("inspector-content");
+      return {
+        panelOverflow: p ? p.scrollWidth - p.clientWidth : 999,
+        dockOverflow: ic ? ic.scrollWidth - ic.clientWidth : 999,
+      };
+    })()`);
+    assert(
+      seCargoOverflow.panelOverflow <= 1 && seCargoOverflow.dockOverflow <= 1,
+      `375px Orbital Cargo overflow: ${JSON.stringify(seCargoOverflow)}`
+    );
+    await cdp.click('[data-mobile-nav="map"]', "Close 375px Fleet sheet");
+
+    // 3. 844x390 Landscape check (side-docked sheet, bottom-left zoom pill, compact 2-col VCR)
+    await setMobileViewport(cdp, 844, 390);
+    await cdp.click('[data-mobile-nav="planet"]', "Open Planet sheet in landscape");
+    await cdp.waitFor(
+      `document.querySelector('.inspector-dock')?.getAttribute('data-sheet') === 'half'`,
+      "Landscape sheet open"
+    );
+    const landMetrics = await cdp.eval(`(() => {
+      const dock = document.querySelector(".inspector-dock").getBoundingClientRect();
+      const tb = document.querySelector(".map-toolbar").getBoundingClientRect();
+      const pill = document.querySelector(".sheet-pill");
+      const zg = document.querySelector(".map-zoom-group").getBoundingClientRect();
+      const nav = document.getElementById("mobile-bottom-nav").getBoundingClientRect();
+      return {
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+        dockLeft: dock.left,
+        dockWidth: dock.width,
+        tbRight: tb.right,
+        pillDisplay: pill ? getComputedStyle(pill).display : "none",
+        zgRight: zg.right,
+        zgBottom: zg.bottom,
+        navTop: nav.top,
+      };
+    })()`);
+    assert.equal(landMetrics.overflow, 0, `Landscape overflow: ${JSON.stringify(landMetrics)}`);
+    assert(landMetrics.dockLeft >= 400 && landMetrics.zgRight <= landMetrics.dockLeft, `Landscape side-sheet / zoom layout invalid: ${JSON.stringify(landMetrics)}`);
+    assert(landMetrics.tbRight <= landMetrics.dockLeft + 2, `Landscape toolbar overlapped drawer: ${JSON.stringify(landMetrics)}`);
+    assert.equal(landMetrics.pillDisplay, "none", `Landscape drawer pill should be hidden: ${JSON.stringify(landMetrics)}`);
+    assert(landMetrics.zgBottom <= landMetrics.navTop, `Landscape zoom pill occluded by bottom nav: ${JSON.stringify(landMetrics)}`);
+    const landX10Disp = await cdp.eval(`getComputedStyle(document.getElementById("btn-queue-x10")).display`);
+    assert.notEqual(landX10Disp, "none", "Mobile x10 toggle should also appear in landscape mobile drawer");
+
+    // Launch M1 Tactical Siege -> End Turn -> verify landscape VCR modal fits cleanly
+    await cdp.click("#btn-mobile-menu", "Menu for Siege");
+    await cdp.click("#btn-mob-games", "Games for Siege");
+    await cdp.click('[data-launch-scen="m1_tactical_siege"]', "Launch Siege");
+    await cdp.waitFor(`document.getElementById("hud-year").textContent === "2435"`, "Siege Yr 2435 loaded");
+    await cdp.click("#btn-end-turn", "Advance turn for Battle VCR");
+    await cdp.waitFor(`document.getElementById("hud-year").textContent === "2436"`, "Year 2436 reached", 12000);
+    await cdp.click("#btn-mobile-menu", "Menu for VCR");
+    await cdp.click("#btn-mob-vcr", "Open VCR in landscape");
+    await cdp.waitFor(`Boolean(document.getElementById("vcr-play"))`, "VCR controls rendered");
+    const vcrLand = await cdp.eval(`(() => {
+      const c = document.getElementById("vcr-canvas").getBoundingClientRect();
+      const play = document.getElementById("vcr-play").getBoundingClientRect();
+      return { cw: c.width, playBottom: play.bottom, winH: window.innerHeight };
+    })()`);
+    assert(vcrLand.cw <= 190 && vcrLand.playBottom <= vcrLand.winH, `Landscape VCR clipped: ${JSON.stringify(vcrLand)}`);
+
+    assert.deepEqual(cdp.consoleErrors, [], `Mobile console errors: ${cdp.consoleErrors.join(" | ")}`);
+    assert.deepEqual(cdp.pageExceptions, [], `Mobile page exceptions: ${cdp.pageExceptions.join(" | ")}`);
+
+    console.log("UI MOBILE PASS: 390x844, 375x667, and 844x390 mobile flows verified (0 console errors, 0 exceptions).");
+  } catch (err) {
+    if (cdp) {
+      if (cdp.consoleErrors.length) console.error("Captured consoleErrors:", cdp.consoleErrors);
+      if (cdp.pageExceptions.length) console.error("Captured pageExceptions:", cdp.pageExceptions);
+    }
+    throw err;
+  } finally {
+    if (cdp) cdp.close();
+    await stopProc(chromeChild);
+    await stopProc(serverChild);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+main().catch((err) => {
+  console.error("UI MOBILE TEST FAILED:", err);
+  process.exit(1);
+});

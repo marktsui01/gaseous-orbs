@@ -1,0 +1,600 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gaseous Orbs!</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <header class="hud-bar">
+      <div class="hud-left">
+        <div class="brand">GASEOUS ORBS!</div>
+        <button id="btn-games-modal" class="btn btn-secondary" title="New / Load / Save Game">
+          <span id="hud-game-name">No Sector Loaded</span> ▾
+        </button>
+        <div id="hud-stat-year" class="hud-stat hud-year-ctrl">
+          <button id="btn-turn-prev" class="btn-year-step" type="button" title="Step back 1 turn (non-destructive)">◀</button>
+          <button id="btn-timeline-toggle" class="btn-timeline-toggle" type="button" title="Timeline, Replay &amp; Branches">
+            <span id="hud-branch-lbl" class="lbl">Year</span>
+            <span id="hud-year" class="val accent">2400</span>
+            <span class="timeline-caret">▾</span>
+          </button>
+          <button id="btn-turn-next" class="btn-year-step" type="button" title="Step forward 1 turn">▶</button>
+        </div>
+        <div id="hud-stat-planets" class="hud-stat">
+          <span class="lbl">Planets</span>
+          <span id="hud-planets" class="val">0</span>
+        </div>
+        <div class="hud-stat">
+          <span class="lbl">Pop</span>
+          <span id="hud-pop" class="val">0</span>
+        </div>
+        <div class="hud-stat">
+          <span class="lbl">Ships</span>
+          <span id="hud-ships" class="val">0</span>
+        </div>
+        <div id="hud-stat-res" class="hud-stat">
+          <span class="lbl">Res/yr</span>
+          <span id="hud-res" class="val res-color">0</span>
+        </div>
+        <span id="hud-victory-badge" class="badge hidden"></span>
+      </div>
+
+      <div class="hud-center">
+        <div class="research-hud" title="Research Tax % of colony gross resources; unspent planet resources also spill into Research">
+          <label for="hud-research-field" class="lbl">Tech</label>
+          <select id="hud-research-field" class="input-sm"></select>
+          <input id="hud-research-pct" type="range" min="0" max="100" step="5" value="25" aria-label="Research Tax Percentage" />
+          <span id="hud-research-pct-val" class="mono">25%</span>
+          <span id="hud-research-progress" class="mono muted" title="Field RP / Next Level Cost (Est. RP/yr)">0 / 90</span>
+        </div>
+      </div>
+
+      <div class="hud-right">
+        <span id="hud-sync-status" class="sync-pill">Ready</span>
+        <div class="hud-alerts-wrap">
+          <button id="btn-hud-alerts" class="btn btn-secondary hidden" type="button" aria-expanded="false" aria-haspopup="true" title="Pre-Turn Empire Alerts">! 0</button>
+          <div id="hud-alerts-popover" class="hud-alerts-popover hidden" role="menu" aria-label="Pre-Turn Alerts"></div>
+        </div>
+        <button id="btn-tech-tree" class="btn btn-secondary" title="Tech Tree &amp; Research Strategy (T)">
+          Tech Tree
+        </button>
+        <button id="btn-reports" class="btn btn-secondary" title="Empire Planet, Fleet &amp; Intel Reports (F3)">
+          Reports
+        </button>
+        <button id="btn-designer" class="btn btn-secondary" title="Hull &amp; Starbase Designer (D)">
+          Designer
+        </button>
+        <button id="btn-vcr" class="btn btn-secondary" title="10x10 VCR Battles (B)">
+          Battles <span id="vcr-count-badge" class="count-pill hidden">0</span>
+        </button>
+        <button id="btn-mobile-menu" class="btn btn-secondary mobile-only" aria-label="Empire Menu &amp; Tools">
+          Menu <span id="mobile-vcr-dot" class="count-pill hidden">0</span>
+        </button>
+        <span id="hud-mp-status" class="sync-pill mp-pill hidden" title="Multiplayer seat submissions">0/0</span>
+        <button id="btn-force-turn" class="btn btn-secondary hidden" type="button" title="Host: resolve turn immediately without waiting">Force</button>
+        <button id="btn-end-turn" class="btn btn-primary" title="Submit Orders &amp; Advance Year (Space)">
+          End Turn ▶
+        </button>
+      </div>
+    </header>
+
+    <main class="main-split">
+      <section class="starmap-pane">
+        <div class="map-toolbar">
+          <div class="map-zoom-group">
+            <button id="btn-zoom-in" class="btn-icon" title="Zoom In">+</button>
+            <button id="btn-zoom-out" class="btn-icon" title="Zoom Out">−</button>
+            <button id="btn-zoom-fit" class="btn-icon" title="Fit Galaxy">Fit</button>
+          </div>
+          <button id="btn-toggle-scanners" class="btn-icon active" title="Cycle Scanners: Coverage / Selected / Off (R)">Scanners</button>
+          <button id="btn-plot-mode" class="btn-icon" title="Click stars, enemy fleets, or space to append waypoint (P)">Plot Route</button>
+          <button id="btn-ruler-mode" class="btn-icon" title="Click two points to measure distance and warp ETA (M)">Ruler</button>
+          <button id="btn-jump-picker" class="btn-icon" title="Jump to Planet or Fleet (/)">Find</button>
+          <select id="map-overlay-mode" class="input-sm" title="Starmap Data Overlay" aria-label="Starmap Data Overlay">
+            <option value="normal">View: Normal</option>
+            <option value="fleet_mass">View: Fleet Mass</option>
+            <option value="pop">View: Population</option>
+            <option value="hab">View: Habitability</option>
+            <option value="conc">View: Concentrations</option>
+            <option value="surface">View: Surface I/B/G</option>
+          </select>
+          <div class="layers-menu-wrap">
+            <button id="btn-map-layers" class="btn-icon" type="button" aria-expanded="false" aria-haspopup="true" title="Toggle visible starmap layers">Layers</button>
+            <div id="map-layers-popover" class="map-layers-popover hidden" role="menu" aria-label="Starmap Layers">
+              <div class="layers-pop-title">Starmap Layers</div>
+              <label class="layer-toggle-row"><input type="checkbox" id="layer-minefields" checked /><span>Minefields</span></label>
+              <label class="layer-toggle-row"><input type="checkbox" id="layer-friendly-fleets" checked /><span>Friendly Fleets</span></label>
+              <label class="layer-toggle-row"><input type="checkbox" id="layer-enemy-fleets" checked /><span>Enemy Fleets</span></label>
+              <label class="layer-toggle-row"><input type="checkbox" id="layer-patrol-zones" checked /><span>Patrol Zones</span></label>
+            </div>
+          </div>
+          <button id="btn-text-scale" class="btn-icon" title="Cycle UI text size (100% / 115% / 130%)">Text: 100%</button>
+          <button id="btn-theme" class="btn-icon" title="Cycle color theme (Soft Slate / Warm Dusk / Classic)">Theme: Soft</button>
+          <button id="btn-account" class="btn-icon" type="button" title="Account &amp; Saved Login Tokens">Account</button>
+          <span id="map-cursor-coords" class="mono muted">(0, 0)</span>
+        </div>
+
+        <canvas id="starmap-canvas"></canvas>
+        <canvas id="starmap-minimap" class="starmap-minimap" width="144" height="144" title="Sector Minimap — Click or drag to pan" aria-label="Sector Minimap"></canvas>
+
+        <div id="map-tooltip" class="map-tooltip hidden"></div>
+
+        <div id="mobile-plot-banner" class="mobile-plot-banner hidden mobile-only">
+          <span id="mobile-plot-label">Tap stars or space to plot waypoint</span>
+          <button id="btn-mobile-plot-done" class="btn btn-sm btn-primary">Done</button>
+        </div>
+
+        <div id="past-turn-banner" class="past-turn-banner hidden">
+          <span id="past-turn-text">Viewing Past Turn • End Turn forks timeline</span>
+          <button id="btn-jump-latest" class="btn btn-sm btn-primary" type="button">Latest</button>
+        </div>
+
+        <div id="replay-bar" class="replay-bar hidden">
+          <button id="btn-replay-play" class="btn-icon" type="button" title="Play / Pause Replay">||</button>
+          <button id="btn-replay-prev" class="btn-icon" type="button" title="Previous Turn">◀</button>
+          <span id="replay-status" class="mono">Yr 2400</span>
+          <button id="btn-replay-next" class="btn-icon" type="button" title="Next Turn">▶</button>
+          <button id="btn-replay-speed" class="btn-icon" type="button" title="Toggle Replay Speed">1x</button>
+          <button id="btn-replay-stay" class="btn-icon" type="button" title="Stop Replay &amp; Stay at This Year">Stay</button>
+          <button id="btn-replay-exit" class="btn-icon" type="button" title="Exit Replay &amp; Return to Active Turn">✕</button>
+        </div>
+
+        <div class="map-legend">
+          <span><i class="dot dot-own"></i> Yours</span>
+          <span><i class="dot dot-ally"></i> Ally</span>
+          <span><i class="dot dot-enemy"></i> Enemy</span>
+          <span title="Green: Habitable (larger = higher %) • Yellow: Terraformable • Red: Hostile"><i class="dot dot-unowned"></i><i class="dot dot-terra"></i><i class="dot dot-hostile"></i> Hab / Terra / Hostile</span>
+          <span><i class="dot dot-unknown"></i> Unsurveyed</span>
+          <span class="muted">Drag: Pan • Wheel: Zoom • Shift+Click: Waypoint (incl. Intercept)</span>
+        </div>
+      </section>
+
+      <aside class="inspector-dock" data-sheet="closed">
+        <div class="mobile-sheet-header mobile-only">
+          <div class="sheet-pill" aria-hidden="true"></div>
+          <div class="row-between" style="width:100%;gap:8px;">
+            <strong id="mobile-sheet-title" class="mobile-sheet-title">Inspector</strong>
+            <div class="row-actions" style="gap:6px;flex-shrink:0;">
+              <button id="btn-sheet-expand" class="btn btn-sm" type="button">Expand</button>
+              <button id="btn-sheet-close" class="btn btn-sm" type="button">Map</button>
+            </div>
+          </div>
+        </div>
+        <nav class="dock-tabs" role="tablist" aria-label="Inspector Tabs">
+          <button class="dock-tab active" role="tab" aria-selected="true" data-tab="planet">Planet</button>
+          <button class="dock-tab" role="tab" aria-selected="false" data-tab="fleet">Fleet</button>
+          <button class="dock-tab" role="tab" aria-selected="false" data-tab="tech">Tech &amp; Log <span id="tech-log-warn-badge" class="badge badge-warn hidden" style="margin-left:4px;">0</span></button>
+        </nav>
+        <div id="inspector-content" class="inspector-body"></div>
+      </aside>
+    </main>
+
+    <nav id="mobile-bottom-nav" class="mobile-bottom-nav mobile-only" aria-label="Mobile Views">
+      <button class="mob-nav-btn active" type="button" data-mobile-nav="map">Map</button>
+      <button class="mob-nav-btn" type="button" data-mobile-nav="planet">Planet</button>
+      <button class="mob-nav-btn" type="button" data-mobile-nav="fleet">Fleet</button>
+      <button class="mob-nav-btn" type="button" data-mobile-nav="tech">Tech <span id="mob-tech-warn-badge" class="badge badge-warn hidden">0</span></button>
+    </nav>
+  </div>
+
+  <!-- Mobile Command & Tools Menu Modal -->
+  <div id="modal-mobile-menu" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Empire Tools and Overview">
+    <div class="modal-card modal-md">
+      <div class="modal-header">
+        <h2>Empire Command</h2>
+        <button class="btn-icon modal-close" data-close="modal-mobile-menu" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="panel-box">
+          <div class="row-between" style="margin-bottom:6px;">
+            <h3 style="margin:0;">Empire Status</h3>
+            <span id="mob-sync-status" class="sync-pill">Ready</span>
+          </div>
+          <div id="mob-stats-grid" class="stat-grid"></div>
+          <div id="mob-alerts-list" style="margin-top:8px;"></div>
+        </div>
+        <div id="mob-mp-controls" class="panel-box hidden">
+          <h3>Multiplayer Turn</h3>
+          <div class="row-between" style="gap:8px;flex-wrap:wrap;">
+            <span id="mob-mp-status" class="sync-pill mp-pill">0/0</span>
+            <button id="btn-mob-force-turn" class="btn btn-danger btn-sm hidden" type="button">Force Generate</button>
+          </div>
+        </div>
+        <div class="panel-box">
+          <h3>Research Allocation</h3>
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <select id="mob-research-field" aria-label="Mobile Research Field"></select>
+            <div class="row-between" style="gap:8px;">
+              <input id="mob-research-pct" type="range" min="0" max="100" step="5" value="25" style="flex:1;" aria-label="Mobile Research Tax Percentage" />
+              <span id="mob-research-pct-val" class="mono" style="min-width:42px;text-align:right;">25%</span>
+            </div>
+            <div id="mob-research-progress" class="mono muted" style="font-size:13px;">0 / 90</div>
+          </div>
+        </div>
+        <div class="panel-box">
+          <h3>Screens &amp; Settings</h3>
+          <div class="mob-tools-grid">
+            <button id="btn-mob-tech-tree" class="btn" type="button">Tech Tree</button>
+            <button id="btn-mob-reports" class="btn" type="button">Reports</button>
+            <button id="btn-mob-scores" class="btn" type="button">Scores &amp; Graphs</button>
+            <button id="btn-mob-designer" class="btn" type="button">Designer</button>
+            <button id="btn-mob-vcr" class="btn" type="button">Battles <span id="mob-vcr-badge" class="count-pill hidden">0</span></button>
+            <button id="btn-mob-games" class="btn" type="button">Sectors &amp; Saves</button>
+            <button id="btn-mob-text-scale" class="btn" type="button">Text: 100%</button>
+            <button id="btn-mob-theme" class="btn" type="button">Theme: Soft</button>
+            <button id="btn-mob-account" class="btn" type="button">Account</button>
+          </div>
+        </div>
+        <div class="panel-box" style="font-size:13px;">
+          <h3>Starmap Guide</h3>
+          <div class="row-actions" style="gap:10px;">
+            <span><i class="dot dot-own"></i> Yours</span>
+            <span><i class="dot dot-ally"></i> Ally</span>
+            <span><i class="dot dot-enemy"></i> Enemy</span>
+            <span><i class="dot dot-unowned"></i> Size = Habitability %</span>
+            <span><i class="dot dot-unknown"></i> Unsurveyed</span>
+          </div>
+          <div class="muted" style="margin-top:6px;">Drag with 1 finger to pan, pinch with 2 fingers to zoom, tap any star or fleet to inspect.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- New / Load / Export / Import Game Modal -->
+  <div id="modal-games" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Galactic Sectors and Saves">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h2>Galactic Sectors &amp; Saves</h2>
+        <button class="btn-icon modal-close" data-close="modal-games" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="panel-box row-between" style="gap:8px;flex-wrap:wrap;padding:8px 12px;">
+          <span id="games-account-label" class="muted">Signed in as: —</span>
+          <button id="btn-games-switch-account" class="btn btn-sm btn-secondary" type="button">Switch / Token</button>
+        </div>
+        <div class="panel-box">
+          <h3>Create New Sector</h3>
+          <div class="form-grid">
+            <label>Sector Name
+              <input id="new-game-name" type="text" placeholder="e.g. Orion Frontier" />
+            </label>
+            <label>Seed (blank = random)
+              <input id="new-game-seed" type="number" placeholder="e.g. 42" />
+            </label>
+            <label>Universe Size
+              <select id="new-game-size">
+                <option value="tiny">Tiny (400 &times; 400 ly)</option>
+                <option value="small" selected>Small (800 &times; 800 ly)</option>
+                <option value="medium">Medium (1200 &times; 1200 ly)</option>
+                <option value="large">Large (1600 &times; 1600 ly)</option>
+                <option value="huge">Huge (2000 &times; 2000 ly)</option>
+              </select>
+            </label>
+            <label>Density
+              <select id="new-game-density">
+                <option value="sparse">Sparse</option>
+                <option value="normal" selected>Normal</option>
+                <option value="dense">Dense</option>
+                <option value="packed">Packed (up to 960)</option>
+              </select>
+            </label>
+            <label>Planet Names
+              <select id="new-game-name-theme">
+                <option value="astronomical" selected>Astronomical</option>
+                <option value="sci_fi_survey">Sci-Fi Survey</option>
+                <option value="whimsical">Whimsical</option>
+              </select>
+            </label>
+            <label>Planets
+              <input id="new-game-planets" type="number" min="12" max="1000" value="96" />
+            </label>
+            <label>Empires
+              <input id="new-game-empires" type="number" min="2" max="16" value="2" />
+            </label>
+            <label>AI Difficulty
+              <select id="new-game-ai-difficulty">
+                <option value="passive">Passive (Sandbox)</option>
+                <option value="easy">Easy</option>
+                <option value="standard" selected>Standard</option>
+                <option value="hard">Hard</option>
+                <option value="expert">Expert</option>
+              </select>
+            </label>
+          </div>
+          <div class="row-actions" style="flex-wrap:wrap;gap:8px;">
+            <button id="btn-create-game" class="btn btn-primary">Launch New Game</button>
+            <label class="row-actions" style="gap:4px;font-size:12.5px;">Humans
+              <input id="new-mp-humans" type="number" min="2" max="16" value="2" style="width:52px;" />
+            </label>
+            <button id="btn-create-mp-lobby" class="btn btn-secondary" type="button" title="Create a multiplayer lobby using these sector settings">Create Multiplayer Lobby</button>
+            <span id="new-game-ap-warn" class="muted small-note"></span>
+          </div>
+        </div>
+
+        <div class="panel-box">
+          <div class="row-between" style="gap:8px;flex-wrap:wrap;">
+            <h3 style="margin:0;">Join Multiplayer Lobby</h3>
+            <div class="row-actions" style="gap:6px;flex-wrap:wrap;">
+              <input id="join-invite-code" type="text" maxlength="16" placeholder="Invite code (e.g. AB12CD34)" autocomplete="off" style="width:190px;text-transform:uppercase;" />
+              <button id="btn-join-lobby" class="btn btn-primary btn-sm" type="button">Join by Code</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="games-race-wizard-host">
+          <div id="race-wizard-root" class="panel-box"></div>
+        </div>
+
+        <div class="panel-box">
+          <h3>Milestone Playthrough Scenarios</h3>
+          <div id="scenarios-list" class="saved-games-list"></div>
+        </div>
+
+        <div class="panel-box">
+          <div class="row-between">
+            <h3>Saved Games</h3>
+            <div class="row-actions">
+              <button id="btn-export-game" class="btn btn-secondary btn-sm">Export Current JSON</button>
+              <label class="btn btn-secondary btn-sm file-btn">
+                Import JSON
+                <input id="input-import-game" type="file" accept=".json,application/json" hidden />
+              </label>
+            </div>
+          </div>
+          <div id="saved-games-list" class="saved-games-list"></div>
+        </div>
+
+        <div class="muted small-note" style="text-align:center;line-height:1.45;">
+          Inspired by <em>Stars!</em> (1995) by Jeff Johnson &amp; Jeff McBride, with thanks to the community authors of the <em>Stars! Strategy Guide</em> (1999). Not affiliated with or endorsed by Mare Crisium, LLC.
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tech Tree & Research Modal -->
+  <div id="modal-tech" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Research Allocation and Tech Tree">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h2>Research Allocation &amp; Tech Tree (T)</h2>
+        <button class="btn-icon modal-close" data-close="modal-tech" aria-label="Close">✕</button>
+      </div>
+      <div id="tech-modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Empire Summary Reports Modal (F3) -->
+  <div id="modal-reports" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Empire Summary Reports">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h2>Empire Summary Reports (F3)</h2>
+        <button class="btn-icon modal-close" data-close="modal-reports" aria-label="Close">✕</button>
+      </div>
+      <div id="reports-modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Hull & Starbase Designer Modal -->
+  <div id="modal-designer" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Custom Hull and Starbase Designer">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h2>Custom Hull &amp; Starbase Designer</h2>
+        <button class="btn-icon modal-close" data-close="modal-designer" aria-label="Close">✕</button>
+      </div>
+      <div id="designer-body" class="modal-body designer-layout"></div>
+    </div>
+  </div>
+
+  <!-- 10x10 VCR Battle Viewer Modal -->
+  <div id="modal-vcr" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="10x10 Tactical VCR Battle Viewer">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h2>10×10 Tactical VCR Battle Viewer</h2>
+        <button class="btn-icon modal-close" data-close="modal-vcr" aria-label="Close">✕</button>
+      </div>
+      <div id="vcr-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Jump Picker Modal (/) -->
+  <div id="modal-jump" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Quick Jump Picker">
+    <div class="modal-card modal-md">
+      <div class="modal-header">
+        <h2>Jump to Planet or Fleet <span class="muted small-note">(/)</span></h2>
+        <button class="btn-icon modal-close" data-close="modal-jump" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="jump-filters">
+          <div class="quick-list">
+            <button type="button" class="quick-chip active" data-jump-filter="all">All</button>
+            <button type="button" class="quick-chip" data-jump-filter="colony">Colonies</button>
+            <button type="button" class="quick-chip" data-jump-filter="fleet">Fleets</button>
+            <button type="button" class="quick-chip" data-jump-filter="surveyed">Surveyed</button>
+          </div>
+          <span id="jump-count" class="muted mono small-note"></span>
+        </div>
+        <input id="jump-search-input" type="text" placeholder="Type planet or fleet name... (↑/↓ &amp; Enter jumps)" autocomplete="off" />
+        <div id="jump-results" class="jump-results-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Timeline, Replay & Fork Modal -->
+  <div id="modal-timeline" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Turn Timeline, Replay and Forks">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h2>Timeline, Replay &amp; Branches</h2>
+        <button class="btn-icon modal-close" data-close="modal-timeline" aria-label="Close">✕</button>
+      </div>
+      <div id="timeline-modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Victory, Post-Game & Galactic Score Graphs Modal (F10) -->
+  <div id="modal-victory" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Victory and Galactic Score Graphs">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h2>Victory &amp; Galactic Score Graphs <span class="muted small-note">(F10)</span></h2>
+        <button class="btn-icon modal-close" data-close="modal-victory" aria-label="Close">✕</button>
+      </div>
+      <div id="victory-modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Multi-User Token Sign-In / Registration Modal -->
+  <div id="modal-auth" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Player Sign In">
+    <div class="modal-card modal-md auth-modal-card">
+      <div class="modal-header">
+        <h2 id="auth-modal-title">Sign In to Gaseous Orbs!</h2>
+        <button id="btn-auth-close" class="btn-icon modal-close hidden" data-close="modal-auth" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="auth-mode-tabs" class="quick-list auth-mode-tabs">
+          <button id="btn-auth-tab-choose" class="quick-chip hidden" type="button">Choose Account</button>
+          <button id="btn-auth-tab-register" class="quick-chip active" type="button">Create New User</button>
+          <button id="btn-auth-tab-login" class="quick-chip" type="button">Sign In with Token</button>
+        </div>
+        <div id="auth-error-banner" class="auth-error-banner hidden" role="alert"></div>
+
+        <div id="auth-panel-choose" class="panel-box hidden">
+          <h3>Choose a Saved Account</h3>
+          <p class="muted small-note" style="margin-top:0;">Select an account saved on this browser, or switch tabs above to create a new user or enter a token.</p>
+          <div id="auth-saved-accounts-list" class="saved-games-list"></div>
+        </div>
+
+        <div id="auth-panel-register" class="panel-box">
+          <h3>Create New User</h3>
+          <form id="auth-register-form" class="auth-form">
+            <label for="auth-register-username">Unclaimed Username</label>
+            <input id="auth-register-username" type="text" minlength="2" maxlength="24" autocomplete="username" placeholder="e.g. tunky" required />
+            <div class="muted small-note">2–24 characters (letters, numbers, spaces, <code>_</code>, <code>.</code>, <code>-</code>). Your browser will save your new login token automatically.</div>
+            <div class="row-actions">
+              <button id="btn-auth-register-submit" class="btn btn-primary" type="submit">Create Account</button>
+            </div>
+          </form>
+        </div>
+
+        <div id="auth-panel-login" class="panel-box hidden">
+          <h3>Sign In with Token</h3>
+          <form id="auth-login-form" class="auth-form">
+            <label for="auth-login-token">Issued Login Token</label>
+            <input id="auth-login-token" type="text" autocomplete="off" spellcheck="false" placeholder="stars_..." required />
+            <div class="muted small-note">Paste a token issued when creating your account to access your saves on this device.</div>
+            <div class="row-actions">
+              <button id="btn-auth-login-submit" class="btn btn-primary" type="submit">Sign In</button>
+            </div>
+          </form>
+        </div>
+
+        <div id="auth-panel-created" class="panel-box hidden">
+          <h3>Save Your Login Token</h3>
+          <p class="muted small-note">Account <strong id="auth-created-username"></strong> is ready and saved on this browser. Save this token so you can log in from other devices:</p>
+          <div class="auth-token-row">
+            <input id="auth-created-token-value" class="mono auth-token-input" type="text" readonly aria-label="Issued Login Token" />
+            <button id="btn-auth-copy-created-token" class="btn btn-secondary btn-sm" type="button">Copy Token</button>
+          </div>
+          <div class="row-actions" style="margin-top:10px;">
+            <button id="btn-auth-continue" class="btn btn-primary" type="button">Continue to Game</button>
+          </div>
+        </div>
+
+        <div class="muted small-note" style="text-align:center;line-height:1.45;">
+          Inspired by <em>Stars!</em> (1995) by Jeff Johnson &amp; Jeff McBride, with thanks to the community authors of the <em>Stars! Strategy Guide</em> (1999). Not affiliated with or endorsed by Mare Crisium, LLC.
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Active Account Management Modal -->
+  <div id="modal-account" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Player Account">
+    <div class="modal-card modal-md auth-modal-card">
+      <div class="modal-header">
+        <h2>Player Account</h2>
+        <button class="btn-icon modal-close" data-close="modal-account" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="panel-box">
+          <div class="row-between" style="gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+            <div>Signed in as <strong id="account-current-username">—</strong></div>
+            <button id="btn-account-signout" class="btn btn-danger btn-sm" type="button">Sign Out This Tab</button>
+          </div>
+          <div class="auth-token-row">
+            <code id="account-token-display" class="mono auth-token-code">••••••••••••••••</code>
+            <button id="btn-account-toggle-token" class="btn btn-secondary btn-sm" type="button">Show</button>
+            <button id="btn-account-copy-token" class="btn btn-secondary btn-sm" type="button">Copy Token</button>
+          </div>
+          <div class="muted small-note" style="margin-top:6px;">Only the SHA-256 hash of your token is stored on the server. Keep a copy to sign in on other devices.</div>
+        </div>
+
+        <div class="panel-box">
+          <div class="row-between" style="gap:8px;flex-wrap:wrap;">
+            <h3 style="margin:0;">Saved Accounts on This Browser</h3>
+            <div class="row-actions">
+              <button id="btn-account-add-register" class="btn btn-secondary btn-sm" type="button">Create New User</button>
+              <button id="btn-account-add-login" class="btn btn-secondary btn-sm" type="button">Sign In with Token</button>
+            </div>
+          </div>
+          <div id="account-saved-list" class="saved-games-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <!-- Multiplayer Lobby Modal -->
+  <div id="modal-lobby" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Multiplayer Lobby">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h2 id="lobby-title">Multiplayer Lobby</h2>
+        <button class="btn-icon modal-close" data-close="modal-lobby" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="panel-box row-between" style="gap:8px;flex-wrap:wrap;">
+          <div class="row-actions" style="gap:8px;flex-wrap:wrap;">
+            <span class="muted">Invite Code:</span>
+            <code id="lobby-invite-code" class="mono lobby-code-pill">--------</code>
+            <button id="btn-lobby-copy-code" class="btn btn-secondary btn-sm" type="button">Copy Code</button>
+          </div>
+          <div id="lobby-status-note" class="muted small-note">Waiting for players...</div>
+        </div>
+
+        <div class="panel-box">
+          <div class="row-between" style="gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+            <h3 style="margin:0;">Empire Seats</h3>
+            <button id="btn-lobby-add-seat" class="btn btn-secondary btn-sm hidden" type="button">+ Add AI Seat</button>
+          </div>
+          <div id="lobby-seats-list" class="saved-games-list"></div>
+        </div>
+
+        <div class="panel-box">
+          <div class="row-between" style="gap:8px;flex-wrap:wrap;">
+            <div>
+              <strong>Your Race:</strong> <span id="lobby-my-race-label" class="muted">Default Human (JOAT)</span>
+            </div>
+            <div class="row-actions" style="gap:6px;">
+              <button id="btn-lobby-toggle-race" class="btn btn-secondary btn-sm" type="button">Customize Race</button>
+              <button id="btn-lobby-save-race" class="btn btn-primary btn-sm hidden" type="button">Save Race</button>
+            </div>
+          </div>
+          <div id="lobby-race-wizard-box" class="hidden" style="margin-top:10px;"></div>
+        </div>
+
+        <div id="lobby-error" class="auth-error-banner hidden" role="alert"></div>
+
+        <div class="row-between" style="gap:8px;flex-wrap:wrap;">
+          <div class="row-actions" style="gap:8px;">
+            <button id="btn-lobby-ready" class="btn btn-secondary" type="button">Mark Ready</button>
+            <button id="btn-lobby-start" class="btn btn-primary hidden" type="button">Start Game</button>
+          </div>
+          <button id="btn-lobby-close" class="btn btn-secondary btn-sm" type="button">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

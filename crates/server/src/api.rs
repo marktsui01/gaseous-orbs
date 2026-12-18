@@ -1,0 +1,3008 @@
+use crate::auth::{self, UserInfo};
+use crate::db::{
+    CreateUserError, Db, GameSummary, JoinLobbyOutcome, LobbyConfig, LobbySeatAction, LobbyState,
+    NewLobbySeat, SeatInfo, StoredGame, TimelineState, TurnNodeMeta, TurnStatusResponse,
+};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, State};
+use axum::http::request::Parts;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use rand::rngs::OsRng;
+use rand::Rng;
+use rand_chacha::rand_core::SeedableRng;
+use rand_chacha::ChaCha8Rng;
+use serde::{Deserialize, Serialize};
+use sim_ai::ai;
+use sim_core::galaxy::{
+    generate_galaxy_full, generate_galaxy_with_custom_races, planet_count_for, UniverseDensity,
+    UniverseSize,
+};
+use sim_core::planet_names::PlanetNameTheme;
+use sim_core::rules::{
+    add_design_to_empire_strict, all_component_specs, all_hull_specs, component_trait_req,
+    compute_design_stats_for_race, delete_design_from_empire, evaluate_race_points, hull_trait_req,
+    is_hostile, next_terraform_step, packet_cost, packet_cost_for_race, planet_gross_resources,
+    race_preset, same_team, starbase_upgrade_cost_for_race, team_of, tech_level_cost_for_race,
+    validate_design_strict_for_race, ComponentSpec, HullSpec, RacePointsBreakdown, TraitReq,
+    ALCHEMY_COST, DEFENSE_COST, FACTORY_COST, MINE_COST, PLANET_SCANNER_COST, TERRAFORM_COST,
+};
+use sim_core::scenarios::{all_scenario_metas, build_scenario, ScenarioMeta};
+use sim_core::state::{
+    AiDifficulty, ComponentId, ComputedShipStats, Cost, DesignId, EmpireId, EmpireOrders,
+    EmpireTurnStats, Fleet, FleetId, FleetOp, HullId, Minerals, PlanetId, PlayerView, Prt,
+    QueueItemKind, RaceConfig, ShipDesign, TechField, TechLevels, UniverseState,
+};
+use sim_core::turn::{
+    apply_fleet_op, fleet_cargo_capacity, proportional_cargo_split, rename_fleet, resolve_turn,
+};
+use sim_core::visibility::build_player_view;
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tower_http::services::ServeDir;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub db: Arc<Db>,
+    pub game_locks: Arc<Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>>,
+}
+
+impl AppState {
+    async fn lock_game(&self, game_id: i64) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut map = self.game_locks.lock().unwrap_or_else(|e| e.into_inner());
+            map.entry(game_id)
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone()
+        };
+        lock.lock_owned().await
+    }
+}
+
+#[derive(Debug)]
+pub struct ApiError(pub StatusCode, pub String);
+
+pub struct AuthUser(pub UserInfo);
+
+#[axum::async_trait]
+impl FromRequestParts<AppState> for AuthUser {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let token = auth::extract_bearer_token(&parts.headers).ok_or_else(|| {
+            ApiError(
+                StatusCode::UNAUTHORIZED,
+                "Authentication required: missing Bearer token".to_string(),
+            )
+        })?;
+        let token_hash = auth::hash_token(token);
+        let user = state
+            .db
+            .find_user_by_token_hash(&token_hash)
+            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?
+            .ok_or_else(|| {
+                ApiError(
+                    StatusCode::UNAUTHORIZED,
+                    "Invalid or expired login token".to_string(),
+                )
+            })?;
+        Ok(AuthUser(user))
+    }
+}
+
+#[derive(Deserialize)]
+pub struct RegisterRequest {
+    pub username: String,
+}
+
+#[derive(Serialize)]
+pub struct RegisterResponse {
+    pub user: UserInfo,
+    pub token: String,
+}
+
+#[derive(Deserialize)]
+pub struct LoginRequest {
+    pub token: String,
+}
+
+#[derive(Serialize)]
+pub struct UserResponse {
+    pub user: UserInfo,
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (
+            self.0,
+            Json(serde_json::json!({
+                "error": self.1,
+            })),
+        )
+            .into_response()
+    }
+}
+
+#[derive(Serialize)]
+struct HealthResponse {
+    ok: bool,
+    version: &'static str,
+}
+
+#[derive(Serialize)]
+struct CatalogResponse {
+    hulls: &'static [HullSpec],
+    components: &'static [ComponentSpec],
+    hull_traits: BTreeMap<HullId, TraitReq>,
+    component_traits: BTreeMap<ComponentId, TraitReq>,
+    race_presets: Vec<RaceConfig>,
+    mine_cost: Cost,
+    factory_cost: Cost,
+    defense_cost: Cost,
+    planet_scanner_cost: Cost,
+    terraform_cost: Cost,
+    alchemy_cost: Cost,
+    packet_costs: BTreeMap<&'static str, Cost>,
+    tech_fields: [TechField; 6],
+}
+
+#[derive(Deserialize)]
+pub struct MergeFleetsRequest {
+    pub source_fleet_id: FleetId,
+    pub target_fleet_id: FleetId,
+}
+
+#[derive(Deserialize)]
+pub struct SplitFleetRequest {
+    pub source_fleet_id: FleetId,
+    pub ships: BTreeMap<DesignId, u32>,
+    #[serde(default)]
+    pub cargo_colonists: Option<u32>,
+    #[serde(default)]
+    pub cargo_minerals: Option<Minerals>,
+    #[serde(default)]
+    pub auto_split_cargo: bool,
+    #[serde(default)]
+    pub new_name: Option<String>,
+}
+
+#[derive(Serialize)]
+struct SplitFleetResponse {
+    new_fleet_id: FleetId,
+    state: GameStateResponse,
+}
+
+#[derive(Deserialize)]
+pub struct TransferCargoRequest {
+    pub fleet_id: FleetId,
+    pub planet_id: PlanetId,
+    #[serde(default)]
+    pub ironium: i32,
+    #[serde(default)]
+    pub boranium: i32,
+    #[serde(default)]
+    pub germanium: i32,
+    #[serde(default)]
+    pub colonists: i32,
+}
+
+#[derive(Deserialize)]
+pub struct RenameFleetRequest {
+    pub name: String,
+}
+
+#[derive(Deserialize)]
+pub struct TransferFuelRequest {
+    pub source_fleet_id: FleetId,
+    pub target_fleet_id: FleetId,
+    pub amount: u32,
+}
+
+#[derive(Deserialize)]
+pub struct LaunchScenarioRequest {
+    pub scenario_id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct CreateGameRequest {
+    pub name: Option<String>,
+    pub seed: Option<u64>,
+    pub num_planets: Option<usize>,
+    pub num_empires: Option<usize>,
+    #[serde(default)]
+    pub universe_size: Option<String>,
+    #[serde(default)]
+    pub universe_density: Option<String>,
+    #[serde(default)]
+    pub name_theme: Option<String>,
+    #[serde(default)]
+    pub width: Option<f32>,
+    #[serde(default)]
+    pub height: Option<f32>,
+    #[serde(default)]
+    pub race: Option<RaceConfig>,
+    #[serde(default)]
+    pub ai_difficulty: Option<String>,
+    #[serde(default)]
+    pub public_scores: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "PascalCase")]
+pub enum VictoryState {
+    Playing,
+    Victory,
+    Defeat,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct GameStatus {
+    pub year: u32,
+    pub owned_planets: usize,
+    pub total_pop: u32,
+    pub total_ships: u32,
+    pub annual_resources_est: u32,
+    pub estimated_research_rp_yr: u32,
+    pub victory_state: VictoryState,
+}
+
+#[derive(Serialize)]
+pub struct GameStateResponse {
+    pub game_id: i64,
+    pub name: String,
+    pub mode: String,
+    pub status: String,
+    pub is_host: bool,
+    pub invite_code: Option<String>,
+    pub seed: u64,
+    pub human_empire_id: EmpireId,
+    pub seats: Vec<SeatInfo>,
+    pub viewer_submitted: bool,
+    pub view: PlayerView,
+    pub staged_orders: EmpireOrders,
+    pub design_stats: BTreeMap<DesignId, ComputedShipStats>,
+    pub starbase_upgrade_costs: BTreeMap<DesignId, BTreeMap<DesignId, Cost>>,
+    pub seen_design_stats: BTreeMap<String, ComputedShipStats>,
+    pub tech_costs: BTreeMap<TechField, u32>,
+    pub game_status: GameStatus,
+    pub timeline: TimelineState,
+}
+
+#[derive(Deserialize)]
+pub struct CreateLobbySeatSpec {
+    pub is_human: bool,
+    #[serde(default)]
+    pub team_id: Option<u8>,
+    #[serde(default)]
+    pub ai_difficulty: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct CreateLobbyRequest {
+    pub name: Option<String>,
+    pub seed: Option<u64>,
+    pub num_planets: Option<usize>,
+    #[serde(default)]
+    pub universe_size: Option<String>,
+    #[serde(default)]
+    pub universe_density: Option<String>,
+    #[serde(default)]
+    pub name_theme: Option<String>,
+    #[serde(default)]
+    pub width: Option<f32>,
+    #[serde(default)]
+    pub height: Option<f32>,
+    #[serde(default)]
+    pub public_scores: Option<bool>,
+    #[serde(default)]
+    pub num_humans: Option<usize>,
+    #[serde(default)]
+    pub num_empires: Option<usize>,
+    #[serde(default)]
+    pub ai_difficulty: Option<String>,
+    #[serde(default)]
+    pub seats: Option<Vec<CreateLobbySeatSpec>>,
+}
+
+#[derive(Deserialize)]
+pub struct JoinLobbyRequest {
+    pub invite_code: String,
+}
+
+#[derive(Serialize)]
+pub struct JoinLobbyResponse {
+    pub status: String,
+    pub game_id: i64,
+    pub lobby: Option<LobbyState>,
+}
+
+#[derive(Deserialize)]
+pub struct UpdateLobbySeatRequest {
+    pub action: String,
+    #[serde(default)]
+    pub empire_id: Option<EmpireId>,
+    #[serde(default)]
+    pub race: Option<RaceConfig>,
+    #[serde(default)]
+    pub clear_race: Option<bool>,
+    #[serde(default)]
+    pub ready: Option<bool>,
+    #[serde(default)]
+    pub is_human: Option<bool>,
+    #[serde(default)]
+    pub ai_difficulty: Option<String>,
+    #[serde(default)]
+    pub team_id: Option<u8>,
+    #[serde(default)]
+    pub kick: Option<bool>,
+}
+
+#[derive(Deserialize, Default)]
+pub struct SubmitTurnRequest {
+    #[serde(default)]
+    pub submitted: Option<bool>,
+    #[serde(default)]
+    pub orders: Option<EmpireOrders>,
+}
+
+#[derive(Serialize)]
+pub struct SubmitTurnResponse {
+    pub resolved: bool,
+    pub turn_status: TurnStatusResponse,
+    pub state: Option<GameStateResponse>,
+}
+
+#[derive(Serialize)]
+pub struct HistoryResponse {
+    pub game_id: i64,
+    pub current_turn_id: i64,
+    pub nodes: Vec<TurnNodeMeta>,
+}
+
+#[derive(Serialize)]
+pub struct TurnReplaysResponse {
+    pub game_id: i64,
+    pub turn_id: i64,
+    pub year: u32,
+    pub replays: Vec<sim_core::state::BattleReplay>,
+}
+
+#[derive(Deserialize, Default)]
+pub struct ScoreHistoryQuery {
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub full_branch: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ScoreEmpireInfo {
+    pub id: EmpireId,
+    pub team_id: u8,
+    pub name: String,
+    pub is_human: bool,
+    pub prt_label: Option<String>,
+    pub ai_difficulty: Option<String>,
+    pub eliminated_year: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ScoreTurnPoint {
+    pub turn_id: i64,
+    pub year: u32,
+    pub empires: Vec<EmpireTurnStats>,
+    pub battle_count: u32,
+    pub friendly_kt_lost: u32,
+    pub enemy_kt_lost: u32,
+    pub friendly_ships_lost: u32,
+    pub enemy_ships_lost: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TurningPointBattle {
+    pub turn_id: i64,
+    pub year: u32,
+    pub replay_index: usize,
+    pub location_label: String,
+    pub winner_empire: Option<EmpireId>,
+    pub initial_friendly_ships: u32,
+    pub initial_enemy_ships: u32,
+    pub friendly_ships_lost: u32,
+    pub enemy_ships_lost: u32,
+    pub friendly_kt_lost: u32,
+    pub enemy_kt_lost: u32,
+    pub total_kt_lost: u32,
+    pub friendly_starbase_lost: bool,
+    pub enemy_starbase_lost: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct CampaignWarTotals {
+    pub total_battles: u32,
+    pub battles_won: u32,
+    pub battles_lost: u32,
+    pub friendly_ships_lost: u32,
+    pub enemy_ships_lost: u32,
+    pub friendly_kt_lost: u32,
+    pub enemy_kt_lost: u32,
+    pub enemy_starbases_destroyed: u32,
+    pub friendly_starbases_lost: u32,
+}
+
+#[derive(Serialize)]
+pub struct ScoreHistoryResponse {
+    pub game_id: i64,
+    pub game_name: String,
+    pub branch_name: String,
+    pub current_turn_id: i64,
+    pub branch_tip_year: u32,
+    pub is_past_turn: bool,
+    pub full_branch: bool,
+    pub human_empire_id: EmpireId,
+    pub victory_state: VictoryState,
+    pub public_scores: bool,
+    pub reveal_all_empires: bool,
+    pub empires: Vec<ScoreEmpireInfo>,
+    pub points: Vec<ScoreTurnPoint>,
+    pub turning_point_battle: Option<TurningPointBattle>,
+    pub top_battles: Vec<TurningPointBattle>,
+    pub war_totals: CampaignWarTotals,
+}
+
+#[derive(Deserialize)]
+pub struct CheckoutRequest {
+    pub turn_id: i64,
+}
+
+#[derive(Deserialize)]
+pub struct RenameBranchRequest {
+    pub old_name: String,
+    pub new_name: String,
+}
+
+#[derive(Serialize)]
+struct OkResponse {
+    ok: bool,
+}
+
+#[derive(Serialize)]
+struct StagedOrdersResponse {
+    ok: bool,
+    staged_orders: EmpireOrders,
+}
+
+#[derive(Serialize)]
+struct PreviewDesignResponse {
+    valid: bool,
+    error: Option<String>,
+    stats: Option<ComputedShipStats>,
+}
+
+#[derive(Serialize)]
+struct AddDesignResponse {
+    design: ShipDesign,
+    stats: ComputedShipStats,
+    state: GameStateResponse,
+}
+
+#[derive(Deserialize)]
+pub struct TurnRequest {
+    pub orders: Option<EmpireOrders>,
+    #[serde(default)]
+    pub branch_name: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ExportSavePayload {
+    pub format: String,
+    pub name: String,
+    pub human_empire_id: EmpireId,
+    pub universe: UniverseState,
+    pub staged_orders: EmpireOrders,
+}
+
+pub fn build_router(db: Arc<Db>, web_dir: impl Into<PathBuf>) -> Router {
+    let state = AppState {
+        db,
+        game_locks: Arc::new(Mutex::new(HashMap::new())),
+    };
+    let serve_dir = ServeDir::new(web_dir.into()).append_index_html_on_directories(true);
+
+    Router::new()
+        .route("/api/health", get(health))
+        .route("/api/auth/register", post(register_user))
+        .route("/api/auth/login", post(login_with_token))
+        .route("/api/auth/me", get(auth_me))
+        .route("/api/catalog", get(catalog))
+        .route("/api/race/preview", post(preview_race))
+        .route("/api/scenarios", get(list_scenarios))
+        .route("/api/games", get(list_games).post(create_game))
+        .route("/api/games/lobby", post(create_lobby_handler))
+        .route("/api/games/join", post(join_lobby_handler))
+        .route("/api/games/from-scenario", post(create_from_scenario))
+        .route(
+            "/api/games/import",
+            post(import_game).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
+        .route("/api/games/:id", get(get_game).delete(delete_game))
+        .route("/api/games/:id/lobby", get(get_lobby_handler))
+        .route("/api/games/:id/lobby/seat", put(update_lobby_seat_handler))
+        .route("/api/games/:id/start", post(start_lobby_handler))
+        .route("/api/games/:id/orders", put(put_orders))
+        .route("/api/games/:id/submit-turn", post(submit_turn_handler))
+        .route("/api/games/:id/force-turn", post(force_turn_handler))
+        .route("/api/games/:id/turn-status", get(get_turn_status_handler))
+        .route("/api/games/:id/designs/preview", post(preview_design))
+        .route("/api/games/:id/designs", post(create_design))
+        .route(
+            "/api/games/:id/designs/:design_id",
+            axum::routing::delete(remove_design),
+        )
+        .route("/api/games/:id/fleets/merge", post(merge_fleets))
+        .route("/api/games/:id/fleets/split", post(split_fleet))
+        .route("/api/games/:id/fleets/cargo", post(transfer_cargo))
+        .route("/api/games/:id/fleets/fuel", post(transfer_fuel))
+        .route(
+            "/api/games/:id/fleets/:fleet_id/rename",
+            put(rename_fleet_handler),
+        )
+        .route("/api/games/:id/turn", post(advance_turn))
+        .route("/api/games/:id/history", get(get_history))
+        .route(
+            "/api/games/:id/history/:turn_id/replays",
+            get(get_turn_replays),
+        )
+        .route("/api/games/:id/score-history", get(get_score_history))
+        .route("/api/games/:id/checkout", post(checkout_turn_handler))
+        .route("/api/games/:id/branches/rename", put(rename_branch_handler))
+        .route("/api/games/:id/export", get(export_game))
+        .fallback_service(serve_dir)
+        .with_state(state)
+}
+
+fn build_game_state_response(stored: &StoredGame) -> Result<GameStateResponse, ApiError> {
+    let view = build_player_view(&stored.universe, stored.human_empire_id).ok_or_else(|| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Human empire missing from universe".to_string(),
+        )
+    })?;
+
+    let mut design_stats = BTreeMap::new();
+    for d in &view.empire.designs {
+        design_stats.insert(
+            d.id,
+            compute_design_stats_for_race(d, &view.empire.tech, &view.empire.race),
+        );
+    }
+
+    let sb_designs: Vec<&ShipDesign> = view
+        .empire
+        .designs
+        .iter()
+        .filter(|d| design_stats.get(&d.id).is_some_and(|st| st.is_starbase))
+        .collect();
+    let mut starbase_upgrade_costs: BTreeMap<DesignId, BTreeMap<DesignId, Cost>> = BTreeMap::new();
+    for old_sb in &sb_designs {
+        let mut row = BTreeMap::new();
+        for new_sb in &sb_designs {
+            row.insert(
+                new_sb.id,
+                starbase_upgrade_cost_for_race(
+                    Some(old_sb),
+                    new_sb,
+                    &view.empire.tech,
+                    &view.empire.race,
+                ),
+            );
+        }
+        starbase_upgrade_costs.insert(old_sb.id, row);
+    }
+
+    let base_tech = TechLevels::default();
+    let default_race = RaceConfig::default();
+    let mut seen_design_stats = BTreeMap::new();
+    for (key, d) in &view.empire.seen_designs {
+        seen_design_stats.insert(
+            key.clone(),
+            compute_design_stats_for_race(d, &base_tech, &default_race),
+        );
+    }
+
+    let mut tech_costs = BTreeMap::new();
+    for field in TechField::ALL {
+        let cur = view.empire.tech.get(field);
+        let next_cost = if cur >= 26 {
+            0
+        } else {
+            tech_level_cost_for_race(field, cur + 1, view.empire.tech.total(), &view.empire.race)
+        };
+        tech_costs.insert(field, next_cost);
+    }
+
+    let owned_planets = view.owned_planets.len();
+    let total_pop: u32 = view.owned_planets.iter().map(|p| p.population).sum();
+    let total_ships: u32 = view.owned_fleets.iter().map(|f| f.total_ships()).sum();
+    let res_pct = stored
+        .staged_orders
+        .research_pct
+        .unwrap_or(view.empire.research_pct)
+        .min(100) as u32;
+    let mut annual_resources_est: u32 = 0;
+    let mut estimated_research_rp_yr: u32 = 0;
+    for p in &view.owned_planets {
+        let gross = planet_gross_resources(p, &view.empire);
+        annual_resources_est += gross;
+        let cut = (gross * res_pct) / 100;
+        let q = stored
+            .staged_orders
+            .planet_queues
+            .get(&p.id)
+            .unwrap_or(&p.queue);
+        let is_ar = view.empire.race.prt == Prt::Ar && p.is_orbital_colony;
+        let max_auto_m =
+            ((p.population as u64 * view.empire.race.mine_operable as u64) / 10_000).max(10) as u32;
+        let max_auto_f = ((p.population as u64 * view.empire.race.factory_operable as u64) / 10_000)
+            .max(10) as u32;
+        let drv_warp = p
+            .starbase
+            .and_then(|sbid| design_stats.get(&sbid))
+            .map(|st| st.driver_warp)
+            .unwrap_or(0);
+        let pkt_dest = stored
+            .staged_orders
+            .planet_packet_orders
+            .get(&p.id)
+            .map(|(d, _)| *d)
+            .unwrap_or(p.packet_dest);
+        let has_work = q.iter().any(|item| {
+            if item.count == 0 {
+                return false;
+            }
+            match item.kind {
+                QueueItemKind::AutoMine => !is_ar && p.mines < max_auto_m,
+                QueueItemKind::AutoFactory => !is_ar && p.factories < max_auto_f,
+                QueueItemKind::AutoDefense => !is_ar && p.defenses < 100,
+                QueueItemKind::AutoTerraform => {
+                    next_terraform_step(p.env, p.original_env, &view.empire.tech, &view.empire.race)
+                        .is_some()
+                }
+                QueueItemKind::AutoPacketIronium
+                | QueueItemKind::AutoPacketBoranium
+                | QueueItemKind::AutoPacketGermanium
+                | QueueItemKind::AutoPacketMixed => {
+                    drv_warp > 0
+                        && pkt_dest.is_some()
+                        && packet_cost_for_race(item.kind, &view.empire.race).is_some_and(
+                            |(c, _)| {
+                                p.surface.ironium >= c.minerals.ironium
+                                    && p.surface.boranium >= c.minerals.boranium
+                                    && p.surface.germanium >= c.minerals.germanium
+                            },
+                        )
+                }
+                _ => true,
+            }
+        });
+        if has_work {
+            estimated_research_rp_yr += cut;
+        } else {
+            estimated_research_rp_yr += gross;
+        }
+    }
+
+    let victory_state = compute_victory_state(&stored.universe, stored.human_empire_id);
+
+    Ok(GameStateResponse {
+        game_id: stored.id,
+        name: stored.name.clone(),
+        mode: stored.mode.clone(),
+        status: stored.status.clone(),
+        is_host: stored.is_host,
+        invite_code: stored.invite_code.clone(),
+        seed: stored.seed,
+        human_empire_id: stored.human_empire_id,
+        seats: stored.seats.clone(),
+        viewer_submitted: stored.viewer_submitted,
+        view,
+        staged_orders: stored.staged_orders.clone(),
+        design_stats,
+        starbase_upgrade_costs,
+        seen_design_stats,
+        tech_costs,
+        game_status: GameStatus {
+            year: stored.universe.year,
+            owned_planets,
+            total_pop,
+            total_ships,
+            annual_resources_est,
+            estimated_research_rp_yr,
+            victory_state,
+        },
+        timeline: stored.timeline.clone(),
+    })
+}
+
+fn solo_seats_for_universe(
+    owner_user_id: crate::auth::UserId,
+    username: &str,
+    universe: &UniverseState,
+    human_empire_id: EmpireId,
+) -> Vec<SeatInfo> {
+    universe
+        .empires
+        .iter()
+        .map(|(&eid, emp)| {
+            let is_human = eid == human_empire_id;
+            SeatInfo {
+                empire_id: eid,
+                user_id: is_human.then_some(owner_user_id),
+                username: is_human.then(|| username.to_string()),
+                is_human,
+                team_id: sim_core::rules::team_of(universe, eid),
+                ai_difficulty: format!("{:?}", emp.ai_difficulty),
+                race: None,
+                ready: true,
+                submitted: false,
+            }
+        })
+        .collect()
+}
+
+fn parse_ai_difficulty_opt(raw: Option<&str>) -> Result<AiDifficulty, ApiError> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(AiDifficulty::Standard),
+        Some(s) => match s.to_ascii_lowercase().as_str() {
+            "passive" => Ok(AiDifficulty::Passive),
+            "easy" => Ok(AiDifficulty::Easy),
+            "standard" | "normal" => Ok(AiDifficulty::Standard),
+            "hard" => Ok(AiDifficulty::Hard),
+            "expert" => Ok(AiDifficulty::Expert),
+            _ => Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "Unknown ai_difficulty '{}'; expected passive, easy, standard, hard, or expert",
+                    s
+                ),
+            )),
+        },
+    }
+}
+
+fn map_db_error(err: String) -> ApiError {
+    if err.contains("still in lobby") {
+        ApiError(StatusCode::CONFLICT, err)
+    } else if err.contains("disabled in multiplayer") || err.starts_with("Forbidden") {
+        ApiError(StatusCode::FORBIDDEN, err)
+    } else if err.contains("not found") || err.contains("No multiplayer lobby") {
+        ApiError(StatusCode::NOT_FOUND, err)
+    } else if err.contains("already started")
+        || err.contains("no open human seats")
+        || err.contains("Maximum of 16")
+        || err.contains("requires at least")
+        || err.contains("Cannot ")
+        || err.contains("Kick ")
+        || err.contains("Host seat")
+        || err.contains("solo team")
+        || err.contains("Invite code")
+        || err.contains("only be edited")
+    {
+        ApiError(StatusCode::BAD_REQUEST, err)
+    } else {
+        ApiError(StatusCode::INTERNAL_SERVER_ERROR, err)
+    }
+}
+
+fn generate_invite_code() -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut rng = OsRng;
+    let mut out = String::with_capacity(8);
+    for _ in 0..8 {
+        let idx = rng.gen_range(0..ALPHABET.len());
+        out.push(ALPHABET[idx] as char);
+    }
+    out
+}
+
+async fn health() -> Json<HealthResponse> {
+    Json(HealthResponse {
+        ok: true,
+        version: env!("CARGO_PKG_VERSION"),
+    })
+}
+
+async fn catalog() -> Json<CatalogResponse> {
+    let mut packet_costs = BTreeMap::new();
+    for (name, kind) in [
+        ("PacketIronium", QueueItemKind::PacketIronium),
+        ("PacketBoranium", QueueItemKind::PacketBoranium),
+        ("PacketGermanium", QueueItemKind::PacketGermanium),
+        ("PacketMixed", QueueItemKind::PacketMixed),
+    ] {
+        if let Some((cost, _)) = packet_cost(kind) {
+            packet_costs.insert(name, cost);
+        }
+    }
+    let hull_traits = HullId::ALL
+        .iter()
+        .copied()
+        .map(|id| (id, hull_trait_req(id)))
+        .collect();
+    let component_traits = ComponentId::ALL
+        .iter()
+        .copied()
+        .map(|id| (id, component_trait_req(id)))
+        .collect();
+    let race_presets = Prt::ALL.iter().copied().map(race_preset).collect();
+    Json(CatalogResponse {
+        hulls: all_hull_specs(),
+        components: all_component_specs(),
+        hull_traits,
+        component_traits,
+        race_presets,
+        mine_cost: MINE_COST,
+        factory_cost: FACTORY_COST,
+        defense_cost: DEFENSE_COST,
+        planet_scanner_cost: PLANET_SCANNER_COST,
+        terraform_cost: TERRAFORM_COST,
+        alchemy_cost: ALCHEMY_COST,
+        packet_costs,
+        tech_fields: TechField::ALL,
+    })
+}
+
+async fn preview_race(Json(race): Json<RaceConfig>) -> Json<RacePointsBreakdown> {
+    Json(evaluate_race_points(&race))
+}
+
+async fn register_user(
+    State(state): State<AppState>,
+    Json(req): Json<RegisterRequest>,
+) -> Result<(StatusCode, Json<RegisterResponse>), ApiError> {
+    let (username, username_norm) =
+        auth::validate_username(&req.username).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+    let token = auth::generate_token();
+    let token_hash = auth::hash_token(&token);
+    let user = state
+        .db
+        .create_user(&username, &username_norm, &token_hash)
+        .map_err(|err| match err {
+            CreateUserError::UsernameTaken => ApiError(
+                StatusCode::CONFLICT,
+                "That username is already taken. Sign in with your token instead if it is yours."
+                    .to_string(),
+            ),
+            CreateUserError::Db(msg) => ApiError(StatusCode::INTERNAL_SERVER_ERROR, msg),
+        })?;
+    Ok((StatusCode::CREATED, Json(RegisterResponse { user, token })))
+}
+
+async fn login_with_token(
+    State(state): State<AppState>,
+    Json(req): Json<LoginRequest>,
+) -> Result<Json<UserResponse>, ApiError> {
+    let token = req.token.trim();
+    if token.is_empty() || !token.starts_with(auth::TOKEN_PREFIX) {
+        return Err(ApiError(
+            StatusCode::UNAUTHORIZED,
+            "Invalid login token".to_string(),
+        ));
+    }
+    let token_hash = auth::hash_token(token);
+    let user = state
+        .db
+        .find_user_by_token_hash(&token_hash)
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::UNAUTHORIZED,
+                "Invalid or unrecognized login token".to_string(),
+            )
+        })?;
+    Ok(Json(UserResponse { user }))
+}
+
+async fn auth_me(AuthUser(user): AuthUser) -> Json<UserResponse> {
+    Json(UserResponse { user })
+}
+
+async fn list_scenarios() -> Json<Vec<ScenarioMeta>> {
+    Json(all_scenario_metas())
+}
+
+async fn create_from_scenario(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Json(req): Json<LaunchScenarioRequest>,
+) -> Result<(StatusCode, Json<GameStateResponse>), ApiError> {
+    let built = build_scenario(&req.scenario_id).ok_or_else(|| {
+        ApiError(
+            StatusCode::NOT_FOUND,
+            format!("Scenario '{}' not found", req.scenario_id),
+        )
+    })?;
+    let game_name = req
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(built.meta.name)
+        .to_string();
+
+    let (game_id, timeline) = state
+        .db
+        .create_game(
+            user.id,
+            &game_name,
+            &built.universe,
+            built.human_empire_id,
+            &built.staged_orders,
+        )
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let seats = solo_seats_for_universe(
+        user.id,
+        &user.username,
+        &built.universe,
+        built.human_empire_id,
+    );
+    let stored = StoredGame {
+        id: game_id,
+        owner_user_id: user.id,
+        name: game_name,
+        mode: "solo".to_string(),
+        status: "active".to_string(),
+        invite_code: None,
+        seed: built.universe.seed,
+        human_empire_id: built.human_empire_id,
+        is_host: true,
+        universe: built.universe,
+        staged_orders: built.staged_orders,
+        timeline,
+        seats,
+        viewer_submitted: false,
+    };
+
+    Ok((
+        StatusCode::CREATED,
+        Json(build_game_state_response(&stored)?),
+    ))
+}
+
+async fn list_games(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+) -> Result<Json<Vec<GameSummary>>, ApiError> {
+    let list = state
+        .db
+        .list_games(user.id)
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(list))
+}
+
+async fn create_game(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Json(req): Json<CreateGameRequest>,
+) -> Result<(StatusCode, Json<GameStateResponse>), ApiError> {
+    // Keep random default seeds within IEEE-754 safe integer range (<= 2^53 - 1) for Web UI JSON.
+    let seed = req
+        .seed
+        .unwrap_or_else(|| rand::random::<u64>() & ((1u64 << 53) - 1));
+    let size_preset = match req
+        .universe_size
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => UniverseSize::from_str_opt(raw).ok_or_else(|| {
+            ApiError(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "Unknown universe_size '{}'; expected tiny, small, medium, large, or huge",
+                    raw
+                ),
+            )
+        })?,
+        None => UniverseSize::Small,
+    };
+    let density_preset = match req
+        .universe_density
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => UniverseDensity::from_str_opt(raw).ok_or_else(|| {
+            ApiError(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "Unknown universe_density '{}'; expected sparse, normal, dense, or packed",
+                    raw
+                ),
+            )
+        })?,
+        None => UniverseDensity::Normal,
+    };
+    let name_theme = match req
+        .name_theme
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => PlanetNameTheme::from_str_opt(raw).ok_or_else(|| {
+            ApiError(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "Unknown name_theme '{}'; expected astronomical, sci_fi_survey, or whimsical",
+                    raw
+                ),
+            )
+        })?,
+        None => PlanetNameTheme::Astronomical,
+    };
+    let (preset_w, preset_h) = size_preset.dimensions();
+    let width = match req.width {
+        Some(w) if w.is_finite() => w.clamp(200.0, 2000.0),
+        Some(_) => return Err(ApiError(StatusCode::BAD_REQUEST, "Invalid width".into())),
+        None => preset_w,
+    };
+    let height = match req.height {
+        Some(h) if h.is_finite() => h.clamp(200.0, 2000.0),
+        Some(_) => return Err(ApiError(StatusCode::BAD_REQUEST, "Invalid height".into())),
+        None => preset_h,
+    };
+    let num_empires = req.num_empires.unwrap_or(2).clamp(2, 16);
+    let num_planets = req
+        .num_planets
+        .unwrap_or_else(|| planet_count_for(size_preset, density_preset))
+        .clamp(12, 1000);
+    let name = req
+        .name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("Sector {}", seed % 10_000));
+
+    let human_empire_id: EmpireId = 1;
+    let ai_difficulty = match req
+        .ai_difficulty
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => AiDifficulty::Standard,
+        Some(raw) => match raw.to_ascii_lowercase().as_str() {
+            "passive" => AiDifficulty::Passive,
+            "easy" => AiDifficulty::Easy,
+            "standard" | "normal" => AiDifficulty::Standard,
+            "hard" => AiDifficulty::Hard,
+            "expert" => AiDifficulty::Expert,
+            _ => {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                    "Unknown ai_difficulty '{}'; expected passive, easy, standard, hard, or expert",
+                    raw
+                ),
+                ))
+            }
+        },
+    };
+    let custom_race = if let Some(mut race) = req.race {
+        let pts = evaluate_race_points(&race);
+        if !pts.is_valid {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "Custom race exceeds 1,650 Advantage Point budget (remaining: {})",
+                    pts.remaining
+                ),
+            ));
+        }
+        if race.name.trim().is_empty() {
+            race.name = race_preset(race.prt).name;
+        } else {
+            race.name = race.name.trim().to_string();
+        }
+        Some(race)
+    } else {
+        None
+    };
+    let mut universe = tokio::task::spawn_blocking(move || {
+        generate_galaxy_full(
+            seed,
+            num_planets,
+            num_empires,
+            width,
+            height,
+            custom_race,
+            name_theme,
+        )
+    })
+    .await
+    .map_err(|e| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Worker join error: {}", e),
+        )
+    })?;
+    for (&eid, emp) in &mut universe.empires {
+        if eid != human_empire_id {
+            emp.ai_difficulty = ai_difficulty;
+        }
+    }
+    universe.public_scores = req.public_scores.unwrap_or(true);
+    let staged_orders = EmpireOrders::default();
+
+    let db = state.db.clone();
+    let name_for_db = name.clone();
+    let owner_user_id = user.id;
+    let owner_username = user.username.clone();
+    let (game_id, resp) =
+        tokio::task::spawn_blocking(move || -> Result<(i64, GameStateResponse), ApiError> {
+            let (game_id, timeline) = db
+                .create_game(
+                    owner_user_id,
+                    &name_for_db,
+                    &universe,
+                    human_empire_id,
+                    &staged_orders,
+                )
+                .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+            let seats =
+                solo_seats_for_universe(owner_user_id, &owner_username, &universe, human_empire_id);
+            let stored = StoredGame {
+                id: game_id,
+                owner_user_id,
+                name: name_for_db,
+                mode: "solo".to_string(),
+                status: "active".to_string(),
+                invite_code: None,
+                seed,
+                human_empire_id,
+                is_host: true,
+                universe,
+                staged_orders,
+                timeline,
+                seats,
+                viewer_submitted: false,
+            };
+            let resp = build_game_state_response(&stored)?;
+            Ok((game_id, resp))
+        })
+        .await
+        .map_err(|e| {
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Worker join error: {}", e),
+            )
+        })??;
+    let _ = game_id;
+    Ok((StatusCode::CREATED, Json(resp)))
+}
+
+fn parse_lobby_map_params(req: &CreateLobbyRequest) -> Result<LobbyConfig, ApiError> {
+    let size_preset = match req
+        .universe_size
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => UniverseSize::from_str_opt(raw).ok_or_else(|| {
+            ApiError(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "Unknown universe_size '{}'; expected tiny, small, medium, large, or huge",
+                    raw
+                ),
+            )
+        })?,
+        None => UniverseSize::Small,
+    };
+    let density_preset = match req
+        .universe_density
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => UniverseDensity::from_str_opt(raw).ok_or_else(|| {
+            ApiError(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "Unknown universe_density '{}'; expected sparse, normal, dense, or packed",
+                    raw
+                ),
+            )
+        })?,
+        None => UniverseDensity::Normal,
+    };
+    let theme = match req
+        .name_theme
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => PlanetNameTheme::from_str_opt(raw).ok_or_else(|| {
+            ApiError(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "Unknown name_theme '{}'; expected astronomical, sci_fi_survey, or whimsical",
+                    raw
+                ),
+            )
+        })?,
+        None => PlanetNameTheme::Astronomical,
+    };
+    let (preset_w, preset_h) = size_preset.dimensions();
+    let w = match req.width {
+        Some(v) if v.is_finite() => v.clamp(200.0, 2000.0),
+        Some(_) => return Err(ApiError(StatusCode::BAD_REQUEST, "Invalid width".into())),
+        None => preset_w,
+    };
+    let h = match req.height {
+        Some(v) if v.is_finite() => v.clamp(200.0, 2000.0),
+        Some(_) => return Err(ApiError(StatusCode::BAD_REQUEST, "Invalid height".into())),
+        None => preset_h,
+    };
+    let n_planets = req
+        .num_planets
+        .unwrap_or_else(|| planet_count_for(size_preset, density_preset))
+        .clamp(12, 1000);
+    let size_str = match size_preset {
+        UniverseSize::Tiny => "tiny",
+        UniverseSize::Small => "small",
+        UniverseSize::Medium => "medium",
+        UniverseSize::Large => "large",
+        UniverseSize::Huge => "huge",
+    };
+    let density_str = match density_preset {
+        UniverseDensity::Sparse => "sparse",
+        UniverseDensity::Normal => "normal",
+        UniverseDensity::Dense => "dense",
+        UniverseDensity::Packed => "packed",
+    };
+    let theme_str = match theme {
+        PlanetNameTheme::Astronomical => "astronomical",
+        PlanetNameTheme::SciFiSurvey => "sci_fi_survey",
+        PlanetNameTheme::Whimsical => "whimsical",
+    };
+    Ok(LobbyConfig {
+        seed: req.seed,
+        universe_size: size_str.to_string(),
+        universe_density: density_str.to_string(),
+        name_theme: theme_str.to_string(),
+        num_planets: n_planets,
+        width: w,
+        height: h,
+        public_scores: req.public_scores.unwrap_or(true),
+    })
+}
+
+async fn create_lobby_handler(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Json(req): Json<CreateLobbyRequest>,
+) -> Result<(StatusCode, Json<LobbyState>), ApiError> {
+    let config = parse_lobby_map_params(&req)?;
+    let default_diff = parse_ai_difficulty_opt(req.ai_difficulty.as_deref())?;
+    let default_diff_str = format!("{:?}", default_diff);
+
+    let seats: Vec<NewLobbySeat> = if let Some(specs) = req.seats {
+        if !(2..=16).contains(&specs.len()) {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Multiplayer lobby requires 2 to 16 seats".to_string(),
+            ));
+        }
+        if !specs[0].is_human {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Host seat (#1) must be human".to_string(),
+            ));
+        }
+        let human_cnt = specs.iter().filter(|s| s.is_human).count();
+        if human_cnt < 2 {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Multiplayer lobby requires at least 2 human seats".to_string(),
+            ));
+        }
+        let mut out = Vec::with_capacity(specs.len());
+        let mut used_teams = std::collections::BTreeSet::new();
+        for (i, sp) in specs.iter().enumerate() {
+            if sp.is_human {
+                used_teams.insert(sp.team_id.unwrap_or((i + 1) as u8).clamp(1, 16));
+            }
+        }
+        for (i, sp) in specs.into_iter().enumerate() {
+            let eid = (i + 1) as EmpireId;
+            let diff = if sp.is_human {
+                default_diff_str.clone()
+            } else {
+                format!(
+                    "{:?}",
+                    parse_ai_difficulty_opt(sp.ai_difficulty.as_deref())?
+                )
+            };
+            let team_id = if sp.is_human {
+                sp.team_id.unwrap_or(eid as u8).clamp(1, 16)
+            } else if let Some(tid) = sp.team_id {
+                if !used_teams.insert(tid) {
+                    return Err(ApiError(
+                        StatusCode::BAD_REQUEST,
+                        "AI seats must remain on their own solo team".to_string(),
+                    ));
+                }
+                tid
+            } else {
+                let mut cand = 100u8.saturating_add(eid as u8);
+                while !used_teams.insert(cand) {
+                    cand = cand.saturating_add(1);
+                }
+                cand
+            };
+            out.push(NewLobbySeat {
+                empire_id: eid,
+                user_id: (eid == 1).then_some(user.id),
+                is_human: sp.is_human,
+                team_id,
+                ai_difficulty: diff,
+                race: None,
+                ready: false,
+            });
+        }
+        out
+    } else {
+        let num_humans = req.num_humans.unwrap_or(2).clamp(2, 16);
+        let num_empires = req.num_empires.unwrap_or(num_humans).clamp(num_humans, 16);
+        (1..=num_empires)
+            .map(|idx| {
+                let eid = idx as EmpireId;
+                let is_human = idx <= num_humans;
+                NewLobbySeat {
+                    empire_id: eid,
+                    user_id: (eid == 1).then_some(user.id),
+                    is_human,
+                    team_id: if is_human {
+                        eid as u8
+                    } else {
+                        100u8.saturating_add(eid as u8)
+                    },
+                    ai_difficulty: default_diff_str.clone(),
+                    race: None,
+                    ready: false,
+                }
+            })
+            .collect()
+    };
+
+    let invite_code = generate_invite_code();
+    let name = req
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("MP Sector {}", &invite_code[..4]));
+
+    let lobby = state
+        .db
+        .create_lobby(user.id, &name, &invite_code, &config, &seats)
+        .map_err(map_db_error)?;
+    Ok((StatusCode::CREATED, Json(lobby)))
+}
+
+async fn join_lobby_handler(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Json(req): Json<JoinLobbyRequest>,
+) -> Result<Json<JoinLobbyResponse>, ApiError> {
+    let outcome = state
+        .db
+        .join_lobby_by_code(&req.invite_code, user.id)
+        .map_err(map_db_error)?;
+    match outcome {
+        JoinLobbyOutcome::Joined(lobby) => Ok(Json(JoinLobbyResponse {
+            status: "lobby".to_string(),
+            game_id: lobby.game_id,
+            lobby: Some(*lobby),
+        })),
+        JoinLobbyOutcome::AlreadyActiveGame(game_id) => Ok(Json(JoinLobbyResponse {
+            status: "active".to_string(),
+            game_id,
+            lobby: None,
+        })),
+    }
+}
+
+async fn get_lobby_handler(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(game_id): Path<i64>,
+) -> Result<Json<LobbyState>, ApiError> {
+    let lobby = state
+        .db
+        .load_lobby(game_id, user.id)
+        .map_err(map_db_error)?
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::NOT_FOUND,
+                format!("Lobby {} not found", game_id),
+            )
+        })?;
+    Ok(Json(lobby))
+}
+
+async fn update_lobby_seat_handler(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(game_id): Path<i64>,
+    Json(req): Json<UpdateLobbySeatRequest>,
+) -> Result<Json<LobbyState>, ApiError> {
+    let _guard = state.lock_game(game_id).await;
+    let action = match req.action.trim().to_ascii_lowercase().as_str() {
+        "self" => {
+            let race_opt = if req.clear_race.unwrap_or(false) {
+                Some(None)
+            } else if let Some(mut r) = req.race {
+                let pts = evaluate_race_points(&r);
+                if !pts.is_valid {
+                    return Err(ApiError(
+                        StatusCode::BAD_REQUEST,
+                        format!(
+                            "Custom race exceeds 1,650 Advantage Point budget (remaining: {})",
+                            pts.remaining
+                        ),
+                    ));
+                }
+                if r.name.trim().is_empty() {
+                    r.name = race_preset(r.prt).name;
+                } else {
+                    r.name = r.name.trim().to_string();
+                }
+                Some(Some(r))
+            } else {
+                None
+            };
+            LobbySeatAction::UpdateSelf {
+                race: race_opt,
+                ready: req.ready,
+            }
+        }
+        "add" => {
+            let diff = parse_ai_difficulty_opt(req.ai_difficulty.as_deref())?;
+            LobbySeatAction::AddSeat {
+                is_human: req.is_human.unwrap_or(false),
+                ai_difficulty: format!("{:?}", diff),
+                team_id: req.team_id,
+            }
+        }
+        "remove" => {
+            let eid = req.empire_id.ok_or_else(|| {
+                ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "empire_id is required to remove a seat".to_string(),
+                )
+            })?;
+            LobbySeatAction::RemoveSeat { empire_id: eid }
+        }
+        "configure" => {
+            let eid = req.empire_id.ok_or_else(|| {
+                ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "empire_id is required to configure a seat".to_string(),
+                )
+            })?;
+            let diff = if req.ai_difficulty.is_some() {
+                Some(format!(
+                    "{:?}",
+                    parse_ai_difficulty_opt(req.ai_difficulty.as_deref())?
+                ))
+            } else {
+                None
+            };
+            LobbySeatAction::ConfigureSeat {
+                empire_id: eid,
+                is_human: req.is_human,
+                ai_difficulty: diff,
+                team_id: req.team_id,
+                kick: req.kick.unwrap_or(false),
+            }
+        }
+        other => {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "Unknown lobby action '{}'; expected self, add, remove, or configure",
+                    other
+                ),
+            ))
+        }
+    };
+
+    let updated = state
+        .db
+        .update_lobby_seat(game_id, user.id, action)
+        .map_err(map_db_error)?
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::NOT_FOUND,
+                format!("Lobby {} not found", game_id),
+            )
+        })?;
+    Ok(Json(updated))
+}
+
+async fn start_lobby_handler(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(game_id): Path<i64>,
+) -> Result<Json<GameStateResponse>, ApiError> {
+    let _guard = state.lock_game(game_id).await;
+    let lobby = state
+        .db
+        .load_lobby(game_id, user.id)
+        .map_err(map_db_error)?
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::NOT_FOUND,
+                format!("Lobby {} not found", game_id),
+            )
+        })?;
+
+    if !lobby.is_host {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Only the host can start the game".to_string(),
+        ));
+    }
+    if lobby.status != "lobby" {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Game has already started".to_string(),
+        ));
+    }
+    if lobby.seats.len() < 2 {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Game requires at least 2 empires".to_string(),
+        ));
+    }
+    let human_seats: Vec<&SeatInfo> = lobby.seats.iter().filter(|s| s.is_human).collect();
+    if human_seats.len() < 2 {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Multiplayer game requires at least 2 human seats".to_string(),
+        ));
+    }
+    if human_seats.iter().any(|s| s.user_id.is_none()) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "All human seats must be filled before starting".to_string(),
+        ));
+    }
+    if human_seats.iter().any(|s| s.empire_id != 1 && !s.ready) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "All joined players must be Ready before starting".to_string(),
+        ));
+    }
+
+    let seed = lobby
+        .config
+        .seed
+        .unwrap_or_else(|| rand::random::<u64>() & ((1u64 << 53) - 1));
+    let name_theme = PlanetNameTheme::from_str_opt(&lobby.config.name_theme)
+        .unwrap_or(PlanetNameTheme::Astronomical);
+    let mut custom_races: BTreeMap<EmpireId, RaceConfig> = BTreeMap::new();
+    let mut empire_names: BTreeMap<EmpireId, String> = BTreeMap::new();
+    for s in &lobby.seats {
+        if s.is_human {
+            let r = s.race.clone().unwrap_or_default();
+            custom_races.insert(s.empire_id, r);
+            if let Some(ref uname) = s.username {
+                empire_names.insert(s.empire_id, uname.clone());
+            }
+        }
+    }
+
+    let num_planets = lobby.config.num_planets;
+    let num_empires = lobby.seats.len();
+    let width = lobby.config.width;
+    let height = lobby.config.height;
+    let public_scores = lobby.config.public_scores;
+    let seats_clone = lobby.seats.clone();
+
+    let mut universe = tokio::task::spawn_blocking(move || {
+        generate_galaxy_with_custom_races(
+            seed,
+            num_planets,
+            num_empires,
+            width,
+            height,
+            &custom_races,
+            &empire_names,
+            name_theme,
+        )
+    })
+    .await
+    .map_err(|e| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Worker join error: {}", e),
+        )
+    })?;
+
+    for s in &seats_clone {
+        universe.teams.insert(s.empire_id, s.team_id);
+        if !s.is_human {
+            if let Some(emp) = universe.empires.get_mut(&s.empire_id) {
+                emp.ai_difficulty = parse_ai_difficulty_opt(Some(&s.ai_difficulty))?;
+            }
+        }
+    }
+    universe.public_scores = public_scores;
+    sim_core::visibility::refresh_all_intel(&mut universe);
+
+    let db = state.db.clone();
+    let host_id = user.id;
+    let resp = tokio::task::spawn_blocking(move || -> Result<GameStateResponse, ApiError> {
+        db.finalize_lobby_start(game_id, host_id, &universe)
+            .map_err(map_db_error)?;
+        let stored = db
+            .load_game(game_id, host_id)
+            .map_err(map_db_error)?
+            .ok_or_else(|| {
+                ApiError(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Started game missing".to_string(),
+                )
+            })?;
+        build_game_state_response(&stored)
+    })
+    .await
+    .map_err(|e| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Worker join error: {}", e),
+        )
+    })??;
+
+    Ok(Json(resp))
+}
+
+async fn get_game(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(game_id): Path<i64>,
+) -> Result<Json<GameStateResponse>, ApiError> {
+    let stored = state
+        .db
+        .load_game(game_id, user.id)
+        .map_err(map_db_error)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id)))?;
+    Ok(Json(build_game_state_response(&stored)?))
+}
+
+async fn delete_game(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(game_id): Path<i64>,
+) -> Result<Json<OkResponse>, ApiError> {
+    let _guard = state.lock_game(game_id).await;
+    let deleted = state
+        .db
+        .delete_game(game_id, user.id)
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if !deleted {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            format!("Game {} not found", game_id),
+        ));
+    }
+    drop(_guard);
+    {
+        let mut locks = state.game_locks.lock().unwrap_or_else(|e| e.into_inner());
+        if locks
+            .get(&game_id)
+            .map(|arc| Arc::strong_count(arc) <= 1)
+            .unwrap_or(false)
+        {
+            locks.remove(&game_id);
+        }
+    }
+    Ok(Json(OkResponse { ok: true }))
+}
+
+#[derive(Deserialize, Default)]
+pub struct PutOrdersQuery {
+    #[serde(default)]
+    pub turn_id: Option<i64>,
+}
+
+async fn put_orders(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(game_id): Path<i64>,
+    Query(query): Query<PutOrdersQuery>,
+    Json(mut orders): Json<EmpireOrders>,
+) -> Result<Json<StagedOrdersResponse>, ApiError> {
+    let _guard = state.lock_game(game_id).await;
+    if let Some(rp) = orders.research_pct.as_mut() {
+        *rp = (*rp).min(100);
+    }
+    let outcome = state
+        .db
+        .save_staged_orders(game_id, user.id, query.turn_id, &orders)
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    match outcome {
+        crate::db::SaveOrdersOutcome::Saved => Ok(Json(StagedOrdersResponse {
+            ok: true,
+            staged_orders: orders,
+        })),
+        crate::db::SaveOrdersOutcome::NotFound => Err(ApiError(
+            StatusCode::NOT_FOUND,
+            format!("Game {} not found", game_id),
+        )),
+        crate::db::SaveOrdersOutcome::InLobby => Err(ApiError(
+            StatusCode::CONFLICT,
+            "Game is still in lobby".to_string(),
+        )),
+        crate::db::SaveOrdersOutcome::TurnMismatch { expected, actual } => Err(ApiError(
+            StatusCode::CONFLICT,
+            format!(
+                "Stale turn_id {} (current HEAD turn is {:?})",
+                expected, actual
+            ),
+        )),
+    }
+}
+
+async fn preview_design(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(game_id): Path<i64>,
+    Json(design): Json<ShipDesign>,
+) -> Result<Json<PreviewDesignResponse>, ApiError> {
+    let stored = state
+        .db
+        .load_game(game_id, user.id)
+        .map_err(map_db_error)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id)))?;
+    let emp = stored
+        .universe
+        .empires
+        .get(&stored.human_empire_id)
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Human empire missing".to_string(),
+            )
+        })?;
+
+    match validate_design_strict_for_race(&design, &emp.tech, &emp.race) {
+        Ok(()) => Ok(Json(PreviewDesignResponse {
+            valid: true,
+            error: None,
+            stats: Some(compute_design_stats_for_race(&design, &emp.tech, &emp.race)),
+        })),
+        Err(err) => Ok(Json(PreviewDesignResponse {
+            valid: false,
+            error: Some(err),
+            stats: None,
+        })),
+    }
+}
+
+async fn create_design(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(game_id): Path<i64>,
+    Json(mut design): Json<ShipDesign>,
+) -> Result<(StatusCode, Json<AddDesignResponse>), ApiError> {
+    let _guard = state.lock_game(game_id).await;
+    design.id = 0;
+    let mut stored = state
+        .db
+        .load_game(game_id, user.id)
+        .map_err(map_db_error)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id)))?;
+
+    let added = add_design_to_empire_strict(&mut stored.universe, stored.human_empire_id, design)
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+    let emp = &stored.universe.empires[&stored.human_empire_id];
+    let stats = compute_design_stats_for_race(&added, &emp.tech, &emp.race);
+
+    stored.timeline = state
+        .db
+        .save_universe(
+            game_id,
+            user.id,
+            &stored.universe,
+            &stored.staged_orders,
+            None,
+            None,
+            None,
+        )
+        .map_err(map_db_error)?;
+    stored.viewer_submitted = false;
+
+    let game_state = build_game_state_response(&stored)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(AddDesignResponse {
+            design: added,
+            stats,
+            state: game_state,
+        }),
+    ))
+}
+
+async fn remove_design(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path((game_id, design_id)): Path<(i64, DesignId)>,
+) -> Result<Json<GameStateResponse>, ApiError> {
+    let _guard = state.lock_game(game_id).await;
+    let mut stored = state
+        .db
+        .load_game(game_id, user.id)
+        .map_err(map_db_error)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id)))?;
+
+    delete_design_from_empire(&mut stored.universe, stored.human_empire_id, design_id)
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+
+    for queue in stored.staged_orders.planet_queues.values_mut() {
+        queue.retain(|item| {
+            !matches!(
+                item.kind,
+                QueueItemKind::Ship(did) | QueueItemKind::Starbase(did) if did == design_id
+            )
+        });
+    }
+
+    stored.timeline = state
+        .db
+        .save_universe(
+            game_id,
+            user.id,
+            &stored.universe,
+            &stored.staged_orders,
+            None,
+            None,
+            None,
+        )
+        .map_err(map_db_error)?;
+    stored.viewer_submitted = false;
+
+    Ok(Json(build_game_state_response(&stored)?))
+}
+
+async fn merge_fleets(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(game_id): Path<i64>,
+    Json(req): Json<MergeFleetsRequest>,
+) -> Result<Json<GameStateResponse>, ApiError> {
+    let _guard = state.lock_game(game_id).await;
+    let mut stored = state
+        .db
+        .load_game(game_id, user.id)
+        .map_err(map_db_error)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id)))?;
+
+    apply_fleet_op(
+        &mut stored.universe,
+        stored.human_empire_id,
+        &FleetOp::Merge {
+            source_fleet_id: req.source_fleet_id,
+            target_fleet_id: req.target_fleet_id,
+        },
+    )
+    .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+
+    // Clear stale staged orders referencing removed source fleet
+    let removed_key = req.source_fleet_id;
+    stored.staged_orders.fleet_waypoints.remove(&removed_key);
+    stored.staged_orders.fleet_battle_plans.remove(&removed_key);
+    stored
+        .staged_orders
+        .fleet_repeat_orders
+        .remove(&removed_key);
+    stored.staged_orders.fleet_renames.remove(&removed_key);
+    for (&fid, wps) in stored.staged_orders.fleet_waypoints.iter_mut() {
+        for wp in wps.iter_mut() {
+            if wp.target_fleet_id == Some(removed_key) {
+                wp.target_fleet_id = if fid == req.target_fleet_id {
+                    None
+                } else {
+                    Some(req.target_fleet_id)
+                };
+            }
+        }
+    }
+
+    stored.timeline = state
+        .db
+        .save_universe(
+            game_id,
+            user.id,
+            &stored.universe,
+            &stored.staged_orders,
+            None,
+            None,
+            None,
+        )
+        .map_err(map_db_error)?;
+    stored.viewer_submitted = false;
+
+    Ok(Json(build_game_state_response(&stored)?))
+}
+
+async fn split_fleet(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(game_id): Path<i64>,
+    Json(req): Json<SplitFleetRequest>,
+) -> Result<(StatusCode, Json<SplitFleetResponse>), ApiError> {
+    let _guard = state.lock_game(game_id).await;
+    let mut stored = state
+        .db
+        .load_game(game_id, user.id)
+        .map_err(map_db_error)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id)))?;
+
+    let use_auto_cargo =
+        req.auto_split_cargo || (req.cargo_colonists.is_none() && req.cargo_minerals.is_none());
+    let (cargo_minerals, cargo_colonists) = if use_auto_cargo {
+        if let (Some(src), Some(emp)) = (
+            stored.universe.fleets.get(&req.source_fleet_id),
+            stored.universe.empires.get(&stored.human_empire_id),
+        ) {
+            let mut rem_ships = src.ships.clone();
+            let mut valid_move_ships = BTreeMap::new();
+            for (&did, &cnt) in &req.ships {
+                if cnt > 0 {
+                    let avail = rem_ships.get(&did).copied().unwrap_or(0);
+                    let take = cnt.min(avail);
+                    if take > 0 {
+                        valid_move_ships.insert(did, take);
+                        let left = avail - take;
+                        if left == 0 {
+                            rem_ships.remove(&did);
+                        } else {
+                            rem_ships.insert(did, left);
+                        }
+                    }
+                }
+            }
+            let new_probe = Fleet {
+                ships: valid_move_ships,
+                ..src.clone()
+            };
+            let rem_probe = Fleet {
+                ships: rem_ships,
+                ..src.clone()
+            };
+            let new_cap = fleet_cargo_capacity(&new_probe, emp);
+            let rem_cap = fleet_cargo_capacity(&rem_probe, emp);
+            proportional_cargo_split(src.cargo_minerals, src.cargo_colonists, new_cap, rem_cap)
+        } else {
+            (Minerals::zero(), 0)
+        }
+    } else {
+        (
+            req.cargo_minerals.unwrap_or_else(Minerals::zero),
+            req.cargo_colonists.unwrap_or(0),
+        )
+    };
+
+    let new_fleet_id = apply_fleet_op(
+        &mut stored.universe,
+        stored.human_empire_id,
+        &FleetOp::Split {
+            source_fleet_id: req.source_fleet_id,
+            ships: req.ships,
+            cargo_colonists,
+            cargo_minerals,
+            new_name: req.new_name,
+        },
+    )
+    .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?
+    .ok_or_else(|| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Missing split fleet ID".into(),
+        )
+    })?;
+
+    stored.timeline = state
+        .db
+        .save_universe(
+            game_id,
+            user.id,
+            &stored.universe,
+            &stored.staged_orders,
+            None,
+            None,
+            None,
+        )
+        .map_err(map_db_error)?;
+    stored.viewer_submitted = false;
+
+    let state_resp = build_game_state_response(&stored)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(SplitFleetResponse {
+            new_fleet_id,
+            state: state_resp,
+        }),
+    ))
+}
+
+async fn transfer_cargo(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(game_id): Path<i64>,
+    Json(req): Json<TransferCargoRequest>,
+) -> Result<Json<GameStateResponse>, ApiError> {
+    let _guard = state.lock_game(game_id).await;
+    let mut stored = state
+        .db
+        .load_game(game_id, user.id)
+        .map_err(map_db_error)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id)))?;
+
+    if req.colonists < 0 {
+        if let Some(owner) = stored
+            .universe
+            .planets
+            .iter()
+            .find(|p| p.id == req.planet_id)
+            .and_then(|p| p.owner)
+        {
+            if owner != stored.human_empire_id {
+                let msg = if same_team(&stored.universe, stored.human_empire_id, owner) {
+                    "Cannot drop colonists onto a teammate's planet"
+                } else {
+                    "Use a Waypoint Transport or Unload order to invade an enemy planet on turn resolution."
+                };
+                return Err(ApiError(StatusCode::BAD_REQUEST, msg.to_string()));
+            }
+        }
+    }
+
+    apply_fleet_op(
+        &mut stored.universe,
+        stored.human_empire_id,
+        &FleetOp::TransferCargo {
+            fleet_id: req.fleet_id,
+            planet_id: req.planet_id,
+            ironium: req.ironium,
+            boranium: req.boranium,
+            germanium: req.germanium,
+            colonists: req.colonists,
+        },
+    )
+    .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+
+    stored.timeline = state
+        .db
+        .save_universe(
+            game_id,
+            user.id,
+            &stored.universe,
+            &stored.staged_orders,
+            None,
+            None,
+            None,
+        )
+        .map_err(map_db_error)?;
+    stored.viewer_submitted = false;
+
+    Ok(Json(build_game_state_response(&stored)?))
+}
+
+async fn rename_fleet_handler(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path((game_id, fleet_id)): Path<(i64, FleetId)>,
+    Json(req): Json<RenameFleetRequest>,
+) -> Result<Json<GameStateResponse>, ApiError> {
+    let _guard = state.lock_game(game_id).await;
+    let mut stored = state
+        .db
+        .load_game(game_id, user.id)
+        .map_err(map_db_error)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id)))?;
+
+    rename_fleet(
+        &mut stored.universe,
+        stored.human_empire_id,
+        fleet_id,
+        &req.name,
+    )
+    .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+
+    stored.timeline = state
+        .db
+        .save_universe(
+            game_id,
+            user.id,
+            &stored.universe,
+            &stored.staged_orders,
+            None,
+            None,
+            None,
+        )
+        .map_err(map_db_error)?;
+    stored.viewer_submitted = false;
+
+    Ok(Json(build_game_state_response(&stored)?))
+}
+
+async fn transfer_fuel(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(game_id): Path<i64>,
+    Json(req): Json<TransferFuelRequest>,
+) -> Result<Json<GameStateResponse>, ApiError> {
+    let _guard = state.lock_game(game_id).await;
+    let mut stored = state
+        .db
+        .load_game(game_id, user.id)
+        .map_err(map_db_error)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id)))?;
+
+    apply_fleet_op(
+        &mut stored.universe,
+        stored.human_empire_id,
+        &FleetOp::TransferFuel {
+            source_fleet_id: req.source_fleet_id,
+            target_fleet_id: req.target_fleet_id,
+            amount: req.amount,
+        },
+    )
+    .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+
+    stored.timeline = state
+        .db
+        .save_universe(
+            game_id,
+            user.id,
+            &stored.universe,
+            &stored.staged_orders,
+            None,
+            None,
+            None,
+        )
+        .map_err(map_db_error)?;
+    stored.viewer_submitted = false;
+
+    Ok(Json(build_game_state_response(&stored)?))
+}
+
+fn resolve_game_turn_sync(
+    db: &Db,
+    game_id: i64,
+    viewer_user_id: crate::auth::UserId,
+    mut stored: StoredGame,
+    override_viewer_orders: Option<EmpireOrders>,
+    branch_name_override: Option<&str>,
+) -> Result<GameStateResponse, ApiError> {
+    let mut staged_by_empire = db
+        .load_all_staged_orders_for_turn(game_id, stored.timeline.current_turn_id)
+        .map_err(map_db_error)?;
+    if let Some(ord) = override_viewer_orders {
+        staged_by_empire.insert(stored.human_empire_id, ord);
+    }
+
+    let mut all_orders: BTreeMap<EmpireId, EmpireOrders> = BTreeMap::new();
+    for seat in &stored.seats {
+        if seat.is_human {
+            let orders = staged_by_empire.remove(&seat.empire_id).unwrap_or_default();
+            if !orders.new_designs.is_empty() {
+                let emp = stored
+                    .universe
+                    .empires
+                    .get(&seat.empire_id)
+                    .ok_or_else(|| {
+                        ApiError(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("Empire {} missing", seat.empire_id),
+                        )
+                    })?;
+                for nd in &orders.new_designs {
+                    validate_design_strict_for_race(nd, &emp.tech, &emp.race)
+                        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+                }
+            }
+            all_orders.insert(seat.empire_id, orders);
+        } else if let Some(ai_view) = build_player_view(&stored.universe, seat.empire_id) {
+            let ai_seed = stored.universe.seed
+                ^ ((stored.universe.year as u64) << 16)
+                ^ (seat.empire_id as u64);
+            let mut rng = ChaCha8Rng::seed_from_u64(ai_seed);
+            all_orders.insert(
+                seat.empire_id,
+                ai::plan_turn_with_difficulty(&ai_view, ai_view.empire.ai_difficulty, &mut rng),
+            );
+        }
+    }
+
+    let replays = resolve_turn(&mut stored.universe, &all_orders);
+    let mut alive_teams = std::collections::BTreeSet::new();
+    for p in &stored.universe.planets {
+        if let Some(o) = p.owner {
+            alive_teams.insert(team_of(&stored.universe, o));
+        }
+    }
+    let next_status = if alive_teams.len() <= 1 {
+        "finished"
+    } else {
+        "active"
+    };
+
+    stored.staged_orders = EmpireOrders::default();
+    stored.viewer_submitted = false;
+    stored.status = next_status.to_string();
+    for s in &mut stored.seats {
+        s.submitted = false;
+    }
+
+    stored.timeline = db
+        .save_universe(
+            game_id,
+            viewer_user_id,
+            &stored.universe,
+            &stored.staged_orders,
+            Some(&replays),
+            branch_name_override,
+            Some(next_status),
+        )
+        .map_err(map_db_error)?;
+
+    build_game_state_response(&stored)
+}
+
+async fn advance_turn(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(game_id): Path<i64>,
+    body: Bytes,
+) -> Result<Json<GameStateResponse>, ApiError> {
+    let _guard = state.lock_game(game_id).await;
+    let (body_orders, branch_name) = if body.is_empty() {
+        (None, None)
+    } else {
+        let req: TurnRequest = serde_json::from_slice(&body)
+            .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("Invalid JSON: {}", e)))?;
+        (req.orders, req.branch_name)
+    };
+
+    let db = state.db.clone();
+    let owner_user_id = user.id;
+    let resp = tokio::task::spawn_blocking(move || -> Result<GameStateResponse, ApiError> {
+        let stored = db
+            .load_game(game_id, owner_user_id)
+            .map_err(map_db_error)?
+            .ok_or_else(|| {
+                ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id))
+            })?;
+        if stored.mode == "multi" {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Use /submit-turn or /force-turn in multiplayer games".to_string(),
+            ));
+        }
+        let orders = body_orders.unwrap_or_else(|| stored.staged_orders.clone());
+        resolve_game_turn_sync(
+            &db,
+            game_id,
+            owner_user_id,
+            stored,
+            Some(orders),
+            branch_name.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Worker join error: {}", e),
+        )
+    })??;
+
+    Ok(Json(resp))
+}
+
+async fn submit_turn_handler(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(game_id): Path<i64>,
+    body: Bytes,
+) -> Result<Json<SubmitTurnResponse>, ApiError> {
+    let _guard = state.lock_game(game_id).await;
+    let req: SubmitTurnRequest = if body.is_empty() {
+        SubmitTurnRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("Invalid JSON: {}", e)))?
+    };
+
+    let db = state.db.clone();
+    let viewer_uid = user.id;
+    let resp = tokio::task::spawn_blocking(move || -> Result<SubmitTurnResponse, ApiError> {
+        if let Some(mut orders) = req.orders {
+            if let Some(rp) = orders.research_pct.as_mut() {
+                *rp = (*rp).min(100);
+            }
+            match db
+                .save_staged_orders(game_id, viewer_uid, None, &orders)
+                .map_err(map_db_error)?
+            {
+                crate::db::SaveOrdersOutcome::Saved => {}
+                crate::db::SaveOrdersOutcome::NotFound => {
+                    return Err(ApiError(
+                        StatusCode::NOT_FOUND,
+                        format!("Game {} not found", game_id),
+                    ));
+                }
+                crate::db::SaveOrdersOutcome::InLobby => {
+                    return Err(ApiError(
+                        StatusCode::CONFLICT,
+                        "Game is still in lobby".to_string(),
+                    ));
+                }
+                crate::db::SaveOrdersOutcome::TurnMismatch { .. } => {}
+            }
+        }
+
+        let want_sub = req.submitted.unwrap_or(true);
+        let (all_submitted, turn_status) = db
+            .set_seat_submitted(game_id, viewer_uid, want_sub)
+            .map_err(map_db_error)?
+            .ok_or_else(|| {
+                ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id))
+            })?;
+
+        if !all_submitted {
+            return Ok(SubmitTurnResponse {
+                resolved: false,
+                turn_status,
+                state: None,
+            });
+        }
+
+        let stored = db
+            .load_game(game_id, viewer_uid)
+            .map_err(map_db_error)?
+            .ok_or_else(|| {
+                ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id))
+            })?;
+        let game_state = resolve_game_turn_sync(&db, game_id, viewer_uid, stored, None, None)?;
+        let fresh_status = db
+            .get_turn_status(game_id, viewer_uid)
+            .map_err(map_db_error)?
+            .ok_or_else(|| {
+                ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id))
+            })?;
+
+        Ok(SubmitTurnResponse {
+            resolved: true,
+            turn_status: fresh_status,
+            state: Some(game_state),
+        })
+    })
+    .await
+    .map_err(|e| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Worker join error: {}", e),
+        )
+    })??;
+
+    Ok(Json(resp))
+}
+
+async fn force_turn_handler(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(game_id): Path<i64>,
+) -> Result<Json<SubmitTurnResponse>, ApiError> {
+    let _guard = state.lock_game(game_id).await;
+    let db = state.db.clone();
+    let viewer_uid = user.id;
+    let resp = tokio::task::spawn_blocking(move || -> Result<SubmitTurnResponse, ApiError> {
+        let stored = db
+            .load_game(game_id, viewer_uid)
+            .map_err(map_db_error)?
+            .ok_or_else(|| {
+                ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id))
+            })?;
+        if !stored.is_host {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Only the host can force turn generation".to_string(),
+            ));
+        }
+        let game_state = resolve_game_turn_sync(&db, game_id, viewer_uid, stored, None, None)?;
+        let fresh_status = db
+            .get_turn_status(game_id, viewer_uid)
+            .map_err(map_db_error)?
+            .ok_or_else(|| {
+                ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id))
+            })?;
+
+        Ok(SubmitTurnResponse {
+            resolved: true,
+            turn_status: fresh_status,
+            state: Some(game_state),
+        })
+    })
+    .await
+    .map_err(|e| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Worker join error: {}", e),
+        )
+    })??;
+
+    Ok(Json(resp))
+}
+
+async fn get_turn_status_handler(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(game_id): Path<i64>,
+) -> Result<Json<TurnStatusResponse>, ApiError> {
+    let ts = state
+        .db
+        .get_turn_status(game_id, user.id)
+        .map_err(map_db_error)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id)))?;
+    Ok(Json(ts))
+}
+
+async fn export_game(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(game_id): Path<i64>,
+) -> Result<Json<ExportSavePayload>, ApiError> {
+    let stored = state
+        .db
+        .load_game(game_id, user.id)
+        .map_err(map_db_error)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id)))?;
+
+    if stored.mode == "multi" && !(stored.is_host && stored.status == "finished") {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Active multiplayer saves cannot be exported to preserve fog-of-war".to_string(),
+        ));
+    }
+
+    Ok(Json(ExportSavePayload {
+        format: "stars-reimagined-save-v1".to_string(),
+        name: stored.name,
+        human_empire_id: stored.human_empire_id,
+        universe: stored.universe,
+        staged_orders: stored.staged_orders,
+    }))
+}
+
+fn validate_import_universe(u: &UniverseState, human_empire_id: EmpireId) -> Result<(), String> {
+    if u.empires.is_empty() || !u.empires.contains_key(&human_empire_id) {
+        return Err("Save universe does not contain human empire".to_string());
+    }
+    if u.planets.is_empty()
+        || !u.width.is_finite()
+        || !u.height.is_finite()
+        || u.width <= 0.0
+        || u.height <= 0.0
+    {
+        return Err("Save universe has invalid dimensions or missing planets".to_string());
+    }
+    if u.next_design_id == 0
+        || u.next_fleet_id == 0
+        || u.next_minefield_id == 0
+        || u.next_packet_id == 0
+    {
+        return Err("Save universe has zero next_*_id counter".to_string());
+    }
+
+    let max_design_id = u
+        .empires
+        .values()
+        .flat_map(|e| e.designs.iter().map(|d| d.id))
+        .max()
+        .unwrap_or(0);
+    if u.next_design_id <= max_design_id {
+        return Err(format!(
+            "next_design_id ({}) must exceed existing max design id ({})",
+            u.next_design_id, max_design_id
+        ));
+    }
+    let max_fleet_id = u.fleets.keys().copied().max().unwrap_or(0);
+    if u.next_fleet_id <= max_fleet_id {
+        return Err(format!(
+            "next_fleet_id ({}) must exceed existing max fleet id ({})",
+            u.next_fleet_id, max_fleet_id
+        ));
+    }
+    let max_mf_id = u.minefields.keys().copied().max().unwrap_or(0);
+    if u.next_minefield_id <= max_mf_id {
+        return Err(format!(
+            "next_minefield_id ({}) must exceed existing max minefield id ({})",
+            u.next_minefield_id, max_mf_id
+        ));
+    }
+    let max_pkt_id = u.packets.keys().copied().max().unwrap_or(0);
+    if u.next_packet_id <= max_pkt_id {
+        return Err(format!(
+            "next_packet_id ({}) must exceed existing max packet id ({})",
+            u.next_packet_id, max_pkt_id
+        ));
+    }
+
+    for emp in u.empires.values() {
+        for h in [emp.race.grav, emp.race.temp, emp.race.rad] {
+            if h.min < 0 || h.max > 100 || h.min > h.max {
+                return Err(format!("Empire {} has invalid habitability range", emp.id));
+            }
+        }
+        if emp.race.colonists_per_res == 0 {
+            return Err(format!("Empire {} has colonists_per_res = 0", emp.id));
+        }
+        if emp.race.prt != sim_core::state::Prt::Ar
+            && (emp.race.mine_cost == 0
+                || emp.race.factory_cost == 0
+                || emp.race.mine_operable == 0
+                || emp.race.factory_operable == 0)
+        {
+            return Err(format!(
+                "Empire {} has zero mine/factory cost or operable rate",
+                emp.id
+            ));
+        }
+    }
+
+    for p in &u.planets {
+        if !p.x.is_finite() || !p.y.is_finite() {
+            return Err(format!("Planet {} has non-finite coordinates", p.id));
+        }
+        for env in [p.env, p.original_env] {
+            if !(0..=100).contains(&env.grav)
+                || !(0..=100).contains(&env.temp)
+                || !(0..=100).contains(&env.rad)
+            {
+                return Err(format!("Planet {} has out-of-range environment", p.id));
+            }
+        }
+        if let Some(oid) = p.owner {
+            let Some(emp) = u.empires.get(&oid) else {
+                return Err(format!("Planet {} references missing owner {}", p.id, oid));
+            };
+            if let Some(sb_id) = p.starbase {
+                if !emp.designs.iter().any(|d| d.id == sb_id) {
+                    return Err(format!(
+                        "Planet {} references missing starbase design {}",
+                        p.id, sb_id
+                    ));
+                }
+            }
+        }
+    }
+
+    for f in u.fleets.values() {
+        if !f.x.is_finite()
+            || !f.y.is_finite()
+            || f.waypoints
+                .iter()
+                .any(|w| !w.x.is_finite() || !w.y.is_finite())
+        {
+            return Err(format!("Fleet {} has non-finite coordinates", f.id));
+        }
+        let Some(emp) = u.empires.get(&f.owner) else {
+            return Err(format!(
+                "Fleet {} references missing owner {}",
+                f.id, f.owner
+            ));
+        };
+        for &did in f.ships.keys() {
+            if !emp.designs.iter().any(|d| d.id == did) {
+                return Err(format!(
+                    "Fleet {} references missing design {} on empire {}",
+                    f.id, did, f.owner
+                ));
+            }
+        }
+    }
+
+    for mf in u.minefields.values() {
+        if !mf.x.is_finite() || !mf.y.is_finite() || !u.empires.contains_key(&mf.owner) {
+            return Err(format!("Minefield {} invalid coords or owner", mf.id));
+        }
+    }
+    for pkt in u.packets.values() {
+        if !pkt.x.is_finite() || !pkt.y.is_finite() || !u.empires.contains_key(&pkt.owner) {
+            return Err(format!("Packet {} invalid coords or owner", pkt.id));
+        }
+    }
+
+    Ok(())
+}
+
+async fn import_game(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Json(payload): Json<ExportSavePayload>,
+) -> Result<(StatusCode, Json<GameStateResponse>), ApiError> {
+    if payload.format != "stars-reimagined-save-v1" {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!("Unsupported save format '{}'", payload.format),
+        ));
+    }
+    validate_import_universe(&payload.universe, payload.human_empire_id)
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+
+    let clean_name = if payload.name.trim().is_empty() {
+        "Imported Sector".to_string()
+    } else {
+        payload.name.trim().to_string()
+    };
+
+    let db = state.db.clone();
+    let owner_user_id = user.id;
+    let owner_username = user.username.clone();
+    let resp = tokio::task::spawn_blocking(move || -> Result<GameStateResponse, ApiError> {
+        let (game_id, timeline) = db
+            .create_game(
+                owner_user_id,
+                &clean_name,
+                &payload.universe,
+                payload.human_empire_id,
+                &payload.staged_orders,
+            )
+            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+        let seats = solo_seats_for_universe(
+            owner_user_id,
+            &owner_username,
+            &payload.universe,
+            payload.human_empire_id,
+        );
+        let stored = StoredGame {
+            id: game_id,
+            owner_user_id,
+            name: clean_name,
+            mode: "solo".to_string(),
+            status: "active".to_string(),
+            invite_code: None,
+            seed: payload.universe.seed,
+            human_empire_id: payload.human_empire_id,
+            is_host: true,
+            universe: payload.universe,
+            staged_orders: payload.staged_orders,
+            timeline,
+            seats,
+            viewer_submitted: false,
+        };
+        build_game_state_response(&stored)
+    })
+    .await
+    .map_err(|e| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Worker join error: {}", e),
+        )
+    })??;
+
+    Ok((StatusCode::CREATED, Json(resp)))
+}
+
+async fn get_history(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(game_id): Path<i64>,
+) -> Result<Json<HistoryResponse>, ApiError> {
+    let (current_turn_id, nodes) = state
+        .db
+        .list_turn_history(game_id, user.id)
+        .map_err(map_db_error)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id)))?;
+    Ok(Json(HistoryResponse {
+        game_id,
+        current_turn_id,
+        nodes,
+    }))
+}
+
+async fn get_turn_replays(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path((game_id, turn_id)): Path<(i64, i64)>,
+) -> Result<Json<TurnReplaysResponse>, ApiError> {
+    let (year, replays) = state
+        .db
+        .load_turn_replays(game_id, user.id, turn_id)
+        .map_err(map_db_error)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id)))?;
+    Ok(Json(TurnReplaysResponse {
+        game_id,
+        turn_id,
+        year,
+        replays,
+    }))
+}
+
+fn compute_victory_state(universe: &UniverseState, human_empire_id: EmpireId) -> VictoryState {
+    let mut team_planets = 0usize;
+    let mut hostile_planets = 0usize;
+    for p in &universe.planets {
+        match p.owner {
+            Some(o) if same_team(universe, human_empire_id, o) => team_planets += 1,
+            Some(o) if is_hostile(universe, human_empire_id, o) => hostile_planets += 1,
+            _ => {}
+        }
+    }
+    if team_planets == 0 {
+        VictoryState::Defeat
+    } else if hostile_planets == 0 {
+        VictoryState::Victory
+    } else {
+        VictoryState::Playing
+    }
+}
+
+async fn get_score_history(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(game_id): Path<i64>,
+    Query(query): Query<ScoreHistoryQuery>,
+) -> Result<Json<ScoreHistoryResponse>, ApiError> {
+    let db = state.db.clone();
+    let owner_user_id = user.id;
+    let branch_req = query.branch;
+    let want_full = query.full_branch.unwrap_or(false);
+    let resp = tokio::task::spawn_blocking(move || -> Result<ScoreHistoryResponse, ApiError> {
+        let (stored, branch_name, full_series) = db
+            .load_game_score_series(game_id, owner_user_id, branch_req.as_deref())
+            .map_err(map_db_error)?
+            .ok_or_else(|| {
+                ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id))
+            })?;
+
+        let branch_tip_year = full_series
+            .last()
+            .map(|(n, _)| n.year)
+            .unwrap_or(stored.universe.year);
+        let cut_idx = full_series
+            .iter()
+            .position(|(n, _)| n.id == stored.timeline.current_turn_id);
+        let is_past_turn = cut_idx.is_some_and(|idx| idx + 1 < full_series.len());
+        let full_branch = want_full || !is_past_turn;
+        let series = if let (true, false, Some(idx)) = (is_past_turn, want_full, cut_idx) {
+            full_series.into_iter().take(idx + 1).collect()
+        } else {
+            full_series
+        };
+
+        let human_id = stored.human_empire_id;
+        let victory_state = compute_victory_state(&stored.universe, human_id);
+        let match_over = !matches!(victory_state, VictoryState::Playing);
+        let public_scores = stored.universe.public_scores;
+        let reveal_all_empires = public_scores || match_over;
+
+        // Detect elimination year along the branch (first turn after owning >=1 planet where planets == 0).
+        let mut had_planet: BTreeMap<EmpireId, bool> = BTreeMap::new();
+        let mut elim_year: BTreeMap<EmpireId, Option<u32>> = BTreeMap::new();
+        for (node, stats_vec) in &series {
+            for st in stats_vec {
+                if st.planets > 0 {
+                    had_planet.insert(st.empire_id, true);
+                    elim_year.insert(st.empire_id, None);
+                } else if *had_planet.get(&st.empire_id).unwrap_or(&false)
+                    && elim_year.get(&st.empire_id).and_then(|x| *x).is_none()
+                {
+                    elim_year.insert(st.empire_id, Some(node.year));
+                }
+            }
+        }
+
+        let mut empires = Vec::new();
+        for (&eid, emp) in &stored.universe.empires {
+            let seat_opt = stored.seats.iter().find(|s| s.empire_id == eid);
+            let is_viewer = eid == human_id;
+            let is_ally = same_team(&stored.universe, human_id, eid);
+            let is_human = seat_opt.map(|s| s.is_human).unwrap_or(is_viewer);
+            if !reveal_all_empires && !is_ally {
+                continue;
+            }
+            let reveal_traits = is_ally || match_over;
+            let disp_name = if emp.race.name.trim().is_empty() {
+                seat_opt
+                    .and_then(|s| s.username.clone())
+                    .unwrap_or_else(|| emp.name.clone())
+            } else if is_viewer {
+                emp.race.name.clone()
+            } else if is_human {
+                format!(
+                    "{} ({})",
+                    seat_opt
+                        .and_then(|s| s.username.as_deref())
+                        .unwrap_or(&emp.name),
+                    emp.race.name
+                )
+            } else {
+                format!("{} (#{})", emp.name, eid)
+            };
+            empires.push(ScoreEmpireInfo {
+                id: eid,
+                team_id: team_of(&stored.universe, eid),
+                name: disp_name,
+                is_human,
+                prt_label: reveal_traits.then(|| format!("{:?}", emp.race.prt)),
+                ai_difficulty: (!is_human && reveal_traits)
+                    .then(|| format!("{:?}", emp.ai_difficulty)),
+                eliminated_year: elim_year.get(&eid).copied().flatten(),
+            });
+        }
+
+        let mut points = Vec::with_capacity(series.len());
+        let mut war_totals = CampaignWarTotals::default();
+        let mut battle_candidates: Vec<TurningPointBattle> = Vec::new();
+
+        for (node, stats_vec) in series {
+            let filtered_stats: Vec<EmpireTurnStats> = if reveal_all_empires {
+                stats_vec
+            } else {
+                stats_vec
+                    .into_iter()
+                    .filter(|s| same_team(&stored.universe, human_id, s.empire_id))
+                    .collect()
+            };
+
+            for site in &node.battles {
+                war_totals.total_battles += 1;
+                if site
+                    .winner_empire
+                    .is_some_and(|w| same_team(&stored.universe, human_id, w))
+                {
+                    war_totals.battles_won += 1;
+                } else if site.winner_empire.is_some() {
+                    war_totals.battles_lost += 1;
+                }
+                war_totals.friendly_ships_lost += site.friendly_ships_lost;
+                war_totals.enemy_ships_lost += site.enemy_ships_lost;
+                war_totals.friendly_kt_lost += site.friendly_kt_lost;
+                war_totals.enemy_kt_lost += site.enemy_kt_lost;
+                if site.enemy_starbase_lost {
+                    war_totals.enemy_starbases_destroyed += 1;
+                }
+                if site.friendly_starbase_lost {
+                    war_totals.friendly_starbases_lost += 1;
+                }
+                let total_kt_lost = site.friendly_kt_lost.saturating_add(site.enemy_kt_lost);
+                battle_candidates.push(TurningPointBattle {
+                    turn_id: node.id,
+                    year: node.year,
+                    replay_index: site.replay_index,
+                    location_label: site.location_label.clone(),
+                    winner_empire: site.winner_empire,
+                    initial_friendly_ships: site.initial_friendly_ships,
+                    initial_enemy_ships: site.initial_enemy_ships,
+                    friendly_ships_lost: site.friendly_ships_lost,
+                    enemy_ships_lost: site.enemy_ships_lost,
+                    friendly_kt_lost: site.friendly_kt_lost,
+                    enemy_kt_lost: site.enemy_kt_lost,
+                    total_kt_lost,
+                    friendly_starbase_lost: site.friendly_starbase_lost,
+                    enemy_starbase_lost: site.enemy_starbase_lost,
+                });
+            }
+
+            points.push(ScoreTurnPoint {
+                turn_id: node.id,
+                year: node.year,
+                empires: filtered_stats,
+                battle_count: node.battle_count,
+                friendly_kt_lost: node.friendly_kt_lost,
+                enemy_kt_lost: node.enemy_kt_lost,
+                friendly_ships_lost: node.friendly_ships_lost,
+                enemy_ships_lost: node.enemy_ships_lost,
+            });
+        }
+
+        battle_candidates.sort_by(|a, b| {
+            let a_sb = a.enemy_starbase_lost || a.friendly_starbase_lost;
+            let b_sb = b.enemy_starbase_lost || b.friendly_starbase_lost;
+            let a_ships = a.initial_friendly_ships + a.initial_enemy_ships;
+            let b_ships = b.initial_friendly_ships + b.initial_enemy_ships;
+            b.total_kt_lost
+                .cmp(&a.total_kt_lost)
+                .then_with(|| b_sb.cmp(&a_sb))
+                .then_with(|| b_ships.cmp(&a_ships))
+                .then_with(|| b.year.cmp(&a.year))
+        });
+        let turning_point_battle = battle_candidates.first().cloned();
+        let top_battles: Vec<TurningPointBattle> = battle_candidates.into_iter().take(5).collect();
+
+        Ok(ScoreHistoryResponse {
+            game_id,
+            game_name: stored.name,
+            branch_name,
+            current_turn_id: stored.timeline.current_turn_id,
+            branch_tip_year,
+            is_past_turn,
+            full_branch,
+            human_empire_id: human_id,
+            victory_state,
+            public_scores,
+            reveal_all_empires,
+            empires,
+            points,
+            turning_point_battle,
+            top_battles,
+            war_totals,
+        })
+    })
+    .await
+    .map_err(|e| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Worker join error: {}", e),
+        )
+    })??;
+
+    Ok(Json(resp))
+}
+
+async fn checkout_turn_handler(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(game_id): Path<i64>,
+    Json(req): Json<CheckoutRequest>,
+) -> Result<Json<GameStateResponse>, ApiError> {
+    let _guard = state.lock_game(game_id).await;
+    let stored = state
+        .db
+        .checkout_turn(game_id, user.id, req.turn_id)
+        .map_err(map_db_error)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id)))?;
+    Ok(Json(build_game_state_response(&stored)?))
+}
+
+async fn rename_branch_handler(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(game_id): Path<i64>,
+    Json(req): Json<RenameBranchRequest>,
+) -> Result<Json<HistoryResponse>, ApiError> {
+    let _guard = state.lock_game(game_id).await;
+    state
+        .db
+        .rename_branch(game_id, user.id, &req.old_name, &req.new_name)
+        .map_err(map_db_error)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id)))?;
+    let (current_turn_id, nodes) = state
+        .db
+        .list_turn_history(game_id, user.id)
+        .map_err(map_db_error)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id)))?;
+    Ok(Json(HistoryResponse {
+        game_id,
+        current_turn_id,
+        nodes,
+    }))
+}

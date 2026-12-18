@@ -1,0 +1,15 @@
+[package]
+name = "sim_ai"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rand = { workspace = true }
+rand_chacha = { workspace = true }
+serde = { workspace = true }
+sim_core = { path = "../sim_core" }
+
+[dev-dependencies]
+serde_json = { workspace = true }

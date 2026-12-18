@@ -1,0 +1,457 @@
+use serde::{Deserialize, Serialize};
+use sim_core::state::{AiDifficulty, Prt};
+
+/// Optional runtime tuning overrides for zero-recompile Monte Carlo / evolutionary policy exploration.
+/// All fields default to `None` (preserving exact baseline behavior when omitted).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AiTuningOverrides {
+    // --- Universal profile knobs (all 10 PRTs) ---
+    pub research_boom_years: Option<u32>,
+    pub base_research_pct: Option<u8>,
+    pub catchup_research_pct: Option<u8>,
+    pub breeder_ferry_threshold_pct: Option<u8>,
+    pub colonizer_target_ratio: Option<f32>,
+    pub freighter_target_ratio: Option<f32>,
+    pub min_warship_stack_size: Option<u32>,
+    pub aggression_power_ratio: Option<f32>,
+    // --- Additive research field score biases (all 10 PRTs) ---
+    pub energy_tech_bias: Option<i32>,
+    pub weapons_tech_bias: Option<i32>,
+    pub propulsion_tech_bias: Option<i32>,
+    pub construction_tech_bias: Option<i32>,
+    pub electronics_tech_bias: Option<i32>,
+    pub bio_tech_bias: Option<i32>,
+    // --- Production pacing knobs ---
+    pub bomber_cap_scale_pct: Option<u32>,
+    // --- AR-specific macro & orbital-habitat knobs ---
+    pub ar_early_research_pct: Option<u8>,
+    pub ar_late_research_pct: Option<u8>,
+    pub ar_unlim_sb_target: Option<usize>,
+    pub ar_early_freighter_cap: Option<u32>,
+    pub ar_miner_scale_pct: Option<u32>,
+    pub ar_ma_iron_thresh: Option<u32>,
+    pub ar_warship_first_min_sbs: Option<u32>,
+    pub ar_warship_first_min_fr: Option<u32>,
+    pub ar_warship_first_cap: Option<u32>,
+    pub ar_sb_fortress_pop_min: Option<u32>,
+    pub ar_habitat_up_pct: Option<u32>,
+}
+
+/// Playable / benchmarkable AI commander archetypes (all zero-cheating on `PlayerView`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AiArchetype {
+    /// Modern calibrated difficulty ladder.
+    Standard(AiDifficulty),
+    /// Frozen Phase 4.5 / pre-tuning T0 baseline kept permanently for A/B regression testing.
+    LegacyBaseline,
+    /// Pinned cheese bot: 0% tax, rapid early Frigate rush.
+    FrigateRushCheese,
+    /// Pinned cheese bot: ultra-passive fast factories/mines + Starbase/defense turtle.
+    PureEcoTurtle,
+    /// Pinned cheese bot: Packet Physics relentless Mass Driver packet barrage.
+    PacketSpamCheese,
+    /// Pinned cheese bot: Space Demolition heavy Warp-trap minefield denial.
+    MineWallCheese,
+}
+
+impl AiArchetype {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Standard(AiDifficulty::Passive) => "passive",
+            Self::Standard(AiDifficulty::Easy) => "easy",
+            Self::Standard(AiDifficulty::Standard) => "standard",
+            Self::Standard(AiDifficulty::Hard) => "hard",
+            Self::Standard(AiDifficulty::Expert) => "expert",
+            Self::LegacyBaseline => "legacy",
+            Self::FrigateRushCheese => "frigate-cheese",
+            Self::PureEcoTurtle => "eco-turtle",
+            Self::PacketSpamCheese => "packet-cheese",
+            Self::MineWallCheese => "mine-cheese",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "passive" => Ok(Self::Standard(AiDifficulty::Passive)),
+            "easy" => Ok(Self::Standard(AiDifficulty::Easy)),
+            "standard" | "normal" | "med" => Ok(Self::Standard(AiDifficulty::Standard)),
+            "hard" => Ok(Self::Standard(AiDifficulty::Hard)),
+            "expert" | "insane" => Ok(Self::Standard(AiDifficulty::Expert)),
+            "legacy" | "baseline" | "t0" => Ok(Self::LegacyBaseline),
+            "frigate-cheese" | "frigate_cheese" | "rush" => Ok(Self::FrigateRushCheese),
+            "eco-turtle" | "eco_turtle" | "turtle" => Ok(Self::PureEcoTurtle),
+            "packet-cheese" | "packet_cheese" | "packet" => Ok(Self::PacketSpamCheese),
+            "mine-cheese" | "mine_cheese" | "mine" => Ok(Self::MineWallCheese),
+            other => Err(format!(
+                "Unknown AI archetype '{}'. Expected: passive|easy|standard|hard|expert|legacy|frigate-cheese|eco-turtle|packet-cheese|mine-cheese",
+                other
+            )),
+        }
+    }
+
+    pub const fn pinned_sparring_pool() -> [Self; 5] {
+        [
+            Self::LegacyBaseline,
+            Self::FrigateRushCheese,
+            Self::PureEcoTurtle,
+            Self::PacketSpamCheese,
+            Self::MineWallCheese,
+        ]
+    }
+}
+
+/// Interpretable strategy & operational-cap knobs governing AI decision making.
+#[derive(Debug, Clone)]
+pub struct AiProfile {
+    pub difficulty: AiDifficulty,
+    pub archetype: AiArchetype,
+    pub is_legacy: bool,
+    /// Early years after game start (or 1st colony) spent at 0% research tax booming factories/mines.
+    pub research_boom_years: u32,
+    pub base_research_pct: u8,
+    pub catchup_research_pct: u8,
+    pub min_colonize_hab: i32,
+    pub max_terraform_reach_hab: i32,
+    /// Homeworld/donor colony % capacity above which colonists are ferried to 25-40% breeder worlds (`>100` disables).
+    pub breeder_ferry_threshold_pct: u8,
+    pub scout_target_ratio: f32,
+    pub colonizer_target_ratio: f32,
+    pub freighter_target_ratio: f32,
+    pub max_active_fleets_scale: f32,
+    pub min_warship_stack_size: u32,
+    pub max_micro_ops_early: usize,
+    pub max_micro_ops_late: usize,
+    pub aggression_power_ratio: f32,
+    pub in_character_bias: f32,
+    pub enable_counter_design: bool,
+    pub enable_siege_escort: bool,
+    /// Optional runtime overrides for zero-recompile parameter exploration (default: all `None`).
+    pub tuning: AiTuningOverrides,
+}
+
+impl AiProfile {
+    pub fn apply_overrides(&mut self, ov: AiTuningOverrides) {
+        if let Some(v) = ov.research_boom_years {
+            self.research_boom_years = v;
+        }
+        if let Some(v) = ov.base_research_pct {
+            self.base_research_pct = v.min(100);
+        }
+        if let Some(v) = ov.catchup_research_pct {
+            self.catchup_research_pct = v.min(100);
+        }
+        if let Some(v) = ov.breeder_ferry_threshold_pct {
+            self.breeder_ferry_threshold_pct = v;
+        }
+        if let Some(v) = ov.colonizer_target_ratio {
+            self.colonizer_target_ratio = v.clamp(0.1, 4.0);
+        }
+        if let Some(v) = ov.freighter_target_ratio {
+            self.freighter_target_ratio = v.clamp(0.1, 4.0);
+        }
+        if let Some(v) = ov.min_warship_stack_size {
+            self.min_warship_stack_size = v.clamp(1, 24);
+        }
+        if let Some(v) = ov.aggression_power_ratio {
+            self.aggression_power_ratio = v.clamp(0.5, 3.0);
+        }
+        self.tuning = ov;
+    }
+}
+
+pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
+    let mut base = match archetype {
+        AiArchetype::LegacyBaseline => AiProfile {
+            difficulty: AiDifficulty::Standard,
+            archetype,
+            is_legacy: true,
+            research_boom_years: 0,
+            base_research_pct: 30,
+            catchup_research_pct: 30,
+            min_colonize_hab: 35,
+            max_terraform_reach_hab: 0,
+            breeder_ferry_threshold_pct: 120,
+            scout_target_ratio: 4.0,
+            colonizer_target_ratio: 2.0,
+            freighter_target_ratio: 1.0,
+            max_active_fleets_scale: 8.0,
+            min_warship_stack_size: 1,
+            max_micro_ops_early: 64,
+            max_micro_ops_late: 256,
+            aggression_power_ratio: 1.0,
+            in_character_bias: 0.5,
+            enable_counter_design: false,
+            enable_siege_escort: false,
+            tuning: AiTuningOverrides::default(),
+        },
+        AiArchetype::Standard(AiDifficulty::Passive) => AiProfile {
+            difficulty: AiDifficulty::Passive,
+            archetype,
+            is_legacy: false,
+            research_boom_years: 0,
+            base_research_pct: 0,
+            catchup_research_pct: 0,
+            min_colonize_hab: 100,
+            max_terraform_reach_hab: 0,
+            breeder_ferry_threshold_pct: 120,
+            scout_target_ratio: 0.0,
+            colonizer_target_ratio: 0.0,
+            freighter_target_ratio: 0.0,
+            max_active_fleets_scale: 1.0,
+            min_warship_stack_size: 99,
+            max_micro_ops_early: 0,
+            max_micro_ops_late: 0,
+            aggression_power_ratio: 99.0,
+            in_character_bias: 0.0,
+            enable_counter_design: false,
+            enable_siege_escort: false,
+            tuning: AiTuningOverrides::default(),
+        },
+        AiArchetype::Standard(AiDifficulty::Easy) => AiProfile {
+            difficulty: AiDifficulty::Easy,
+            archetype,
+            is_legacy: false,
+            research_boom_years: 0,
+            base_research_pct: 25,
+            catchup_research_pct: 25,
+            min_colonize_hab: 45,
+            max_terraform_reach_hab: 20,
+            breeder_ferry_threshold_pct: 120,
+            scout_target_ratio: 0.7,
+            colonizer_target_ratio: 0.65,
+            freighter_target_ratio: 0.5,
+            max_active_fleets_scale: 2.8,
+            min_warship_stack_size: 2,
+            max_micro_ops_early: 8,
+            max_micro_ops_late: 22,
+            aggression_power_ratio: 0.90,
+            in_character_bias: 0.75,
+            enable_counter_design: false,
+            enable_siege_escort: false,
+            tuning: AiTuningOverrides::default(),
+        },
+        AiArchetype::Standard(AiDifficulty::Standard) => AiProfile {
+            difficulty: AiDifficulty::Standard,
+            archetype,
+            is_legacy: false,
+            research_boom_years: 4,
+            base_research_pct: 25,
+            catchup_research_pct: 40,
+            min_colonize_hab: 30,
+            max_terraform_reach_hab: 12,
+            breeder_ferry_threshold_pct: 120,
+            scout_target_ratio: 1.1,
+            colonizer_target_ratio: 1.0,
+            freighter_target_ratio: 0.8,
+            max_active_fleets_scale: 3.4,
+            min_warship_stack_size: 3,
+            max_micro_ops_early: 14,
+            max_micro_ops_late: 42,
+            aggression_power_ratio: 1.15,
+            in_character_bias: 0.90,
+            enable_counter_design: true,
+            enable_siege_escort: false,
+            tuning: AiTuningOverrides::default(),
+        },
+        AiArchetype::Standard(AiDifficulty::Hard) => AiProfile {
+            difficulty: AiDifficulty::Hard,
+            archetype,
+            is_legacy: false,
+            research_boom_years: 6,
+            base_research_pct: 28,
+            catchup_research_pct: 55,
+            min_colonize_hab: 26,
+            max_terraform_reach_hab: 10,
+            breeder_ferry_threshold_pct: 48,
+            scout_target_ratio: 1.5,
+            colonizer_target_ratio: 1.15,
+            freighter_target_ratio: 1.0,
+            max_active_fleets_scale: 4.0,
+            min_warship_stack_size: 4,
+            max_micro_ops_early: 24,
+            max_micro_ops_late: 72,
+            aggression_power_ratio: 1.22,
+            in_character_bias: 0.95,
+            enable_counter_design: true,
+            enable_siege_escort: true,
+            tuning: AiTuningOverrides::default(),
+        },
+        AiArchetype::Standard(AiDifficulty::Expert) => AiProfile {
+            difficulty: AiDifficulty::Expert,
+            archetype,
+            is_legacy: false,
+            research_boom_years: 6,
+            base_research_pct: 28,
+            catchup_research_pct: 60,
+            min_colonize_hab: 26,
+            max_terraform_reach_hab: 10,
+            breeder_ferry_threshold_pct: 46,
+            scout_target_ratio: 1.6,
+            colonizer_target_ratio: 1.15,
+            freighter_target_ratio: 1.0,
+            max_active_fleets_scale: 4.5,
+            min_warship_stack_size: 4,
+            max_micro_ops_early: 36,
+            max_micro_ops_late: 110,
+            aggression_power_ratio: 1.18,
+            in_character_bias: 0.95,
+            enable_counter_design: true,
+            enable_siege_escort: true,
+            tuning: AiTuningOverrides::default(),
+        },
+        AiArchetype::FrigateRushCheese => AiProfile {
+            difficulty: AiDifficulty::Standard,
+            archetype,
+            is_legacy: false,
+            research_boom_years: 3,
+            base_research_pct: 22,
+            catchup_research_pct: 35,
+            min_colonize_hab: 35,
+            max_terraform_reach_hab: 15,
+            breeder_ferry_threshold_pct: 50,
+            scout_target_ratio: 1.1,
+            colonizer_target_ratio: 1.1,
+            freighter_target_ratio: 0.65,
+            max_active_fleets_scale: 3.6,
+            min_warship_stack_size: 4,
+            max_micro_ops_early: 20,
+            max_micro_ops_late: 56,
+            aggression_power_ratio: 0.95,
+            in_character_bias: 0.7,
+            enable_counter_design: false,
+            enable_siege_escort: false,
+            tuning: AiTuningOverrides::default(),
+        },
+        AiArchetype::PureEcoTurtle => AiProfile {
+            difficulty: AiDifficulty::Standard,
+            archetype,
+            is_legacy: false,
+            research_boom_years: 8,
+            base_research_pct: 36,
+            catchup_research_pct: 60,
+            min_colonize_hab: 35,
+            max_terraform_reach_hab: 12,
+            breeder_ferry_threshold_pct: 48,
+            scout_target_ratio: 1.1,
+            colonizer_target_ratio: 1.35,
+            freighter_target_ratio: 1.0,
+            max_active_fleets_scale: 3.6,
+            min_warship_stack_size: 6,
+            max_micro_ops_early: 20,
+            max_micro_ops_late: 56,
+            aggression_power_ratio: 1.55,
+            in_character_bias: 0.8,
+            enable_counter_design: false,
+            enable_siege_escort: false,
+            tuning: AiTuningOverrides::default(),
+        },
+        AiArchetype::PacketSpamCheese => AiProfile {
+            difficulty: AiDifficulty::Standard,
+            archetype,
+            is_legacy: false,
+            research_boom_years: 5,
+            base_research_pct: 34,
+            catchup_research_pct: 55,
+            min_colonize_hab: 30,
+            max_terraform_reach_hab: 12,
+            breeder_ferry_threshold_pct: 50,
+            scout_target_ratio: 1.1,
+            colonizer_target_ratio: 1.25,
+            freighter_target_ratio: 0.9,
+            max_active_fleets_scale: 3.6,
+            min_warship_stack_size: 4,
+            max_micro_ops_early: 24,
+            max_micro_ops_late: 68,
+            aggression_power_ratio: 1.15,
+            in_character_bias: 1.0,
+            enable_counter_design: false,
+            enable_siege_escort: true,
+            tuning: AiTuningOverrides::default(),
+        },
+        AiArchetype::MineWallCheese => AiProfile {
+            difficulty: AiDifficulty::Standard,
+            archetype,
+            is_legacy: false,
+            research_boom_years: 6,
+            base_research_pct: 28,
+            catchup_research_pct: 48,
+            min_colonize_hab: 28,
+            max_terraform_reach_hab: 12,
+            breeder_ferry_threshold_pct: 50,
+            scout_target_ratio: 1.1,
+            colonizer_target_ratio: 1.25,
+            freighter_target_ratio: 0.9,
+            max_active_fleets_scale: 3.6,
+            min_warship_stack_size: 5,
+            max_micro_ops_early: 24,
+            max_micro_ops_late: 68,
+            aggression_power_ratio: 1.24,
+            in_character_bias: 1.0,
+            enable_counter_design: true,
+            enable_siege_escort: true,
+            tuning: AiTuningOverrides::default(),
+        },
+    };
+
+    // PRT-specific character tuning while respecting difficulty ladder.
+    if !base.is_legacy && base.difficulty != AiDifficulty::Passive {
+        match prt {
+            Prt::He => {
+                base.min_colonize_hab = base.min_colonize_hab.min(20);
+                base.base_research_pct = 24;
+                if base.difficulty >= AiDifficulty::Hard {
+                    base.research_boom_years = 8;
+                    base.catchup_research_pct = 58;
+                    base.breeder_ferry_threshold_pct = 50;
+                    base.colonizer_target_ratio = 1.45;
+                    base.aggression_power_ratio = 1.12;
+                    base.min_warship_stack_size = 5;
+                } else {
+                    base.research_boom_years = base.research_boom_years.max(8);
+                    base.colonizer_target_ratio *= 1.35;
+                }
+            }
+            Prt::Wm => {
+                base.aggression_power_ratio = (base.aggression_power_ratio * 0.85).max(0.8);
+                if base.difficulty < AiDifficulty::Hard {
+                    base.min_warship_stack_size = base.min_warship_stack_size.min(3);
+                }
+            }
+            Prt::Is => {
+                base.aggression_power_ratio *= 1.15;
+                base.freighter_target_ratio *= 1.25;
+            }
+            Prt::Pp => {
+                base.min_colonize_hab = base.min_colonize_hab.min(24);
+                if base.difficulty >= AiDifficulty::Hard {
+                    base.catchup_research_pct = 62;
+                }
+            }
+            Prt::Ar => {
+                base.research_boom_years = base.research_boom_years.min(2);
+                base.base_research_pct = base.base_research_pct.max(35);
+                base.colonizer_target_ratio *= 1.45;
+                base.freighter_target_ratio = 0.90;
+                if base.difficulty >= AiDifficulty::Hard {
+                    base.min_warship_stack_size = 5;
+                    base.aggression_power_ratio = 1.40;
+                }
+            }
+            Prt::Ca => {
+                base.max_terraform_reach_hab = -5;
+            }
+            Prt::Joat => {
+                base.research_boom_years = base.research_boom_years.max(7);
+                base.max_terraform_reach_hab = base.max_terraform_reach_hab.max(12);
+                base.colonizer_target_ratio *= 1.08;
+                if base.difficulty >= AiDifficulty::Hard {
+                    base.catchup_research_pct = 62;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    base
+}

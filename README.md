@@ -1,0 +1,51 @@
+# Gaseous Orbs!
+
+A solo-first (and async-multiplayer) 4X space strategy game inspired by **Stars! (1995)**, built with a pure deterministic Rust simulation core (`sim_core`), a multi-tier non-cheating AI (`sim_ai`), an Axum + SQLite API/static server (`server`), and a zero-build single-screen Web UI (`web/`).
+
+## Quickstart
+
+Prerequisites: **Rust 1.88+** (`cargo`), plus **Node.js 20+** if running the Web UI / E2E test scripts.
+
+### Build & Run the Web UI
+```bash
+./start.sh        # listens on 0.0.0.0:8081 (trusted LAN)
+./start.sh 9000   # custom port on 0.0.0.0:9000
+cargo run --bin server  # localhost only (127.0.0.1:3000)
+```
+Then open `http://127.0.0.1:8081` (or `http://<your-lan-ip>:8081`) in your browser. Note that `./start.sh` binds all network interfaces (`0.0.0.0`) with no built-in TLS, so use `cargo run --bin server` unless running on a trusted local network.
+
+Environment variables (optional):
+- `STARS_ADDR` (default `127.0.0.1:3000`)
+- `STARS_DB_PATH` (default `./stars.db`)
+- `STARS_WEB_DIR` (default `./web`)
+
+### Run Headless Simulation & Battle Showcase
+```bash
+cargo run -p sim_cli -- battle
+cargo run -p sim_cli -- sweep --turns 30 --seed 42
+```
+
+### Run Tests, Lint & Live E2E Playtest
+```bash
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+node scripts/ui_unit_test.mjs
+cargo build --bin server && node scripts/e2e_playtest.mjs
+```
+
+## Architecture
+- `crates/sim_core`: Pure deterministic simulation (galaxy generator, 9-step simultaneous annual turn resolver, manual & `Auto*` 4-resource economy, 6-field tech + miniaturization, 35 hulls + 153 components, 10 PRTs & 14 LRTs, `10×10` tactical VCR combat, fog-of-war `PlayerView`).
+- `crates/sim_ai`: Multi-tier non-cheating AI commander (`Passive`..`Expert`, frozen `Legacy` baseline, and sparring archetypes) operating strictly on `PlayerView`.
+- `crates/server`: Axum HTTP server + SQLite Turn-DAG save persistence with token-based user accounts, async multiplayer lobbies & turn-ready barriers, fixed human teams with shared vision, and strict `PlayerView` fog-of-war boundaries.
+- `crates/sim_cli`: Headless simulation CLI (battle showcase, deterministic sweeps, tournament matrix runner, and `ai_worker` subprocess binary).
+- `web/`: Zero-build ES module Web UI (interactive Starmap canvas, Planet & Fleet panels, Custom Race Wizard, Hull & Starbase Designer, Tech Tree, Empire Reports, `10×10` VCR Battle Viewer, and Multiplayer Lobby / Turn-DAG controls).
+
+See [DESIGN.md](./DESIGN.md) for the full roadmap and math specification.
+
+## Acknowledgments
+Inspired by ***Stars!*** (1995), created by **Jeff Johnson** and **Jeff McBride** (Mare Crisium, LLC), with special thanks to the authors of the community-written ***Stars! Strategy Guide*** (1999, Mare Crisium, LLC / `rec.computer.games.stars!`), whose deep breakdowns of classic mechanics, ship design, and empire strategy helped shape both the simulation rules and AI behavior.
+
+All code and assets in this repository are original. This project contains no original *Stars!* or *Stars! Strategy Guide* code, art, or text, and is not affiliated with or endorsed by Jeff Johnson, Jeff McBride, Mare Crisium, LLC, or Empire Interactive.
+
+## License & Contributions
+This project is released under the [MIT License](./LICENSE). Source code is shared as-is; external pull requests and contributions are not being accepted at this time.

@@ -1,0 +1,4241 @@
+import {
+  api,
+  armTwoClickConfirm,
+  buildTimelineNavigation,
+  chartIconSvg,
+  computePreTurnAlerts,
+  computeTimelineSparklineBars,
+  escHtml,
+  estimatedResearchRpYr,
+  fleetCanColonize,
+  fleetMaxWarp,
+  getActiveAuthToken,
+  insertWaypointInOrder,
+  isFleetIdle,
+  isInvasionSuccessLog,
+  isOrderWarningLog,
+  isPlanetIdle,
+  isTeammate,
+  lastGameStorageKey,
+  loadSavedAccounts,
+  removeSavedAccount,
+  resolveBattleLocationTarget,
+  resolveLogEntryTarget,
+  setActiveAuthToken,
+  upsertSavedAccount,
+} from "./api.js";
+import { DesignerController } from "./designer.js";
+import { renderInspector } from "./planet_panel.js";
+import { ReportsController } from "./reports.js";
+import { DEFAULT_MAP_LAYERS, formatCompactMass, formatCompactPop, StarmapView } from "./starmap.js";
+import { RaceWizardController } from "./race_wizard.js";
+import { TechTreeController } from "./tech_tree.js";
+import { VcrViewerController } from "./vcr_viewer.js";
+import { VictoryModalController } from "./victory_modal.js";
+
+function fmtCompactHud(n) {
+  const v = Math.round(Number(n || 0));
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
+  if (v >= 10_000) return `${Math.round(v / 1000)}k`;
+  if (v >= 1_000) return `${(v / 1000).toFixed(1)}k`;
+  return String(v);
+}
+
+const TEXT_SCALES = [100, 115, 130];
+const THEMES = ["soft", "warm", "classic"];
+const THEME_LABELS = { soft: "Soft", warm: "Warm", classic: "Classic" };
+const SCANNER_MODES = ["coverage", "selected", "off"];
+const SCANNER_LABELS = { coverage: "Scanners", selected: "Scan: Sel", off: "Scan: Off" };
+const UNIVERSE_SIZE_PRESETS = {
+  tiny: { label: "Tiny", w: 400, h: 400, counts: { sparse: 24, normal: 32, dense: 48, packed: 64 } },
+  small: { label: "Small", w: 800, h: 800, counts: { sparse: 60, normal: 96, dense: 140, packed: 192 } },
+  medium: { label: "Medium", w: 1200, h: 1200, counts: { sparse: 135, normal: 216, dense: 300, packed: 432 } },
+  large: { label: "Large", w: 1600, h: 1600, counts: { sparse: 240, normal: 384, dense: 540, packed: 720 } },
+  huge: { label: "Huge", w: 2000, h: 2000, counts: { sparse: 380, normal: 600, dense: 800, packed: 960 } },
+};
+
+function loadSavedMapLayers() {
+  try {
+    const raw = localStorage.getItem("stars_map_layers_v1");
+    if (!raw) return { ...DEFAULT_MAP_LAYERS };
+    const parsed = JSON.parse(raw);
+    return {
+      minefields: parsed.minefields !== false,
+      friendlyFleets: parsed.friendlyFleets !== false,
+      enemyFleets: parsed.enemyFleets !== false,
+      patrolZones: parsed.patrolZones !== false,
+    };
+  } catch {
+    return { ...DEFAULT_MAP_LAYERS };
+  }
+}
+
+const state = {
+  catalog: null,
+  gameState: null,
+  activeTab: "planet",
+  selection: { type: null, id: null },
+  lastPlanetId: null,
+  planetFilter: "all",
+  fleetFilter: "all",
+  planetSearchQuery: "",
+  fleetSearchQuery: "",
+  orbitSelectedFleetIds: new Set(),
+  unreadLogWarnings: 0,
+  mobileSheet: "closed",
+  scannedFleet: null,
+  saveTimer: null,
+  saveChain: Promise.resolve(),
+  saveSeq: 0,
+  mutating: false,
+  prevFocus: null,
+  planetDesignMemory: new Map(),
+  queueTemplate: [],
+  splitDetailsOpen: false,
+  mobileQueueX10: false,
+  lastMobileQueueViewport: false,
+  cargoDraft: null,
+  textScale: Number(localStorage.getItem("stars_text_scale") || 100),
+  theme: localStorage.getItem("stars_theme") || "soft",
+  scannerMode: localStorage.getItem("stars_scanner_mode") || "coverage",
+  mapLayers: loadSavedMapLayers(),
+  historyNodes: [],
+  historyGameId: null,
+  historyReqSeq: 0,
+  preferredBranch: null,
+  timelineMetric: "kt",
+  timelineFilter: "all",
+  timelineExpandedTurnId: null,
+  turnReplaysCache: new Map(),
+  loadingTurnVcrKey: null,
+  checkingOut: false,
+  replayActive: false,
+  replayPaused: false,
+  replayTimer: null,
+  replaySpeedMs: 800,
+  replayOriginTurnId: null,
+  replayOriginBranch: null,
+  renamingBranch: null,
+  resolvingTurn: false,
+  lastAlertsDigest: null,
+  syncText: "Ready",
+  authUser: null,
+  authToken: null,
+  authModalMode: "register",
+  accountTokenRevealed: false,
+  authBusy: false,
+  lobbyState: null,
+  lobbyPollTimer: null,
+  lobbyRaceOpen: false,
+  lobbyBusy: false,
+  lobbyPendingOps: 0,
+  lobbyQueue: Promise.resolve(),
+  mpPollTimer: null,
+  mpPollBusy: false,
+};
+
+const els = {
+  hudGameName: document.getElementById("hud-game-name"),
+  hudStatYear: document.getElementById("hud-stat-year"),
+  hudBranchLbl: document.getElementById("hud-branch-lbl"),
+  hudYear: document.getElementById("hud-year"),
+  btnTurnPrev: document.getElementById("btn-turn-prev"),
+  btnTimelineToggle: document.getElementById("btn-timeline-toggle"),
+  btnTurnNext: document.getElementById("btn-turn-next"),
+  pastTurnBanner: document.getElementById("past-turn-banner"),
+  pastTurnText: document.getElementById("past-turn-text"),
+  btnJumpLatest: document.getElementById("btn-jump-latest"),
+  replayBar: document.getElementById("replay-bar"),
+  btnReplayPlay: document.getElementById("btn-replay-play"),
+  btnReplayPrev: document.getElementById("btn-replay-prev"),
+  btnReplayNext: document.getElementById("btn-replay-next"),
+  replayStatus: document.getElementById("replay-status"),
+  btnReplaySpeed: document.getElementById("btn-replay-speed"),
+  btnReplayStay: document.getElementById("btn-replay-stay"),
+  btnReplayExit: document.getElementById("btn-replay-exit"),
+  timelineModalBody: document.getElementById("timeline-modal-body"),
+  hudPlanets: document.getElementById("hud-planets"),
+  hudPop: document.getElementById("hud-pop"),
+  hudShips: document.getElementById("hud-ships"),
+  hudRes: document.getElementById("hud-res"),
+  hudVictoryBadge: document.getElementById("hud-victory-badge"),
+  hudResearchField: document.getElementById("hud-research-field"),
+  hudResearchPct: document.getElementById("hud-research-pct"),
+  hudResearchPctVal: document.getElementById("hud-research-pct-val"),
+  hudResearchProgress: document.getElementById("hud-research-progress"),
+  hudSyncStatus: document.getElementById("hud-sync-status"),
+  btnHudAlerts: document.getElementById("btn-hud-alerts"),
+  hudAlertsPopover: document.getElementById("hud-alerts-popover"),
+  mobAlertsList: document.getElementById("mob-alerts-list"),
+  vcrCountBadge: document.getElementById("vcr-count-badge"),
+  techLogWarnBadge: document.getElementById("tech-log-warn-badge"),
+  mobTechWarnBadge: document.getElementById("mob-tech-warn-badge"),
+  mobVcrBadge: document.getElementById("mob-vcr-badge"),
+  mobVcrDot: document.getElementById("mobile-vcr-dot"),
+  mobSyncStatus: document.getElementById("mob-sync-status"),
+  hudMpStatus: document.getElementById("hud-mp-status"),
+  btnForceTurn: document.getElementById("btn-force-turn"),
+  mobMpControls: document.getElementById("mob-mp-controls"),
+  mobMpStatus: document.getElementById("mob-mp-status"),
+  btnMobForceTurn: document.getElementById("btn-mob-force-turn"),
+  mobStatsGrid: document.getElementById("mob-stats-grid"),
+  mobResearchField: document.getElementById("mob-research-field"),
+  mobResearchPct: document.getElementById("mob-research-pct"),
+  mobResearchPctVal: document.getElementById("mob-research-pct-val"),
+  mobResearchProgress: document.getElementById("mob-research-progress"),
+  btnMobTextScale: document.getElementById("btn-mob-text-scale"),
+  btnMobTheme: document.getElementById("btn-mob-theme"),
+  inspectorDock: document.querySelector(".inspector-dock"),
+  mobileSheetTitle: document.getElementById("mobile-sheet-title"),
+  btnSheetExpand: document.getElementById("btn-sheet-expand"),
+  mobilePlotBanner: document.getElementById("mobile-plot-banner"),
+  mobilePlotLabel: document.getElementById("mobile-plot-label"),
+  inspectorContent: document.getElementById("inspector-content"),
+  btnEndTurn: document.getElementById("btn-end-turn"),
+  btnPlotMode: document.getElementById("btn-plot-mode"),
+  btnToggleScanners: document.getElementById("btn-toggle-scanners"),
+  btnRulerMode: document.getElementById("btn-ruler-mode"),
+  mapOverlayMode: document.getElementById("map-overlay-mode"),
+  btnMapLayers: document.getElementById("btn-map-layers"),
+  mapLayersPopover: document.getElementById("map-layers-popover"),
+  layerMinefields: document.getElementById("layer-minefields"),
+  layerFriendlyFleets: document.getElementById("layer-friendly-fleets"),
+  layerEnemyFleets: document.getElementById("layer-enemy-fleets"),
+  layerPatrolZones: document.getElementById("layer-patrol-zones"),
+  btnTextScale: document.getElementById("btn-text-scale"),
+  btnTheme: document.getElementById("btn-theme"),
+  savedGamesList: document.getElementById("saved-games-list"),
+  btnAccount: document.getElementById("btn-account"),
+  btnMobAccount: document.getElementById("btn-mob-account"),
+  gamesAccountLabel: document.getElementById("games-account-label"),
+  btnGamesSwitchAccount: document.getElementById("btn-games-switch-account"),
+  authModalTitle: document.getElementById("auth-modal-title"),
+  btnAuthClose: document.getElementById("btn-auth-close"),
+  authModeTabs: document.getElementById("auth-mode-tabs"),
+  btnAuthTabChoose: document.getElementById("btn-auth-tab-choose"),
+  btnAuthTabRegister: document.getElementById("btn-auth-tab-register"),
+  btnAuthTabLogin: document.getElementById("btn-auth-tab-login"),
+  authErrorBanner: document.getElementById("auth-error-banner"),
+  authPanelChoose: document.getElementById("auth-panel-choose"),
+  authSavedAccountsList: document.getElementById("auth-saved-accounts-list"),
+  authPanelRegister: document.getElementById("auth-panel-register"),
+  authRegisterForm: document.getElementById("auth-register-form"),
+  authRegisterUsername: document.getElementById("auth-register-username"),
+  btnAuthRegisterSubmit: document.getElementById("btn-auth-register-submit"),
+  authPanelLogin: document.getElementById("auth-panel-login"),
+  authLoginForm: document.getElementById("auth-login-form"),
+  authLoginToken: document.getElementById("auth-login-token"),
+  btnAuthLoginSubmit: document.getElementById("btn-auth-login-submit"),
+  authPanelCreated: document.getElementById("auth-panel-created"),
+  authCreatedUsername: document.getElementById("auth-created-username"),
+  authCreatedTokenValue: document.getElementById("auth-created-token-value"),
+  btnAuthCopyCreatedToken: document.getElementById("btn-auth-copy-created-token"),
+  btnAuthContinue: document.getElementById("btn-auth-continue"),
+  accountCurrentUsername: document.getElementById("account-current-username"),
+  btnAccountSignout: document.getElementById("btn-account-signout"),
+  accountTokenDisplay: document.getElementById("account-token-display"),
+  btnAccountToggleToken: document.getElementById("btn-account-toggle-token"),
+  btnAccountCopyToken: document.getElementById("btn-account-copy-token"),
+  btnAccountAddRegister: document.getElementById("btn-account-add-register"),
+  btnAccountAddLogin: document.getElementById("btn-account-add-login"),
+  accountSavedList: document.getElementById("account-saved-list"),
+  gamesRaceWizardHost: document.getElementById("games-race-wizard-host"),
+  raceWizardRoot: document.getElementById("race-wizard-root"),
+  newMpHumans: document.getElementById("new-mp-humans"),
+  btnCreateMpLobby: document.getElementById("btn-create-mp-lobby"),
+  joinInviteCode: document.getElementById("join-invite-code"),
+  btnJoinLobby: document.getElementById("btn-join-lobby"),
+  lobbyTitle: document.getElementById("lobby-title"),
+  lobbyInviteCode: document.getElementById("lobby-invite-code"),
+  btnLobbyCopyCode: document.getElementById("btn-lobby-copy-code"),
+  lobbyStatusNote: document.getElementById("lobby-status-note"),
+  btnLobbyAddSeat: document.getElementById("btn-lobby-add-seat"),
+  lobbySeatsList: document.getElementById("lobby-seats-list"),
+  lobbyMyRaceLabel: document.getElementById("lobby-my-race-label"),
+  btnLobbyToggleRace: document.getElementById("btn-lobby-toggle-race"),
+  btnLobbySaveRace: document.getElementById("btn-lobby-save-race"),
+  lobbyRaceWizardBox: document.getElementById("lobby-race-wizard-box"),
+  lobbyError: document.getElementById("lobby-error"),
+  btnLobbyReady: document.getElementById("btn-lobby-ready"),
+  btnLobbyStart: document.getElementById("btn-lobby-start"),
+  btnLobbyClose: document.getElementById("btn-lobby-close"),
+  toastContainer: document.getElementById("toast-container"),
+};
+
+function isMobileLayout() {
+  return window.matchMedia("(max-width: 860px)").matches;
+}
+
+function isMobileQueueViewport() {
+  return window.matchMedia("(max-width: 860px), (max-width: 900px) and (max-height: 480px)").matches;
+}
+
+function setMobileSheet(mode) {
+  const valid = mode === "half" || mode === "full" ? mode : "closed";
+  state.mobileSheet = valid;
+  applyMobileSheetState();
+}
+
+function applyMobileSheetState() {
+  const sheet = state.mobileSheet || "closed";
+  if (els.inspectorDock) {
+    els.inspectorDock.setAttribute("data-sheet", sheet);
+  }
+  const showPlot = isMobileLayout() && Boolean(starmap?.plotMode) && state.selection.type === "fleet";
+  document.body.classList.toggle("mobile-sheet-open", sheet !== "closed");
+  document.body.classList.toggle("mobile-plot-active", showPlot);
+  if (els.btnSheetExpand) {
+    els.btnSheetExpand.textContent = sheet === "full" ? "Half" : "Expand";
+  }
+  const activeNav = sheet === "closed" ? "map" : state.activeTab;
+  document.querySelectorAll("[data-mobile-nav]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.mobileNav === activeNav);
+  });
+  if (els.mobileSheetTitle) {
+    const view = state.gameState?.view;
+    if (state.activeTab === "tech") {
+      els.mobileSheetTitle.textContent = "Tech & Turn Log";
+    } else if (state.activeTab === "fleet") {
+      const fl = view?.owned_fleets?.find((f) => f.id === state.selection.id);
+      els.mobileSheetTitle.textContent = fl ? `Fleet: ${fl.name}` : state.scannedFleet ? `Scanned: ${state.scannedFleet.name}` : "Fleets";
+    } else {
+      const pid = state.selection.type === "planet" ? state.selection.id : state.lastPlanetId;
+      const pl = view?.planet_reports?.find((p) => p.id === pid);
+      els.mobileSheetTitle.textContent = pl ? `Planet: ${pl.name}` : "Colonies";
+    }
+  }
+  if (els.mobilePlotBanner) {
+    els.mobilePlotBanner.classList.toggle("hidden", !showPlot);
+    if (showPlot && els.mobilePlotLabel) {
+      const fl = state.gameState?.view?.owned_fleets?.find((f) => f.id === state.selection.id);
+      els.mobilePlotLabel.textContent = fl
+        ? `Tap stars or space to plot: ${fl.name}`
+        : "Tap stars or space to plot waypoint";
+    }
+  }
+}
+
+function syncMapModeButtons() {
+  els.btnPlotMode?.classList.toggle("active", Boolean(starmap.plotMode));
+  els.btnRulerMode?.classList.toggle("active", Boolean(starmap.rulerMode));
+  applyMobileSheetState();
+}
+
+function closeAlertsPopover() {
+  els.hudAlertsPopover?.classList.add("hidden");
+  els.btnHudAlerts?.setAttribute("aria-expanded", "false");
+}
+
+function handleAlertTargetClick(alertItem) {
+  const t = alertItem?.target;
+  if (!t || !state.gameState) return;
+  closeAlertsPopover();
+  closeModal("modal-mobile-menu");
+  if (t.type === "vcr") {
+    openModal("modal-vcr");
+    vcrViewer.open(state.gameState?.view?.recent_replays || [], t.index || 0, state.catalog);
+  } else if (t.type === "planet") {
+    focusPlanet(t.id, { center: true, openSheetHalf: true });
+  } else if (t.type === "planet_idle_filter") {
+    state.planetFilter = "idle";
+    focusPlanet(t.id, { center: true, openSheetHalf: true });
+  } else if (t.type === "fleet") {
+    focusFleet(t.id, { center: true, openSheetHalf: true });
+  }
+}
+
+function renderAlertsContainers() {
+  const digest = state.lastAlertsDigest || { alerts: [], dangerCount: 0, warnCount: 0, infoCount: 0 };
+  const alerts = digest.alerts || [];
+  const renderRowsInto = (container) => {
+    if (!container) return;
+    if (!alerts.length) {
+      container.innerHTML = `<div class="muted small-note">No pending alerts — ready for End Turn.</div>`;
+      return;
+    }
+    container.innerHTML = alerts
+      .map(
+        (al, idx) => `<button type="button" class="hud-alert-row ${escHtml(al.severity)}" data-alert-idx="${idx}">
+          <div class="row-between" style="width:100%;gap:6px;">
+            <strong style="font-size:12.5px;">${escHtml(al.label)}</strong>
+            <span class="badge ${al.severity === "danger" ? "badge-danger" : al.severity === "warn" ? "badge-warn" : "badge-info"}" style="font-size:10.5px;">${al.severity === "danger" ? "Risk" : al.severity === "warn" ? "Check" : "Info"}</span>
+          </div>
+          <span class="muted small-note">${escHtml(al.detail)}</span>
+        </button>`
+      )
+      .join("");
+    container.querySelectorAll("[data-alert-idx]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const al = alerts[Number(btn.dataset.alertIdx)];
+        if (al) handleAlertTargetClick(al);
+      })
+    );
+  };
+  if (els.hudAlertsPopover && !els.hudAlertsPopover.classList.contains("hidden")) {
+    renderRowsInto(els.hudAlertsPopover);
+  }
+  if (els.mobAlertsList) {
+    renderRowsInto(els.mobAlertsList);
+  }
+}
+
+function clearPlotMode() {
+  starmap.setPlotMode(false);
+  syncMapModeButtons();
+}
+
+function syncToastBottom() {
+  const mm = document.getElementById("starmap-minimap");
+  if (isMobileLayout()) {
+    if (els.toastContainer) {
+      els.toastContainer.style.bottom = "";
+      els.toastContainer.style.left = "";
+    }
+    if (mm) mm.style.bottom = "";
+    return;
+  }
+  const legendH = document.querySelector(".map-legend")?.getBoundingClientRect().height || 0;
+  const bot = legendH > 0 ? `${Math.ceil(legendH + 22)}px` : "76px";
+  const mmVisible = Boolean(mm && getComputedStyle(mm).display !== "none");
+  if (els.toastContainer) {
+    els.toastContainer.style.bottom = bot;
+    els.toastContainer.style.left = mmVisible ? "168px" : "16px";
+  }
+  if (mm) mm.style.bottom = bot;
+}
+
+function applyTextScale(scale) {
+  const valid = TEXT_SCALES.includes(scale) ? scale : 100;
+  state.textScale = valid;
+  document.documentElement.dataset.textScale = String(valid);
+  localStorage.setItem("stars_text_scale", String(valid));
+  if (els.btnTextScale) els.btnTextScale.textContent = `Text: ${valid}%`;
+  if (els.btnMobTextScale) els.btnMobTextScale.textContent = `Text: ${valid}%`;
+  starmap?.resize?.();
+  syncToastBottom();
+}
+
+function applyTheme(theme) {
+  const valid = THEMES.includes(theme) ? theme : "soft";
+  state.theme = valid;
+  document.documentElement.dataset.theme = valid;
+  localStorage.setItem("stars_theme", valid);
+  const label = `Theme: ${THEME_LABELS[valid] || "Soft"}`;
+  if (els.btnTheme) els.btnTheme.textContent = label;
+  if (els.btnMobTheme) els.btnMobTheme.textContent = label;
+  starmap?.render?.();
+  if (!document.getElementById("modal-vcr")?.classList.contains("hidden")) {
+    vcrViewer?.drawBoard?.();
+    vcrViewer?.updateStepUi?.();
+  }
+}
+
+function applyScannerMode(mode) {
+  const valid = SCANNER_MODES.includes(mode) ? mode : "coverage";
+  state.scannerMode = valid;
+  localStorage.setItem("stars_scanner_mode", valid);
+  starmap?.setScannerMode?.(valid);
+  if (els.btnToggleScanners) {
+    els.btnToggleScanners.textContent = SCANNER_LABELS[valid] || "Scanners";
+    els.btnToggleScanners.classList.toggle("active", valid !== "off");
+  }
+}
+
+function cycleScannerMode() {
+  const idx = SCANNER_MODES.indexOf(state.scannerMode);
+  const next = SCANNER_MODES[(idx + 1) % SCANNER_MODES.length];
+  applyScannerMode(next);
+}
+
+function closeLayersPopover() {
+  els.mapLayersPopover?.classList.add("hidden");
+  els.btnMapLayers?.setAttribute("aria-expanded", "false");
+}
+
+function applyMapLayers(nextLayers = {}) {
+  state.mapLayers = { ...DEFAULT_MAP_LAYERS, ...nextLayers };
+  try {
+    localStorage.setItem("stars_map_layers_v1", JSON.stringify(state.mapLayers));
+  } catch {
+    // Ignore quota errors
+  }
+  starmap?.setLayers?.(state.mapLayers);
+  if (els.layerMinefields) els.layerMinefields.checked = state.mapLayers.minefields !== false;
+  if (els.layerFriendlyFleets) els.layerFriendlyFleets.checked = state.mapLayers.friendlyFleets !== false;
+  if (els.layerEnemyFleets) els.layerEnemyFleets.checked = state.mapLayers.enemyFleets !== false;
+  if (els.layerPatrolZones) els.layerPatrolZones.checked = state.mapLayers.patrolZones !== false;
+  if (els.btnMapLayers) {
+    const keys = Object.keys(DEFAULT_MAP_LAYERS);
+    const activeCount = keys.filter((k) => state.mapLayers[k] !== false).length;
+    els.btnMapLayers.textContent = activeCount < keys.length ? `Layers (${activeCount}/${keys.length})` : "Layers";
+    els.btnMapLayers.classList.toggle("active", activeCount < keys.length);
+  }
+}
+
+function setScannedFleet(fl) {
+  state.scannedFleet = fl || null;
+  starmap?.setInspectedScannedFleet?.(state.scannedFleet?.id ?? null);
+}
+
+function clearAllToasts() {
+  els.toastContainer?.querySelectorAll(".toast").forEach((t) => t.remove());
+}
+
+function jumpToResolvedTarget(target) {
+  if (!target || !state.gameState) return;
+  if (target.kind === "tech") {
+    techTree.open(state.gameState, state.catalog);
+    openModal("modal-tech");
+  } else if (target.kind === "fleet") {
+    focusFleet(target.fleetId, { center: true, openSheetHalf: true });
+  } else if (target.kind === "planet") {
+    focusPlanet(target.planetId, { center: true, openSheetHalf: true });
+  } else if (target.kind === "vcr") {
+    if (Number.isFinite(target.x) && Number.isFinite(target.y)) {
+      starmap.centerOn(target.x, target.y);
+    }
+    openModal("modal-vcr");
+    vcrViewer.open(state.gameState?.view?.recent_replays || [], target.replayIdx || 0, state.catalog);
+  } else if (target.kind === "coords") {
+    starmap.centerOn(target.x, target.y);
+    if (isMobileLayout()) setMobileSheet("closed");
+  }
+}
+
+function toast(msg, isError = false, jumpTarget = null, options = null) {
+  if (!els.toastContainer) return;
+  syncToastBottom();
+  const selector = isError ? ".toast.error" : ".toast:not(.error)";
+  els.toastContainer.querySelectorAll(selector).forEach((t) => t.remove());
+  const actions = Array.isArray(options?.actions) ? options.actions : [];
+  const target =
+    actions.length > 0
+      ? null
+      : jumpTarget || (state.gameState ? resolveLogEntryTarget(state.gameState, msg) : null);
+  const div = document.createElement("div");
+  div.className = `toast ${isError ? "error" : ""}`;
+  if (actions.length > 0) {
+    const textEl = document.createElement("div");
+    textEl.textContent = msg;
+    div.appendChild(textEl);
+    const bar = document.createElement("div");
+    bar.className = "toast-actions";
+    for (const act of actions) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `btn btn-sm ${act.primary ? "btn-primary" : ""}`.trim();
+      if (act.actionId) btn.dataset.toastAction = act.actionId;
+      btn.textContent = act.label;
+      if (act.title) btn.title = act.title;
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        div.remove();
+        act.onClick?.();
+      });
+      bar.appendChild(btn);
+    }
+    div.appendChild(bar);
+    div.title = "Choose an action or click outside buttons to dismiss";
+  } else {
+    div.textContent = target?.label ? `${msg} → ${target.label}` : msg;
+    if (target) {
+      div.style.cursor = "pointer";
+      div.title = `Click to jump to ${target.label || "location"}`;
+    } else {
+      div.title = "Click to dismiss";
+    }
+  }
+  div.addEventListener("click", () => {
+    div.remove();
+    if (target) jumpToResolvedTarget(target);
+  });
+  els.toastContainer.appendChild(div);
+  const ttl = options?.durationMs ?? (isError ? 5200 : 2600);
+  setTimeout(() => div.remove(), ttl);
+}
+
+function setSync(text, mode = "") {
+  state.syncText = text;
+  els.hudSyncStatus.textContent = text;
+  els.hudSyncStatus.className = `sync-pill ${mode}`;
+  if (els.mobSyncStatus) {
+    els.mobSyncStatus.textContent = text;
+    els.mobSyncStatus.className = `sync-pill ${mode}`;
+  }
+}
+
+function emptyOrders() {
+  return {
+    research_field: null,
+    research_pct: null,
+    next_research: null,
+    planet_queues: {},
+    planet_routes: {},
+    planet_packet_orders: {},
+    fleet_waypoints: {},
+    fleet_repeat_orders: {},
+    fleet_battle_plans: {},
+    fleet_ops: [],
+    fleet_renames: {},
+    new_designs: [],
+    delete_designs: [],
+    detonate_minefields: [],
+  };
+}
+
+function cancelPendingSave() {
+  if (state.saveTimer) {
+    clearTimeout(state.saveTimer);
+    state.saveTimer = null;
+  }
+}
+
+function isServerBusy() {
+  return Boolean(state.resolvingTurn || state.checkingOut || state.mutating);
+}
+
+function enqueueOrdersSave(gameId, turnId, payload, seq) {
+  state.saveChain = state.saveChain
+    .catch(() => {})
+    .then(async () => {
+      if (!state.gameState || state.gameState.game_id !== gameId) return;
+      if (turnId != null && state.gameState.timeline?.current_turn_id !== turnId) return;
+      try {
+        await api.putOrders(gameId, payload, turnId);
+        if (
+          state.gameState?.game_id === gameId &&
+          (turnId == null || state.gameState.timeline?.current_turn_id === turnId) &&
+          seq === state.saveSeq
+        ) {
+          setSync("Staged", "");
+        }
+      } catch (err) {
+        if (err?.status === 409) {
+          if (state.gameState?.mode === "multi") {
+            pollMpTurnStatus().catch(() => {});
+          }
+          return;
+        }
+        if (state.gameState?.game_id === gameId && seq === state.saveSeq) {
+          setSync("Sync Err", "error");
+          toast(`Failed to save orders: ${err.message}`, true);
+        }
+        throw err;
+      }
+    });
+  return state.saveChain;
+}
+
+function updateOrders(mutator) {
+  if (!state.gameState || isServerBusy()) return;
+  const orders = state.gameState.staged_orders || emptyOrders();
+  mutator(orders);
+  state.gameState.staged_orders = orders;
+  if (state.gameState.mode === "multi" && state.gameState.viewer_submitted) {
+    state.gameState.viewer_submitted = false;
+    const ownSeat = state.gameState.seats?.find(
+      (s) => s.empire_id === state.gameState.human_empire_id
+    );
+    if (ownSeat) ownSeat.submitted = false;
+    syncTimelineControls();
+  }
+
+  setSync("Staging...", "dirty");
+  renderHud();
+  renderCurrentInspector();
+  starmap.render();
+  if (!document.getElementById("modal-tech")?.classList.contains("hidden")) {
+    techTree.open(state.gameState, state.catalog);
+  }
+  if (!document.getElementById("modal-reports")?.classList.contains("hidden")) {
+    reports.open(state.gameState, state.catalog);
+  }
+
+  cancelPendingSave();
+  const gameId = state.gameState.game_id;
+  const turnId = state.gameState.timeline?.current_turn_id ?? null;
+  const payload = structuredClone(orders);
+  const seq = ++state.saveSeq;
+  state.saveTimer = setTimeout(() => {
+    state.saveTimer = null;
+    enqueueOrdersSave(gameId, turnId, payload, seq).catch(() => {});
+  }, 220);
+}
+
+async function flushPendingOrders() {
+  if (state.saveTimer && state.gameState) {
+    cancelPendingSave();
+    const gameId = state.gameState.game_id;
+    const turnId = state.gameState.timeline?.current_turn_id ?? null;
+    const payload = structuredClone(state.gameState.staged_orders || emptyOrders());
+    const seq = ++state.saveSeq;
+    await enqueueOrdersSave(gameId, turnId, payload, seq);
+    return;
+  }
+  await state.saveChain;
+}
+
+async function runMutation(fn) {
+  if (isServerBusy()) return;
+  state.mutating = true;
+  try {
+    return await fn();
+  } finally {
+    state.mutating = false;
+  }
+}
+
+function plotFleetWaypoint(fleetId, pt) {
+  const fleet = state.gameState?.view?.owned_fleets?.find((f) => f.id === fleetId);
+  if (!fleet) return;
+  const curWps =
+    state.gameState.staged_orders?.fleet_waypoints?.[String(fleetId)] ??
+    fleet.waypoints ??
+    [];
+  const maxWarp = fleetMaxWarp(state.gameState, fleet);
+  // Suggest Colonize automatically only if fleet actually has a Colony / Orbital Construction pod
+  let defaultTask = "None";
+  if (
+    pt.target_fleet_id == null &&
+    pt.planet_id != null &&
+    fleet.cargo_colonists > 0 &&
+    fleetCanColonize(state.gameState, fleet)
+  ) {
+    const pr = state.gameState.view.planet_reports.find((p) => p.id === pt.planet_id);
+    if (pr && (!pr.intel || !pr.intel.owner)) defaultTask = "Colonize";
+  }
+  const newWp = {
+    x: pt.x,
+    y: pt.y,
+    planet_id: pt.planet_id ?? null,
+    target_fleet_id: pt.target_fleet_id ?? null,
+    warp: maxWarp,
+    task: defaultTask,
+  };
+  updateOrders((orders) => {
+    orders.fleet_waypoints = {
+      ...(orders.fleet_waypoints || {}),
+      [String(fleetId)]: insertWaypointInOrder(curWps, newWp, fleet),
+    };
+  });
+}
+
+const starmap = new StarmapView(
+  document.getElementById("starmap-canvas"),
+  document.getElementById("map-tooltip"),
+  document.getElementById("map-cursor-coords"),
+  {
+    onSelectPlanet: (planetId) => {
+      if (state.lastPlanetId !== planetId) state.orbitSelectedFleetIds.clear();
+      state.selection = { type: "planet", id: planetId };
+      state.lastPlanetId = planetId;
+      setScannedFleet(null);
+      setTab("planet");
+      if (isMobileLayout() && state.mobileSheet === "closed") setMobileSheet("half");
+      starmap.setSelection(state.selection);
+    },
+    onSelectFleet: (fleetId) => {
+      state.selection = { type: "fleet", id: fleetId };
+      setScannedFleet(null);
+      setTab("fleet");
+      if (isMobileLayout() && state.mobileSheet === "closed") setMobileSheet("half");
+      starmap.setSelection(state.selection);
+    },
+    onInspectScannedFleet: (fl) => {
+      setScannedFleet(fl);
+      setTab("fleet");
+      if (isMobileLayout() && state.mobileSheet === "closed") setMobileSheet("half");
+    },
+    onPlotWaypoint: plotFleetWaypoint,
+  }
+);
+
+const designer = new DesignerController(document.getElementById("designer-body"), {
+  beforeMutate: async () => {
+    if (isServerBusy()) {
+      throw new Error("Another turn or fleet operation is in progress.");
+    }
+    await flushPendingOrders();
+  },
+  onStateUpdated: (nextState) => applyLoadedGame(nextState, true),
+  onToast: toast,
+});
+
+const vcrViewer = new VcrViewerController(document.getElementById("vcr-body"));
+
+function mountRaceWizard(target) {
+  if (els.raceWizardRoot && target && els.raceWizardRoot.parentElement !== target) {
+    target.appendChild(els.raceWizardRoot);
+  }
+}
+
+const raceWizard = new RaceWizardController(document.getElementById("race-wizard-root"), {
+  onValidityChange: (valid, bd) => {
+    const btn = document.getElementById("btn-create-game");
+    const btnMp = document.getElementById("btn-create-mp-lobby");
+    const btnSaveLobby = document.getElementById("btn-lobby-save-race");
+    const warn = document.getElementById("new-game-ap-warn");
+    if (btn) btn.disabled = !valid;
+    if (btnMp) btnMp.disabled = !valid;
+    if (btnSaveLobby) btnSaveLobby.disabled = !valid;
+    if (warn) {
+      warn.textContent = valid
+        ? ""
+        : `Custom race over 1,650 AP budget (${bd?.remaining ?? 0} AP remaining).`;
+    }
+  },
+  onToast: (msg, isErr) => toast(msg, isErr),
+});
+
+const techTree = new TechTreeController(document.getElementById("tech-modal-body"), {
+  updateOrders,
+  onToast: toast,
+});
+
+const reports = new ReportsController(document.getElementById("reports-modal-body"), {
+  updateOrders,
+  onJumpPlanet: (planetId) => {
+    closeModal("modal-reports");
+    focusPlanet(planetId, { center: true });
+  },
+  onJumpFleet: (fleetId) => {
+    closeModal("modal-reports");
+    focusFleet(fleetId, { center: true });
+  },
+  onJumpCoords: (x, y) => {
+    closeModal("modal-reports");
+    starmap.centerOn(x, y);
+  },
+  onOpenScores: () => {
+    closeModal("modal-reports");
+    openVictoryModal();
+  },
+});
+
+const victoryModal = new VictoryModalController(document.getElementById("victory-modal-body"), {
+  onWatchHistoricalVcr: (turnId, replayIdx) => {
+    openHistoricalTurnVcr(turnId, replayIdx);
+  },
+  onOpenTimeline: async () => {
+    closeModal("modal-victory");
+    if (!state.gameState) return;
+    state.renamingBranch = null;
+    await refreshTimelineHistory();
+    renderTimelineModal();
+    openModal("modal-timeline");
+  },
+  onToggleFullBranch: (fullBranch) => {
+    openVictoryModal({ branch: victoryModal.data?.branch_name || null, fullBranch });
+  },
+  onClose: () => {
+    closeModal("modal-victory");
+  },
+});
+
+async function openVictoryModal({ focusVictoryTab = false, branch = null, fullBranch = false } = {}) {
+  const gs = state.gameState;
+  if (!gs) return;
+  closeModal("modal-reports");
+  closeModal("modal-timeline");
+  closeModal("modal-mobile-menu");
+  victoryModal.setLoading(gs.name);
+  openModal("modal-victory");
+  try {
+    const activeBranch = branch || state.preferredBranch || gs.timeline?.branch_name || null;
+    const scoreData = await api.getScoreHistory(gs.game_id, activeBranch, fullBranch);
+    if (state.gameState?.game_id !== gs.game_id) return;
+    victoryModal.open(scoreData, { focusVictoryTab, isMultiplayer: gs.mode === "multi" });
+  } catch (err) {
+    toast(`Failed to load score graphs: ${err.message}`, true);
+    closeModal("modal-victory");
+  }
+}
+
+function focusPlanet(planetId, { center = true, openSheetHalf = false } = {}) {
+  if (state.lastPlanetId !== planetId) state.orbitSelectedFleetIds.clear();
+  state.selection = { type: "planet", id: planetId };
+  state.lastPlanetId = planetId;
+  setScannedFleet(null);
+  setTab("planet");
+  if (openSheetHalf && isMobileLayout()) setMobileSheet("half");
+  starmap.setSelection(state.selection);
+  if (center) {
+    const p =
+      state.gameState?.view?.owned_planets?.find((x) => x.id === planetId) ||
+      state.gameState?.view?.planet_reports?.find((x) => x.id === planetId);
+    if (p) starmap.centerOn(p.x, p.y);
+  }
+}
+
+function focusFleet(fleetId, { center = true, openSheetHalf = false } = {}) {
+  state.selection = { type: "fleet", id: fleetId };
+  setScannedFleet(null);
+  setTab("fleet");
+  if (openSheetHalf && isMobileLayout()) setMobileSheet("half");
+  starmap.setSelection(state.selection);
+  if (center) {
+    const f = state.gameState?.view?.owned_fleets?.find((x) => x.id === fleetId);
+    if (f) starmap.centerOn(f.x, f.y);
+  }
+}
+
+function openModal(id) {
+  clearAllToasts();
+  if (!anyModalOpen()) {
+    state.prevFocus = document.activeElement;
+  }
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.classList.remove("hidden");
+  el.querySelector(".modal-close")?.focus?.();
+}
+
+function closeModal(id) {
+  if (id === "modal-auth" && (!state.authUser || state.authModalMode === "created")) return;
+  if (id === "modal-vcr") vcrViewer.stop();
+  if (id === "modal-designer") designer?.close?.();
+  if (id === "modal-lobby") {
+    stopLobbyPolling();
+    state.lobbyRaceOpen = false;
+    els.lobbyRaceWizardBox?.classList.add("hidden");
+    els.btnLobbySaveRace?.classList.add("hidden");
+    mountRaceWizard(els.gamesRaceWizardHost);
+  }
+  const el = document.getElementById(id);
+  if (!el || el.classList.contains("hidden")) return;
+  el.classList.add("hidden");
+  if (!anyModalOpen() && state.prevFocus?.isConnected) {
+    state.prevFocus.focus();
+    state.prevFocus = null;
+  }
+}
+
+function anyModalOpen() {
+  return Boolean(document.querySelector(".modal-backdrop:not(.hidden)"));
+}
+
+function syncTechWarnBadge() {
+  const n = state.unreadLogWarnings || 0;
+  for (const el of [els.techLogWarnBadge, els.mobTechWarnBadge]) {
+    if (!el) continue;
+    el.textContent = String(n);
+    el.classList.toggle("hidden", n <= 0);
+  }
+}
+
+function setTab(tab) {
+  state.activeTab = tab;
+  if (tab !== "fleet") clearPlotMode();
+  if (tab === "tech" && state.unreadLogWarnings > 0) {
+    state.unreadLogWarnings = 0;
+    syncTechWarnBadge();
+  }
+  document.querySelectorAll(".dock-tab").forEach((b) => {
+    const active = b.dataset.tab === tab;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-selected", active ? "true" : "false");
+  });
+  renderCurrentInspector();
+  applyMobileSheetState();
+}
+
+function getTimelineNav() {
+  return buildTimelineNavigation(
+    state.historyNodes,
+    state.gameState?.timeline?.current_turn_id ?? null,
+    state.preferredBranch
+  );
+}
+
+function stopReplay(render = true) {
+  if (state.replayTimer) {
+    clearTimeout(state.replayTimer);
+    state.replayTimer = null;
+  }
+  state.replayActive = false;
+  state.replayPaused = false;
+  if (render) syncTimelineControls();
+}
+
+async function exitReplay({ restoreOrigin = true } = {}) {
+  const originTid = state.replayOriginTurnId;
+  const originBranch = state.replayOriginBranch;
+  stopReplay(false);
+  state.replayOriginTurnId = null;
+  state.replayOriginBranch = null;
+  if (
+    restoreOrigin &&
+    originTid != null &&
+    state.gameState &&
+    state.gameState.timeline?.current_turn_id !== originTid
+  ) {
+    await checkoutTurnId(originTid, { keepBranch: originBranch });
+    return;
+  }
+  syncTimelineControls();
+}
+
+function scheduleReplayTick() {
+  if (state.replayTimer) {
+    clearTimeout(state.replayTimer);
+    state.replayTimer = null;
+  }
+  if (!state.replayActive || state.replayPaused) return;
+  state.replayTimer = setTimeout(async () => {
+    state.replayTimer = null;
+    if (!state.replayActive || state.replayPaused || !state.gameState) return;
+    const nav = getTimelineNav();
+    if (!nav.nextTurnId) {
+      state.replayPaused = true;
+      syncTimelineControls();
+      toast(`Replay reached end of ${nav.activeBranch} (Yr ${nav.current?.year ?? state.gameState.view.year}).`);
+      return;
+    }
+    await checkoutTurnId(nav.nextTurnId, { keepReplay: true });
+    if (state.replayActive && !state.replayPaused) {
+      scheduleReplayTick();
+    }
+  }, state.replaySpeedMs);
+}
+
+async function startReplay(fromTurnId = null, branchName = null) {
+  if (!state.gameState) return;
+  if (!state.replayActive) {
+    state.replayOriginTurnId = state.gameState.timeline?.current_turn_id ?? null;
+    state.replayOriginBranch =
+      state.preferredBranch || state.gameState.timeline?.branch_name || null;
+  }
+  await refreshTimelineHistory();
+  if (branchName) state.preferredBranch = branchName;
+  const nav = getTimelineNav();
+  state.replayActive = true;
+  state.replayPaused = false;
+  closeModal("modal-timeline");
+  const startId = fromTurnId ?? nav.branchPath[0]?.id ?? null;
+  if (startId != null && startId !== state.gameState.timeline?.current_turn_id) {
+    await checkoutTurnId(startId, { keepReplay: true, keepBranch: nav.activeBranch });
+  } else {
+    syncTimelineControls();
+  }
+  if (state.replayActive && !state.replayPaused) {
+    scheduleReplayTick();
+  }
+}
+
+async function refreshTimelineHistory() {
+  const gid = state.gameState?.game_id;
+  const reqSeq = ++state.historyReqSeq;
+  if (!gid) {
+    state.historyNodes = [];
+    state.historyGameId = null;
+    syncTimelineControls();
+    return;
+  }
+  try {
+    const res = await api.getHistory(gid);
+    if (reqSeq !== state.historyReqSeq || state.gameState?.game_id !== gid) return;
+    state.historyGameId = gid;
+    state.historyNodes = res.nodes || [];
+    syncTimelineControls();
+    if (!document.getElementById("modal-timeline")?.classList.contains("hidden")) {
+      renderTimelineModal();
+    }
+  } catch {
+    if (reqSeq === state.historyReqSeq) syncTimelineControls();
+  }
+}
+
+function syncTimelineControls() {
+  const gs = state.gameState;
+  if (!gs) {
+    if (els.btnTurnPrev) {
+      els.btnTurnPrev.disabled = true;
+      els.btnTurnPrev.classList.remove("hidden");
+    }
+    if (els.btnTurnNext) {
+      els.btnTurnNext.disabled = true;
+      els.btnTurnNext.classList.remove("hidden");
+    }
+    els.btnEndTurn?.classList.remove("btn-submitted");
+    els.hudStatYear?.classList.remove("past-mode");
+    els.pastTurnBanner?.classList.add("hidden");
+    els.replayBar?.classList.add("hidden");
+    renderMpHud();
+    return;
+  }
+  const isMp = gs.mode === "multi";
+  const tl = gs.timeline;
+  const nav = getTimelineNav();
+  const busy = state.resolvingTurn || state.checkingOut;
+  const hasPrev = Boolean(nav.prevTurnId ?? tl?.parent_turn_id);
+  const hasNext = Boolean(nav.nextTurnId ?? tl?.child_turn_ids?.length);
+  if (els.btnTurnPrev) {
+    els.btnTurnPrev.disabled = isMp || busy || !hasPrev;
+    els.btnTurnPrev.classList.toggle("hidden", isMp);
+  }
+  if (els.btnTurnNext) {
+    els.btnTurnNext.disabled = isMp || busy || !hasNext;
+    els.btnTurnNext.classList.toggle("hidden", isMp);
+  }
+  const bName = tl?.branch_name || "Main";
+  if (els.hudBranchLbl) {
+    els.hudBranchLbl.textContent = bName === "Main" ? "Year" : bName.slice(0, 12);
+    els.hudBranchLbl.title = `Active timeline branch: ${bName}`;
+  }
+  const isPast = !isMp && (tl ? !tl.is_leaf : false);
+  els.hudStatYear?.classList.toggle("past-mode", isPast);
+  if (els.btnEndTurn) {
+    if (isMp) {
+      const sub = Boolean(gs.viewer_submitted);
+      els.btnEndTurn.textContent = sub ? "Submitted ✓" : "Submit Turn";
+      els.btnEndTurn.classList.toggle("btn-submitted", sub);
+      els.btnEndTurn.title = sub
+        ? "Orders submitted — click to unsubmit before turn resolves"
+        : "Submit Orders & Mark Turn Ready (Space)";
+    } else {
+      els.btnEndTurn.classList.remove("btn-submitted");
+      els.btnEndTurn.textContent = isPast ? "Fork Turn +" : "End Turn ▶";
+      els.btnEndTurn.title = isPast
+        ? "Resolve turn from this past year as a new non-destructive fork"
+        : "Submit Orders & Advance Year (Space)";
+    }
+  }
+  if (els.pastTurnBanner) {
+    const showBanner = isPast && !state.replayActive;
+    els.pastTurnBanner.classList.toggle("hidden", !showBanner);
+    if (showBanner && els.pastTurnText) {
+      els.pastTurnText.textContent = `Viewing Yr ${gs.game_status.year} (${bName}) • End Turn creates a new fork`;
+    }
+  }
+  if (els.replayBar) {
+    els.replayBar.classList.toggle("hidden", !state.replayActive);
+    if (state.replayActive) {
+      if (els.replayStatus) {
+        els.replayStatus.textContent = `Yr ${gs.game_status.year} (${bName})`;
+      }
+      if (els.btnReplayPlay) {
+        els.btnReplayPlay.textContent = state.replayPaused ? "▶" : "||";
+        els.btnReplayPlay.title = state.replayPaused ? "Resume Replay" : "Pause Replay";
+      }
+      if (els.btnReplaySpeed) {
+        els.btnReplaySpeed.textContent = state.replaySpeedMs <= 400 ? "2x" : "1x";
+      }
+      if (els.btnReplayPrev) els.btnReplayPrev.disabled = busy || !hasPrev;
+      if (els.btnReplayNext) els.btnReplayNext.disabled = busy || !hasNext;
+    }
+  }
+  renderMpHud();
+}
+
+async function checkoutTurnId(turnId, { keepReplay = false, keepBranch = null } = {}) {
+  const gs = state.gameState;
+  if (!gs || turnId == null || isServerBusy()) return;
+  if (!keepReplay && state.replayActive) stopReplay(false);
+  if (keepBranch) state.preferredBranch = keepBranch;
+  state.checkingOut = true;
+  syncTimelineControls();
+  setSync("Loading turn...", "dirty");
+  try {
+    if (gs.timeline?.is_leaf) {
+      try {
+        await flushPendingOrders();
+      } catch {
+        // Proceed with checkout even if leaf flush fails
+      }
+    } else {
+      cancelPendingSave();
+      await state.saveChain.catch(() => {});
+    }
+    const nextState = await api.checkoutTurn(gs.game_id, turnId);
+    if (!keepBranch && nextState.timeline?.branch_name) {
+      const navAfter = buildTimelineNavigation(
+        state.historyNodes,
+        nextState.timeline.current_turn_id,
+        state.preferredBranch
+      );
+      if (!navAfter.branchPath.some((n) => n.id === nextState.timeline.current_turn_id)) {
+        state.preferredBranch = nextState.timeline.branch_name;
+      }
+    }
+    applyLoadedGame(nextState, true);
+  } catch (err) {
+    if (state.replayActive) stopReplay();
+    setSync("Error", "error");
+    toast(`Checkout failed: ${err.message}`, true);
+  } finally {
+    state.checkingOut = false;
+    syncTimelineControls();
+  }
+}
+
+function formatSparkReadout(bar, metric) {
+  if (!bar) return "No turns recorded";
+  if (!bar.battleCount) return `Yr ${bar.year} • Quiet turn (0 battles)`;
+  const bWord = bar.battleCount === 1 ? "1 battle" : `${bar.battleCount} battles`;
+  if (metric === "ships") {
+    return `Yr ${bar.year} • ${bWord} • Killed ${bar.enemyShips} / Lost ${bar.friendlyShips} ships`;
+  }
+  return `Yr ${bar.year} • ${bWord} • Killed ${formatCompactMass(bar.enemyKt)} / Lost ${formatCompactMass(bar.friendlyKt)}`;
+}
+
+async function openHistoricalTurnVcr(turnId, replayIndex = 0) {
+  const gs = state.gameState;
+  if (!gs || turnId == null) return;
+  const cacheKey = `${gs.game_id}:${turnId}`;
+  let replays = state.turnReplaysCache.get(cacheKey);
+  if (!replays) {
+    if (state.loadingTurnVcrKey === cacheKey) return;
+    state.loadingTurnVcrKey = cacheKey;
+    try {
+      const res = await api.getTurnReplays(gs.game_id, turnId);
+      replays = res.replays || [];
+      state.turnReplaysCache.set(cacheKey, replays);
+    } catch (err) {
+      toast(`Failed to load battle VCR: ${err.message}`, true);
+      return;
+    } finally {
+      state.loadingTurnVcrKey = null;
+    }
+  }
+  if (!replays.length) {
+    toast("No player-visible battle replays recorded on that turn.", true);
+    return;
+  }
+  openModal("modal-vcr");
+  vcrViewer.open(replays, replayIndex, state.catalog);
+}
+
+function renderTimelineModal() {
+  const body = els.timelineModalBody;
+  const gs = state.gameState;
+  if (!body || !gs) return;
+  const isMp = gs.mode === "multi";
+  const prevNodesScroll = body.querySelector(".timeline-nodes-list")?.scrollTop ?? null;
+  const nav = getTimelineNav();
+  const path = nav.branchPath || [];
+  const curId = gs.timeline?.current_turn_id ?? nav.current?.id;
+  const sliderMax = Math.max(0, path.length - 1);
+  const sliderVal = nav.currentIndexInPath >= 0 ? nav.currentIndexInPath : sliderMax;
+  const canLatest = nav.latestTurnId != null && nav.latestTurnId !== curId;
+  const metric = state.timelineMetric === "ships" ? "ships" : "kt";
+  const spark = computeTimelineSparklineBars(path, metric);
+  const activeSparkBar =
+    spark.bars.find((b) => b.id === state.timelineExpandedTurnId) ||
+    spark.bars[sliderVal] ||
+    spark.bars[spark.bars.length - 1] ||
+    null;
+
+  const vw = Math.max(360, Math.max(1, spark.bars.length) * 6);
+  const colW = vw / Math.max(1, spark.bars.length);
+  const barW = Math.max(1.4, colW * 0.76);
+  const sparkBarsSvg = spark.bars
+    .map((b, i) => {
+      const x = i * colW;
+      const bx = x + (colW - barW) / 2;
+      const isViewing = i === sliderVal;
+      const isInspected = b.id === state.timelineExpandedTurnId;
+      const bgHighlight = isInspected
+        ? `<rect x="${x.toFixed(2)}" y="0" width="${colW.toFixed(2)}" height="46" fill="rgba(230, 180, 80, 0.18)" />`
+        : isViewing
+          ? `<rect x="${x.toFixed(2)}" y="0" width="${colW.toFixed(2)}" height="46" fill="rgba(116, 179, 199, 0.16)" />`
+          : "";
+      const upH = b.upFrac > 0 ? Math.max(2.5, b.upFrac * 19.5) : 0;
+      const dnH = b.downFrac > 0 ? Math.max(2.5, b.downFrac * 19.5) : 0;
+      const upRect =
+        upH > 0
+          ? `<rect x="${bx.toFixed(2)}" y="${(23 - upH).toFixed(2)}" width="${barW.toFixed(2)}" height="${upH.toFixed(2)}" fill="var(--accent)" rx="0.7" />`
+          : "";
+      const dnRect =
+        dnH > 0
+          ? `<rect x="${bx.toFixed(2)}" y="23" width="${barW.toFixed(2)}" height="${dnH.toFixed(2)}" fill="var(--danger-text)" rx="0.7" />`
+          : "";
+      const standoffDot =
+        b.battleCount > 0 && upH === 0 && dnH === 0
+          ? `<rect x="${bx.toFixed(2)}" y="21.5" width="${barW.toFixed(2)}" height="3" fill="var(--accent)" opacity="0.65" rx="0.7" />`
+          : "";
+      const titleTxt = formatSparkReadout(b, metric);
+      return `<g>
+        ${bgHighlight}${upRect}${dnRect}${standoffDot}
+        <rect data-spark-idx="${i}" x="${x.toFixed(2)}" y="0" width="${colW.toFixed(2)}" height="46" fill="transparent"><title>${escHtml(titleTxt)}</title></rect>
+      </g>`;
+    })
+    .join("");
+
+  const branchesHtml = (nav.branches || [])
+    .map((b) => {
+      const isActive = b.name === nav.activeBranch;
+      const forkMeta =
+        b.forkFromYear != null
+          ? `Forked from ${escHtml(b.forkFromBranch)} @ Yr ${b.forkFromYear}`
+          : "Original timeline";
+      const renameBlock = isMp
+        ? `<span class="badge">Locked</span>`
+        : state.renamingBranch === b.name
+          ? `<span class="row-actions" style="gap:4px;">
+              <input id="rename-branch-input" type="text" value="${escHtml(b.name)}" maxlength="48" class="input-sm" style="width:130px;" />
+              <button type="button" class="btn btn-sm btn-primary" data-save-branch="${escHtml(b.name)}">Save</button>
+              <button type="button" class="btn btn-sm" data-cancel-branch="1">Cancel</button>
+            </span>`
+          : `<span class="row-actions" style="gap:4px;">
+              <button type="button" class="btn btn-sm ${isActive ? "btn-primary" : ""}" data-switch-branch="${escHtml(b.name)}" data-branch-tip="${b.latestTurnId}">${isActive ? "Active" : "Switch"}</button>
+              <button type="button" class="btn btn-sm" data-start-rename="${escHtml(b.name)}">Rename</button>
+            </span>`;
+      return `<div class="timeline-branch-row ${isActive ? "active" : ""}">
+        <div>
+          <strong>${escHtml(b.name)}</strong> ${b.isCurrent ? '<span class="badge">HEAD</span>' : ""}
+          <div class="muted small-note">Yr ${b.minYear}–${b.maxYear} (${b.turnCount} turns${b.battleCount ? ` • ${b.battleCount} battle yrs` : ""}) • ${forkMeta}</div>
+        </div>
+        ${renameBlock}
+      </div>`;
+    })
+    .join("");
+
+  const allDesc = [...path].reverse();
+  const battleTurnCount = allDesc.filter((n) => (n.battle_count ?? (n.has_battles ? 1 : 0)) > 0).length;
+  const nodesDesc =
+    state.timelineFilter === "battles"
+      ? allDesc.filter((n) => (n.battle_count ?? (n.has_battles ? 1 : 0)) > 0)
+      : allDesc;
+
+  const nodesHtml = nodesDesc.length
+    ? nodesDesc
+        .map((n) => {
+          const isCur = n.id === curId;
+          const bCount = Number(n.battle_count ?? (n.has_battles ? 1 : 0)) || 0;
+          const isExpanded = bCount > 0 && state.timelineExpandedTurnId === n.id;
+          const fKt = Number(n.friendly_kt_lost || 0);
+          const eKt = Number(n.enemy_kt_lost || 0);
+          const fSh = Number(n.friendly_ships_lost || 0);
+          const eSh = Number(n.enemy_ships_lost || 0);
+          const pillLoss =
+            metric === "ships"
+              ? `-${fSh}/+${eSh} ships`
+              : `-${formatCompactMass(fKt)} / +${formatCompactMass(eKt)}`;
+          const battleBadge =
+            bCount > 0
+              ? `<button type="button" class="badge badge-warn timeline-battle-pill" data-toggle-turn-battles="${n.id}" title="Preview battles and watch 10×10 VCR without switching turns">⚔ ${bCount} • ${escHtml(pillLoss)} ${isExpanded ? "▴" : "▾"}</button>`
+              : "";
+
+          let drawerHtml = "";
+          if (isExpanded) {
+            const sites = Array.isArray(n.battles) && n.battles.length > 0 ? n.battles : null;
+            const sitesRows = sites
+              ? sites
+                  .map((s) => {
+                    const won = isTeammate(gs, s.winner_empire);
+                    const outcomeBadge = won
+                      ? '<span class="badge badge-ok">Won</span>'
+                      : s.winner_empire == null
+                        ? '<span class="badge">Draw</span>'
+                        : '<span class="badge badge-danger">Lost</span>';
+                    const sbTags = [
+                      s.enemy_starbase_lost ? '<span class="badge badge-ok">+SB Kill</span>' : "",
+                      s.friendly_starbase_lost ? '<span class="badge badge-danger">-SB Lost</span>' : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" ");
+                    return `<div class="timeline-vcr-site">
+                      <div>
+                        <div class="row-actions" style="gap:6px;">
+                          ${outcomeBadge}
+                          <strong>${escHtml(s.location_label)}</strong>
+                          ${sbTags}
+                        </div>
+                        <div class="mono small-note muted" style="margin-top:2px;">
+                          ${s.initial_friendly_ships} vs ${s.initial_enemy_ships} ships •
+                          Lost <span class="${s.friendly_ships_lost > 0 ? "danger-txt" : "muted"}">${s.friendly_ships_lost} (${escHtml(formatCompactMass(s.friendly_kt_lost))})</span> •
+                          Killed <span class="${s.enemy_ships_lost > 0 ? "accent" : "muted"}">${s.enemy_ships_lost} (${escHtml(formatCompactMass(s.enemy_kt_lost))})</span>
+                        </div>
+                      </div>
+                      <button type="button" class="btn btn-sm btn-primary" data-watch-turn-vcr="${n.id}:${s.replay_index}">Watch VCR</button>
+                    </div>`;
+                  })
+                  .join("")
+              : `<div class="timeline-vcr-site">
+                  <span class="muted small-note">Tactical battle replay recorded for Yr ${n.year}</span>
+                  <button type="button" class="btn btn-sm btn-primary" data-watch-turn-vcr="${n.id}:0">Watch VCR</button>
+                </div>`;
+            drawerHtml = `<div class="timeline-vcr-drawer">${sitesRows}</div>`;
+          }
+
+          return `<div class="timeline-node-card ${isCur ? "active" : ""} ${isExpanded ? "expanded" : ""}" data-timeline-row="${n.id}">
+            <div class="timeline-node-row">
+              <div class="row-actions" style="gap:6px;">
+                <strong class="mono">Yr ${n.year}</strong>
+                <span class="badge">${escHtml(n.branch_name)}</span>
+                ${battleBadge}
+                ${isCur ? '<span class="accent small-note">• Viewing</span>' : ""}
+              </div>
+              <div class="row-actions" style="gap:4px;">
+                ${bCount > 0 ? `<button type="button" class="btn btn-sm" data-toggle-turn-battles="${n.id}">${isExpanded ? "Hide VCR ▴" : "VCR Peek ▾"}</button>` : ""}
+                ${
+                  isMp
+                    ? ""
+                    : `<button type="button" class="btn btn-sm" data-replay-from="${n.id}">Replay ▶</button>
+                       <button type="button" class="btn btn-sm ${isCur ? "" : "btn-primary"}" data-checkout-tid="${n.id}" ${isCur ? "disabled" : ""}>${isCur ? "Current" : "Load"}</button>`
+                }
+              </div>
+            </div>
+            ${drawerHtml}
+          </div>`;
+        })
+        .join("")
+    : `<div class="muted small-note" style="padding:8px;">No battle turns recorded on this branch yet.</div>`;
+
+  body.innerHTML = `
+    ${isMp ? '<div class="muted small-note" style="margin-bottom:6px;">Multiplayer Timeline Lock: History, battle VCRs, and score graphs remain readable; checkout and branching are disabled.</div>' : ""}
+    <div class="timeline-scrub-box">
+      <div class="row-between" style="flex-wrap:wrap;gap:8px;margin-bottom:6px;">
+        <div>
+          <strong>Branch: ${escHtml(nav.activeBranch)}</strong>
+          <span class="muted small-note"> • Viewing Yr ${gs.game_status.year} (${gs.timeline?.branch_name || "Main"})</span>
+        </div>
+        <div class="row-actions" style="gap:6px;">
+          <button type="button" id="btn-modal-scores" class="btn btn-sm" title="Open SC2 Power &amp; Economy Graphs + Turning-Point Battle (F10)">${chartIconSvg()}Graphs (F10)</button>
+          ${isMp ? "" : `<button type="button" id="btn-modal-replay" class="btn btn-sm btn-primary" ${path.length < 2 ? "disabled" : ""}>▶ Watch Replay</button>`}
+          ${isMp ? "" : `<button type="button" id="btn-modal-jump-latest" class="btn btn-sm" ${canLatest ? "" : "disabled"}>Jump to Latest</button>`}
+        </div>
+      </div>
+      <div class="timeline-sparkline-head">
+        <span class="small-note muted">
+          Attrition (<span class="accent">▲ Killed</span> / <span class="danger-txt">▼ Lost</span>):
+          <strong id="timeline-spark-readout" class="mono" style="color:var(--text);">${escHtml(formatSparkReadout(activeSparkBar, metric))}</strong>
+        </span>
+        <div class="quick-list">
+          <button type="button" class="quick-chip ${metric === "kt" ? "active" : ""}" data-spark-metric="kt">Tonnage (kT)</button>
+          <button type="button" class="quick-chip ${metric === "ships" ? "active" : ""}" data-spark-metric="ships">Ships</button>
+        </div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:4px;">
+        <svg id="timeline-sparkline" class="timeline-sparkline-svg" viewBox="0 0 ${vw} 46" preserveAspectRatio="none" role="img" aria-label="Turn attrition sparkline">
+          <line x1="0" y1="23" x2="${vw}" y2="23" stroke="var(--border)" stroke-width="1" />
+          ${sparkBarsSvg}
+        </svg>
+        <input id="timeline-scrubber" type="range" min="0" max="${sliderMax}" value="${sliderVal}" style="width:100%;" ${(sliderMax === 0 || isMp) ? "disabled" : ""} />
+        <div class="row-between" style="gap:6px;">
+          <span class="mono small-note muted">Yr ${path[0]?.year ?? gs.game_status.year}</span>
+          <span id="timeline-scrub-preview" class="mono accent small-note">Yr ${path[sliderVal]?.year ?? gs.game_status.year}</span>
+          <span class="mono small-note muted">Yr ${path[sliderMax]?.year ?? gs.game_status.year}</span>
+        </div>
+      </div>
+    </div>
+    <div class="timeline-section">
+      <div class="layers-pop-title" style="margin-bottom:6px;">Branches &amp; Forks (${nav.branches.length})</div>
+      ${branchesHtml || '<div class="muted">No history snapshots recorded yet.</div>'}
+    </div>
+    <div class="timeline-section" style="margin-bottom:0;">
+      <div class="row-between" style="flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+        <div class="layers-pop-title" style="margin:0;">Turns on ${escHtml(nav.activeBranch)} (${path.length})</div>
+        <div class="quick-list">
+          <button type="button" class="quick-chip ${state.timelineFilter === "all" ? "active" : ""}" data-tl-filter="all">All (${path.length})</button>
+          <button type="button" class="quick-chip ${state.timelineFilter === "battles" ? "active" : ""}" data-tl-filter="battles">Battles (${battleTurnCount})</button>
+        </div>
+      </div>
+      <div class="timeline-nodes-list">${nodesHtml}</div>
+    </div>
+  `;
+
+  const nodesListEl = body.querySelector(".timeline-nodes-list");
+  if (nodesListEl && prevNodesScroll != null) {
+    nodesListEl.scrollTop = prevNodesScroll;
+  }
+
+  const scrubber = body.querySelector("#timeline-scrubber");
+  const scrubPreview = body.querySelector("#timeline-scrub-preview");
+  const sparkReadout = body.querySelector("#timeline-spark-readout");
+  scrubber?.addEventListener("input", () => {
+    const idx = Number(scrubber.value);
+    const picked = path[idx];
+    if (picked && scrubPreview) scrubPreview.textContent = `Yr ${picked.year}`;
+    if (spark.bars[idx] && sparkReadout) {
+      sparkReadout.textContent = formatSparkReadout(spark.bars[idx], metric);
+    }
+  });
+  scrubber?.addEventListener("change", async () => {
+    const picked = path[Number(scrubber.value)];
+    if (picked && picked.id !== curId) {
+      await checkoutTurnId(picked.id, { keepBranch: nav.activeBranch });
+      renderTimelineModal();
+    }
+  });
+  body.querySelectorAll("[data-spark-metric]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      state.timelineMetric = btn.dataset.sparkMetric === "ships" ? "ships" : "kt";
+      renderTimelineModal();
+    })
+  );
+  body.querySelectorAll("[data-tl-filter]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      state.timelineFilter = btn.dataset.tlFilter === "battles" ? "battles" : "all";
+      renderTimelineModal();
+    })
+  );
+  body.querySelectorAll("[data-spark-idx]").forEach((rect) => {
+    const idx = Number(rect.dataset.sparkIdx);
+    const bar = spark.bars[idx];
+    rect.addEventListener("mouseenter", () => {
+      if (bar && sparkReadout) sparkReadout.textContent = formatSparkReadout(bar, metric);
+    });
+    rect.addEventListener("click", () => {
+      const node = path[idx];
+      if (!node) return;
+      const bCount = Number(node.battle_count ?? (node.has_battles ? 1 : 0)) || 0;
+      if (bCount === 0 && state.timelineFilter === "battles") {
+        state.timelineFilter = "all";
+      }
+      state.timelineExpandedTurnId = bCount > 0 ? node.id : null;
+      renderTimelineModal();
+      const rowEl = body.querySelector(`[data-timeline-row="${node.id}"]`);
+      rowEl?.scrollIntoView?.({ block: "nearest" });
+    });
+  });
+  body.querySelectorAll("[data-toggle-turn-battles]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const tid = Number(btn.dataset.toggleTurnBattles);
+      const opening = state.timelineExpandedTurnId !== tid;
+      state.timelineExpandedTurnId = opening ? tid : null;
+      renderTimelineModal();
+      if (opening) {
+        body.querySelector(`[data-timeline-row="${tid}"]`)?.scrollIntoView?.({ block: "nearest" });
+      }
+    })
+  );
+  body.querySelectorAll("[data-watch-turn-vcr]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const [tidStr, idxStr] = (btn.dataset.watchTurnVcr || "").split(":");
+      const tid = Number(tidStr);
+      const rIdx = Number(idxStr) || 0;
+      if (Number.isFinite(tid)) {
+        await openHistoricalTurnVcr(tid, rIdx);
+      }
+    })
+  );
+  body.querySelector("#btn-modal-scores")?.addEventListener("click", () => {
+    openVictoryModal({ branch: nav.activeBranch });
+  });
+  body.querySelector("#btn-modal-replay")?.addEventListener("click", () => {
+    startReplay(path[0]?.id ?? null, nav.activeBranch);
+  });
+  body.querySelector("#btn-modal-jump-latest")?.addEventListener("click", async () => {
+    if (nav.latestTurnId) {
+      await checkoutTurnId(nav.latestTurnId, { keepBranch: nav.activeBranch });
+      renderTimelineModal();
+    }
+  });
+  body.querySelectorAll("[data-switch-branch]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const bName = btn.dataset.switchBranch;
+      const tipId = Number(btn.dataset.branchTip);
+      state.preferredBranch = bName;
+      await checkoutTurnId(tipId, { keepBranch: bName });
+      renderTimelineModal();
+    })
+  );
+  body.querySelectorAll("[data-start-rename]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      state.renamingBranch = btn.dataset.startRename;
+      renderTimelineModal();
+      body.querySelector("#rename-branch-input")?.focus();
+    })
+  );
+  body.querySelectorAll("[data-cancel-branch]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      state.renamingBranch = null;
+      renderTimelineModal();
+    })
+  );
+  body.querySelectorAll("[data-save-branch]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const oldName = btn.dataset.saveBranch;
+      const newName = body.querySelector("#rename-branch-input")?.value?.trim();
+      if (!newName) return;
+      try {
+        const res = await api.renameBranch(gs.game_id, oldName, newName);
+        state.historyNodes = res.nodes || state.historyNodes;
+        if (state.preferredBranch === oldName) state.preferredBranch = newName;
+        if (state.gameState?.timeline?.branch_name === oldName) {
+          state.gameState.timeline.branch_name = newName;
+        }
+        state.renamingBranch = null;
+        syncTimelineControls();
+        renderTimelineModal();
+      } catch (err) {
+        toast(`Rename failed: ${err.message}`, true);
+      }
+    })
+  );
+  body.querySelectorAll("[data-checkout-tid]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const tid = Number(btn.dataset.checkoutTid);
+      await checkoutTurnId(tid, { keepBranch: nav.activeBranch });
+      closeModal("modal-timeline");
+    })
+  );
+  body.querySelectorAll("[data-replay-from]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const tid = Number(btn.dataset.replayFrom);
+      startReplay(tid, nav.activeBranch);
+    })
+  );
+}
+
+function renderHud() {
+  const gs = state.gameState;
+  if (!gs) return;
+  const emp = gs.view.empire;
+  const st = gs.game_status;
+
+  els.hudGameName.textContent = gs.name;
+  els.hudGameName.title = gs.name;
+  els.hudYear.textContent = String(st.year);
+  els.hudPlanets.textContent = String(st.owned_planets);
+  els.hudPop.textContent = formatCompactPop(st.total_pop);
+  els.hudPop.title = `${st.total_pop.toLocaleString()} colonists`;
+  els.hudShips.textContent = String(st.total_ships);
+  els.hudRes.textContent = fmtCompactHud(st.annual_resources_est);
+  els.hudRes.title = `${st.annual_resources_est.toLocaleString()} res/yr`;
+
+  if (st.victory_state !== "Playing") {
+    els.hudVictoryBadge.textContent =
+      st.victory_state === "Victory" ? "★ Victory ▾" : "✖ Defeat ▾";
+    els.hudVictoryBadge.title = "View Victory & Galactic Score Graphs (F10)";
+    els.hudVictoryBadge.setAttribute("role", "button");
+    els.hudVictoryBadge.setAttribute("tabindex", "0");
+    els.hudVictoryBadge.className = `badge ${st.victory_state === "Victory" ? "badge-ok" : "badge-danger"}`;
+  } else {
+    els.hudVictoryBadge.className = "badge hidden";
+  }
+
+  const activeField = gs.staged_orders?.research_field || emp.research_field;
+  const activePct = gs.staged_orders?.research_pct ?? emp.research_pct;
+  const nextCost = gs.tech_costs?.[activeField] || 0;
+
+  if (!els.hudResearchField.options.length && state.catalog?.tech_fields) {
+    els.hudResearchField.innerHTML = state.catalog.tech_fields
+      .map((f) => `<option value="${f}">${f}</option>`)
+      .join("");
+  }
+  els.hudResearchField.value = activeField;
+  els.hudResearchPct.value = String(activePct);
+  els.hudResearchPct.title = "Share of each colony's gross resources allocated to Research (unspent colony resources also spill into Research)";
+  els.hudResearchPctVal.textContent = `${activePct}%`;
+  const progressMap = emp.research_progress || {};
+  const prog =
+    progressMap[activeField] ??
+    (Object.keys(progressMap).length === 0 && activeField === emp.research_field ? (emp.research_invested ?? 0) : 0);
+  const rpYr = estimatedResearchRpYr(gs);
+  els.hudResearchProgress.textContent = `${fmtCompactHud(prog)}/${fmtCompactHud(nextCost)} (+${fmtCompactHud(rpYr)}/yr)`;
+  els.hudResearchProgress.title = `${prog.toLocaleString()} / ${nextCost.toLocaleString()} RP (+${rpYr.toLocaleString()} RP/yr)`;
+  syncToastBottom();
+
+  const nBattles = gs.view.recent_replays?.length || 0;
+  els.vcrCountBadge.textContent = String(nBattles);
+  els.vcrCountBadge.classList.toggle("hidden", nBattles === 0);
+  if (els.mobVcrBadge) {
+    els.mobVcrBadge.textContent = String(nBattles);
+    els.mobVcrBadge.classList.toggle("hidden", nBattles === 0);
+  }
+  if (els.mobVcrDot) {
+    els.mobVcrDot.textContent = String(nBattles);
+    els.mobVcrDot.classList.toggle("hidden", nBattles === 0);
+  }
+  if (els.mobResearchField) {
+    if (!els.mobResearchField.options.length && state.catalog?.tech_fields) {
+      els.mobResearchField.innerHTML = state.catalog.tech_fields
+        .map((f) => `<option value="${f}">${f}</option>`)
+        .join("");
+    }
+    els.mobResearchField.value = activeField;
+  }
+  if (els.mobResearchPct) els.mobResearchPct.value = String(activePct);
+  if (els.mobResearchPctVal) els.mobResearchPctVal.textContent = `${activePct}%`;
+  if (els.mobResearchProgress) els.mobResearchProgress.textContent = `${prog} / ${nextCost} (+${rpYr}/yr)`;
+  if (els.mobStatsGrid) {
+    els.mobStatsGrid.innerHTML = `
+      <div class="stat-cell"><div class="lbl">Colonies</div><div class="val">${st.owned_planets}</div></div>
+      <div class="stat-cell"><div class="lbl">Population</div><div class="val">${st.total_pop.toLocaleString()}</div></div>
+      <div class="stat-cell"><div class="lbl">Ships</div><div class="val">${st.total_ships}</div></div>
+      <div class="stat-cell"><div class="lbl">Res / Year</div><div class="val res-color">${st.annual_resources_est}</div></div>
+    `;
+  }
+
+  const alertsDigest = computePreTurnAlerts(gs, state.catalog);
+  state.lastAlertsDigest = alertsDigest;
+  if (els.btnHudAlerts) {
+    const nAl = alertsDigest.alerts.length;
+    els.btnHudAlerts.textContent = `! ${nAl}`;
+    els.btnHudAlerts.title =
+      nAl > 0
+        ? `${nAl} pre-turn alert(s): ${alertsDigest.dangerCount} risk, ${alertsDigest.warnCount} check, ${alertsDigest.infoCount} info`
+        : "No pending pre-turn alerts";
+    els.btnHudAlerts.classList.toggle("hidden", nAl === 0);
+    els.btnHudAlerts.classList.toggle("alert-danger", alertsDigest.dangerCount > 0);
+    els.btnHudAlerts.classList.toggle(
+      "alert-warn",
+      alertsDigest.dangerCount === 0 && alertsDigest.warnCount > 0
+    );
+    if (nAl === 0) closeAlertsPopover();
+  }
+  renderAlertsContainers();
+  applyMobileSheetState();
+}
+
+function captureInspectorUiState() {
+  const root = els.inspectorContent;
+  if (!root) return {};
+  const scrollTop = root.scrollTop;
+  const splitEl = root.querySelector("#fleet-split-details");
+  if (splitEl) state.splitDetailsOpen = splitEl.open;
+  const designSel = root.querySelector("#planet-design-select");
+  const designQty = root.querySelector("#planet-design-qty");
+  if (state.activeTab === "planet" && state.selection.type === "planet" && designSel) {
+    state.planetDesignMemory.set(state.selection.id, {
+      sel: designSel.value,
+      qty: designQty?.value || "1",
+    });
+  }
+  const active = document.activeElement;
+  let focusInfo = null;
+  if (active && root.contains(active)) {
+    let selector = null;
+    if (active.id) selector = `#${CSS.escape(active.id)}`;
+    else {
+      for (const attr of ["data-q-step", "data-cargo-slider", "data-cargo-num", "data-wp-up", "data-wp-dn", "data-wp-tr-mode", "data-wp-tr-amt", "data-wp-tr-slider", "data-wp-task", "data-wp-warp", "data-wp-lay-pct", "data-wp-patrol-rad", "data-wp-patrol-warp", "data-orbit-select"]) {
+        const val = active.getAttribute(attr);
+        if (val != null) {
+          selector = `[${attr}="${CSS.escape(val)}"]`;
+          break;
+        }
+      }
+    }
+    if (selector) {
+      focusInfo = {
+        selector,
+        selStart: typeof active.selectionStart === "number" ? active.selectionStart : null,
+        selEnd: typeof active.selectionEnd === "number" ? active.selectionEnd : null,
+      };
+    }
+  }
+  return { scrollTop, focusInfo };
+}
+
+function restoreInspectorUiState(snap) {
+  const root = els.inspectorContent;
+  if (!root || !snap) return;
+  const splitEl = root.querySelector("#fleet-split-details");
+  if (splitEl && state.splitDetailsOpen) splitEl.open = true;
+  if (state.activeTab === "planet" && state.selection.type === "planet") {
+    const saved = state.planetDesignMemory.get(state.selection.id);
+    const designSel = root.querySelector("#planet-design-select");
+    const designQty = root.querySelector("#planet-design-qty");
+    if (saved && designSel && [...designSel.options].some((o) => o.value === saved.sel)) {
+      designSel.value = saved.sel;
+    }
+    if (saved && designQty) {
+      designQty.value = saved.qty;
+    }
+  }
+  root.scrollTop = snap.scrollTop || 0;
+  if (snap.focusInfo?.selector) {
+    const target = root.querySelector(snap.focusInfo.selector);
+    if (target && typeof target.focus === "function") {
+      target.focus({ preventScroll: true });
+      if (snap.focusInfo.selStart != null && typeof target.setSelectionRange === "function") {
+        try {
+          target.setSelectionRange(snap.focusInfo.selStart, snap.focusInfo.selEnd);
+        } catch {
+          // number/select inputs ignore selectionRange
+        }
+      }
+    }
+  }
+}
+
+function renderCurrentInspector() {
+  const uiSnap = captureInspectorUiState();
+  renderInspector(els.inspectorContent, {
+    gameState: state.gameState,
+    catalog: state.catalog,
+    activeTab: state.activeTab,
+    selection: state.selection,
+    lastPlanetId: state.lastPlanetId,
+    planetFilter: state.planetFilter,
+    fleetFilter: state.fleetFilter,
+    planetSearchQuery: state.planetSearchQuery,
+    fleetSearchQuery: state.fleetSearchQuery,
+    orbitSelectedFleetIds: state.orbitSelectedFleetIds,
+    scannedFleet: state.scannedFleet,
+    plotMode: starmap.plotMode,
+    queueTemplate: state.queueTemplate,
+    isMobileQueue: isMobileQueueViewport(),
+    mobileQueueX10: isMobileQueueViewport() && state.mobileQueueX10,
+    onToggleMobileQueueX10: () => {
+      state.mobileQueueX10 = !state.mobileQueueX10;
+      renderCurrentInspector();
+    },
+    cargoDraft: state.cargoDraft,
+    onSetCargoDraft: (draft) => {
+      state.cargoDraft = draft;
+    },
+    onCopyQueueTemplate: (q) => {
+      state.queueTemplate = JSON.parse(JSON.stringify(q || []));
+      renderCurrentInspector();
+      toast(`Copied ${state.queueTemplate.length} queue item(s) to template.`);
+    },
+    updateOrders,
+    onToast: toast,
+    onSelectPlanet: (pid) => {
+      if (state.lastPlanetId !== pid) state.orbitSelectedFleetIds.clear();
+      clearPlotMode();
+      state.selection = { type: "planet", id: pid };
+      state.lastPlanetId = pid;
+      setScannedFleet(null);
+      starmap.setSelection(state.selection);
+      const p =
+        state.gameState?.view?.owned_planets?.find((x) => x.id === pid) ||
+        state.gameState?.view?.planet_reports?.find((x) => x.id === pid);
+      if (p) starmap.centerOn(p.x, p.y);
+      renderCurrentInspector();
+    },
+    onSelectFleet: (fid) => {
+      state.selection = { type: "fleet", id: fid };
+      setScannedFleet(null);
+      starmap.setSelection(state.selection);
+      const f = state.gameState?.view?.owned_fleets?.find((x) => x.id === fid);
+      if (f) starmap.centerOn(f.x, f.y);
+      renderCurrentInspector();
+    },
+    onJumpToFleet: (fid) => focusFleet(fid, { center: true }),
+    onClearScannedFleet: () => {
+      setScannedFleet(null);
+      renderCurrentInspector();
+    },
+    onInspectEnemyDesign: (seenKey) => {
+      if (!state.gameState || !seenKey) return;
+      designer.openSeenDesign(state.gameState, state.catalog, seenKey);
+      openModal("modal-designer");
+    },
+    onJumpLogTarget: (target) => {
+      if (!target || !state.gameState) return;
+      jumpToResolvedTarget(target);
+      if (target.kind === "coords") {
+        toast(`Centered map on ${target.label}.`);
+      }
+    },
+    onSetFleetFilter: (mode) => {
+      state.fleetFilter = mode || "all";
+      renderCurrentInspector();
+    },
+    onSetPlanetFilter: (mode) => {
+      state.planetFilter = mode || "all";
+      renderCurrentInspector();
+    },
+    onSetPlanetSearch: (q) => {
+      state.planetSearchQuery = q || "";
+      renderCurrentInspector();
+    },
+    onSetFleetSearch: (q) => {
+      state.fleetSearchQuery = q || "";
+      renderCurrentInspector();
+    },
+    onCycleIdlePlanet: () => {
+      const gs = state.gameState;
+      const owned = gs?.view?.owned_planets || [];
+      if (!owned.length) return;
+      const idle = owned.filter((p) => isPlanetIdle(gs, p));
+      if (!idle.length) {
+        toast("All colonies currently have active build queues.");
+        return;
+      }
+      const curId = state.selection.type === "planet" ? state.selection.id : state.lastPlanetId;
+      const idx = idle.findIndex((p) => p.id === curId);
+      const next = idle[(idx + 1) % idle.length];
+      if (state.lastPlanetId !== next.id) state.orbitSelectedFleetIds.clear();
+      state.selection = { type: "planet", id: next.id };
+      state.lastPlanetId = next.id;
+      setScannedFleet(null);
+      starmap.setSelection(state.selection);
+      starmap.centerOn(next.x, next.y);
+      renderCurrentInspector();
+    },
+    onCycleIdleFleet: () => {
+      const gs = state.gameState;
+      const owned = gs?.view?.owned_fleets || [];
+      if (!owned.length) return;
+      const idle = owned.filter((f) => isFleetIdle(gs, f));
+      if (!idle.length) {
+        toast("All fleets currently have orders.");
+        return;
+      }
+      const curId = state.selection.type === "fleet" ? state.selection.id : null;
+      const idx = idle.findIndex((f) => f.id === curId);
+      const next = idle[(idx + 1) % idle.length];
+      state.selection = { type: "fleet", id: next.id };
+      setScannedFleet(null);
+      starmap.setSelection(state.selection);
+      starmap.centerOn(next.x, next.y);
+      renderCurrentInspector();
+    },
+    onToggleOrbitSelect: (fid, checked) => {
+      if (checked) state.orbitSelectedFleetIds.add(fid);
+      else state.orbitSelectedFleetIds.delete(fid);
+      renderCurrentInspector();
+    },
+    onPlotWaypoint: plotFleetWaypoint,
+    onMergeSelectedAtPlanet: (planetId, fleetIds) =>
+      runMutation(async () => {
+        if (!state.gameState || !fleetIds || fleetIds.length < 2) return;
+        let lastGood = null;
+        try {
+          await flushPendingOrders();
+          const targetId = fleetIds[0];
+          let next = state.gameState;
+          for (let i = 1; i < fleetIds.length; i++) {
+            next = await api.mergeFleets(next.game_id, {
+              source_fleet_id: fleetIds[i],
+              target_fleet_id: targetId,
+            });
+            lastGood = next;
+          }
+          state.orbitSelectedFleetIds.clear();
+          applyLoadedGame(next, true);
+          state.selection = { type: "planet", id: planetId };
+          state.lastPlanetId = planetId;
+          starmap.setSelection(state.selection);
+          renderCurrentInspector();
+          toast(`Merged ${fleetIds.length} selected fleets at orbit.`);
+        } catch (err) {
+          if (lastGood) {
+            state.orbitSelectedFleetIds.clear();
+            applyLoadedGame(lastGood, true);
+          }
+          toast(err.message, true);
+        }
+      }),
+    onGroupIdleByDesignAtPlanet: (planetId, groups) =>
+      runMutation(async () => {
+        if (!state.gameState || !groups || !groups.length) return;
+        let lastGood = null;
+        try {
+          await flushPendingOrders();
+          let next = state.gameState;
+          let totalMerged = 0;
+          let groupsMerged = 0;
+          for (const group of groups) {
+            if (!group || group.length < 2) continue;
+            const targetId = group[0];
+            for (let i = 1; i < group.length; i++) {
+              next = await api.mergeFleets(next.game_id, {
+                source_fleet_id: group[i],
+                target_fleet_id: targetId,
+              });
+              lastGood = next;
+            }
+            totalMerged += group.length;
+            groupsMerged += 1;
+          }
+          state.orbitSelectedFleetIds.clear();
+          applyLoadedGame(next, true);
+          state.selection = { type: "planet", id: planetId };
+          state.lastPlanetId = planetId;
+          starmap.setSelection(state.selection);
+          renderCurrentInspector();
+          toast(`Grouped ${totalMerged} idle fleets into ${groupsMerged} design fleet(s).`);
+        } catch (err) {
+          if (lastGood) {
+            state.orbitSelectedFleetIds.clear();
+            applyLoadedGame(lastGood, true);
+          }
+          toast(err.message, true);
+        }
+      }),
+    onTogglePlotMode: (flag, fid) => {
+      if (fid) state.selection = { type: "fleet", id: fid };
+      starmap.setSelection(state.selection);
+      starmap.setPlotMode(flag);
+      if (flag && isMobileLayout()) state.mobileSheet = "closed";
+      syncMapModeButtons();
+      renderCurrentInspector();
+    },
+    onOpenVcr: (idx = 0, focusTarget = null) => {
+      if (focusTarget && Number.isFinite(focusTarget.x) && Number.isFinite(focusTarget.y)) {
+        starmap.centerOn(focusTarget.x, focusTarget.y);
+      }
+      openModal("modal-vcr");
+      vcrViewer.open(state.gameState?.view?.recent_replays || [], idx, state.catalog);
+    },
+    onOpenTechTree: () => {
+      if (!state.gameState) return;
+      techTree.open(state.gameState, state.catalog);
+      openModal("modal-tech");
+    },
+    onRenameFleet: (fleetId, name) =>
+      runMutation(async () => {
+        try {
+          await flushPendingOrders();
+          const next = await api.renameFleet(state.gameState.game_id, fleetId, name);
+          applyLoadedGame(next, true);
+          toast(`Renamed fleet to "${name}".`);
+        } catch (err) {
+          toast(err.message, true);
+        }
+      }),
+    onMergeFleets: (req) =>
+      runMutation(async () => {
+        try {
+          await flushPendingOrders();
+          const next = await api.mergeFleets(state.gameState.game_id, req);
+          applyLoadedGame(next, true);
+          toast("Fleets merged.");
+        } catch (err) {
+          toast(err.message, true);
+        }
+      }),
+    onSplitFleet: (req) =>
+      runMutation(async () => {
+        try {
+          await flushPendingOrders();
+          const res = await api.splitFleet(state.gameState.game_id, req);
+          applyLoadedGame(res.state, true);
+          toast(`Split off Fleet #${res.new_fleet_id}.`);
+        } catch (err) {
+          toast(err.message, true);
+        }
+      }),
+    onTransferCargo: (req) =>
+      runMutation(async () => {
+        try {
+          await flushPendingOrders();
+          const next = await api.transferCargo(state.gameState.game_id, req);
+          applyLoadedGame(next, true);
+          toast("Cargo transferred.");
+        } catch (err) {
+          toast(err.message, true);
+        }
+      }),
+    onTransferFuel: (req) =>
+      runMutation(async () => {
+        try {
+          await flushPendingOrders();
+          const next = await api.transferFuel(state.gameState.game_id, req);
+          applyLoadedGame(next, true);
+          toast("Fuel transferred.");
+        } catch (err) {
+          toast(err.message, true);
+        }
+      }),
+  });
+  restoreInspectorUiState(uiSnap);
+  applyMobileSheetState();
+}
+
+function applyLoadedGame(nextState, keepSelection = false, { clearLastGame = true } = {}) {
+  cancelPendingSave();
+  if (!nextState) {
+    stopReplay(false);
+    vcrViewer.stop();
+    state.gameState = null;
+    state.replayOriginTurnId = null;
+    state.replayOriginBranch = null;
+    state.historyNodes = [];
+    state.historyGameId = null;
+    state.preferredBranch = null;
+    state.timelineExpandedTurnId = null;
+    state.turnReplaysCache.clear();
+    state.selection = { type: null, id: null };
+    state.lastPlanetId = null;
+    setScannedFleet(null);
+    state.orbitSelectedFleetIds.clear();
+    state.planetDesignMemory.clear();
+    state.splitDetailsOpen = false;
+    state.cargoDraft = null;
+    starmap.setPlotMode(false);
+    starmap.setRulerMode(false);
+    syncMapModeButtons();
+    if (clearLastGame && state.authUser) {
+      localStorage.removeItem(lastGameStorageKey(state.authUser.id));
+    }
+    els.hudGameName.textContent = "No Sector Loaded";
+    els.hudYear.textContent = "—";
+    els.hudPlanets.textContent = "0";
+    els.hudPop.textContent = "0";
+    els.hudShips.textContent = "0";
+    els.hudRes.textContent = "0";
+    els.hudVictoryBadge.className = "badge hidden";
+    els.btnHudAlerts?.classList.add("hidden");
+    closeAlertsPopover();
+    els.vcrCountBadge.classList.add("hidden");
+    stopMpPolling();
+    renderMpHud();
+    starmap.setState(null, state.selection);
+    renderCurrentInspector();
+    setSync("Ready", "");
+    return;
+  }
+
+  const prevId = state.gameState?.game_id;
+  const prevTurnId = state.gameState?.timeline?.current_turn_id ?? null;
+  const nextTurnId = nextState.timeline?.current_turn_id ?? null;
+  if (prevId !== nextState.game_id || prevTurnId !== nextTurnId) {
+    state.cargoDraft = null;
+  }
+  if (prevId !== nextState.game_id) {
+    stopReplay(false);
+    state.replayOriginTurnId = null;
+    state.replayOriginBranch = null;
+    state.historyNodes = [];
+    state.historyGameId = null;
+    state.preferredBranch = nextState.timeline?.branch_name || null;
+    state.timelineExpandedTurnId = null;
+    state.turnReplaysCache.clear();
+  } else if (nextState.timeline?.branch_name) {
+    if (!state.preferredBranch) state.preferredBranch = nextState.timeline.branch_name;
+  }
+  state.gameState = nextState;
+  if (state.authUser) {
+    localStorage.setItem(lastGameStorageKey(state.authUser.id), String(nextState.game_id));
+  }
+
+  if (!keepSelection || prevId !== nextState.game_id) {
+    vcrViewer.stop();
+    const home =
+      nextState.view.owned_planets.find((p) => p.is_homeworld) || nextState.view.owned_planets[0];
+    state.selection = home ? { type: "planet", id: home.id } : { type: null, id: null };
+    state.lastPlanetId = home?.id ?? null;
+    state.planetFilter = "all";
+    state.fleetFilter = "all";
+    state.planetSearchQuery = "";
+    state.fleetSearchQuery = "";
+    state.unreadLogWarnings = 0;
+    state.mobileSheet = "closed";
+    syncTechWarnBadge();
+    applyMobileSheetState();
+    state.activeTab = "planet";
+    setScannedFleet(null);
+    state.orbitSelectedFleetIds.clear();
+    state.planetDesignMemory.clear();
+    state.splitDetailsOpen = false;
+    state.cargoDraft = null;
+    starmap.setPlotMode(false);
+    starmap.setRulerMode(false);
+    syncMapModeButtons();
+    if (prevId !== nextState.game_id) clearAllToasts();
+    document.querySelectorAll(".dock-tab").forEach((b) => {
+      const active = b.dataset.tab === "planet";
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-selected", active ? "true" : "false");
+    });
+  } else {
+    if (
+      state.selection.type === "fleet" &&
+      !nextState.view.owned_fleets.some((f) => f.id === state.selection.id)
+    ) {
+      const firstFleet = nextState.view.owned_fleets[0];
+      state.selection = firstFleet
+        ? { type: "fleet", id: firstFleet.id }
+        : { type: "planet", id: nextState.view.owned_planets[0]?.id ?? null };
+    }
+    if (state.selection.type !== "fleet") {
+      clearPlotMode();
+    }
+    if (state.scannedFleet) {
+      setScannedFleet(
+        (nextState.view.scanned_fleets || []).find((f) => f.id === state.scannedFleet.id) || null
+      );
+    }
+    const ownedIds = new Set(nextState.view.owned_fleets.map((f) => f.id));
+    for (const id of [...state.orbitSelectedFleetIds]) {
+      if (!ownedIds.has(id)) state.orbitSelectedFleetIds.delete(id);
+    }
+  }
+
+  starmap.setState(nextState, state.selection);
+  if (prevId !== nextState.game_id) starmap.fitGalaxy();
+  renderHud();
+  syncTimelineControls();
+  renderCurrentInspector();
+  refreshTimelineHistory();
+  if (!document.getElementById("modal-tech")?.classList.contains("hidden")) {
+    techTree.open(nextState, state.catalog);
+  }
+  if (!document.getElementById("modal-reports")?.classList.contains("hidden")) {
+    reports.open(nextState, state.catalog);
+  }
+  if (!document.getElementById("modal-designer")?.classList.contains("hidden")) {
+    designer.open(nextState, state.catalog);
+  }
+  setSync("Synced", "");
+  if (nextState.mode === "multi" && nextState.status === "active") {
+    startMpPolling();
+  } else {
+    stopMpPolling();
+  }
+}
+
+async function refreshSavedGamesList() {
+  const scenEl = document.getElementById("scenarios-list");
+  if (scenEl) {
+    try {
+      const scenarios = await api.listScenarios();
+      scenEl.innerHTML = scenarios
+        .map(
+          (s) => `<div class="saved-game-row" style="align-items:flex-start;">
+            <div style="flex:1;padding-right:8px;">
+              <div><span class="badge">${escHtml(s.milestone)}</span> <strong>${escHtml(s.name)}</strong> <span class="mono muted">• Yr ${s.year}</span></div>
+              <div class="muted" style="font-size:12.5px;margin-top:3px;">${escHtml(s.description)}</div>
+            </div>
+            <button class="btn btn-sm btn-primary" data-launch-scen="${escHtml(s.id)}">Launch</button>
+          </div>`
+        )
+        .join("");
+      scenEl.querySelectorAll("[data-launch-scen]").forEach((btn) =>
+        btn.addEventListener("click", () =>
+          runMutation(async () => {
+            try {
+              try { await flushPendingOrders(); } catch {}
+              const gs = await api.createFromScenario({ scenario_id: btn.dataset.launchScen });
+              applyLoadedGame(gs, false);
+              closeModal("modal-games");
+              toast(`Launched scenario "${gs.name}" (Yr ${gs.view.year}).`);
+            } catch (err) {
+              toast(err.message, true);
+            }
+          })
+        )
+      );
+    } catch (err) {
+      scenEl.innerHTML = `<div class="muted">Failed to load scenarios: ${escHtml(err.message)}</div>`;
+    }
+  }
+  try {
+    const list = await api.listGames();
+    if (!list.length) {
+      els.savedGamesList.innerHTML = `<div class="muted">No saved sectors yet. Create one above!</div>`;
+      return;
+    }
+    els.savedGamesList.innerHTML = list
+      .map((g) => {
+        const isMp = g.mode === "multi";
+        const isLobby = g.status === "lobby";
+        const badge = isLobby
+          ? `<span class="badge badge-warn">Lobby ${g.filled_human_count}/${g.human_count}</span>`
+          : isMp
+            ? `<span class="badge">${g.status === "finished" ? "MP Done" : `MP ${g.submitted_count}/${g.human_count}`}</span>`
+            : "";
+        const actionBtn = isLobby
+          ? `<button class="btn btn-sm btn-primary" data-open-lobby="${g.id}">Open Lobby</button>`
+          : `<button class="btn btn-sm btn-primary" data-load-gid="${g.id}">Load</button>`;
+        const delBtn =
+          g.is_host !== false
+            ? `<button class="btn btn-sm btn-danger" data-del-gid="${g.id}">Delete</button>`
+            : "";
+        return `<div class="saved-game-row">
+          <div>
+            <strong>${escHtml(g.name)}</strong> ${badge}
+            <span class="mono muted"> • Yr ${g.year} • Seed ${g.seed} • ${g.num_empires} Empires</span>
+          </div>
+          <div class="row-actions">
+            ${actionBtn}
+            ${delBtn}
+          </div>
+        </div>`;
+      })
+      .join("");
+
+    els.savedGamesList.querySelectorAll("[data-open-lobby]").forEach((btn) =>
+      btn.addEventListener("click", () =>
+        runMutation(async () => {
+          try {
+            try { await flushPendingOrders(); } catch {}
+            closeModal("modal-games");
+            await openLobbyModal(Number(btn.dataset.openLobby));
+          } catch (err) {
+            toast(err.message, true);
+          }
+        })
+      )
+    );
+    els.savedGamesList.querySelectorAll("[data-load-gid]").forEach((btn) =>
+      btn.addEventListener("click", () =>
+        runMutation(async () => {
+          try {
+            try { await flushPendingOrders(); } catch {}
+            const gs = await api.getGame(Number(btn.dataset.loadGid));
+            applyLoadedGame(gs, false);
+            closeModal("modal-games");
+          } catch (err) {
+            toast(err.message, true);
+          }
+        })
+      )
+    );
+    els.savedGamesList.querySelectorAll("[data-del-gid]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        if (isServerBusy()) return;
+        if (!armTwoClickConfirm(btn)) return;
+        const delId = Number(btn.dataset.delGid);
+        return runMutation(async () => {
+          try {
+            const wasActive = state.gameState?.game_id === delId;
+            if (wasActive) cancelPendingSave();
+            await api.deleteGame(delId);
+            toast("Deleted saved sector.");
+            const remaining = await api.listGames();
+            if (wasActive) {
+              const nextActive = remaining.find((g) => g.status !== "lobby");
+              if (nextActive) {
+                applyLoadedGame(await api.getGame(nextActive.id), false);
+              } else {
+                applyLoadedGame(null, false);
+              }
+            }
+            await refreshSavedGamesList();
+          } catch (err) {
+            toast(err.message, true);
+          }
+        });
+      })
+    );
+  } catch (err) {
+    els.savedGamesList.innerHTML = `<div class="muted">Error loading list: ${escHtml(err.message)}</div>`;
+  }
+}
+
+function renderMpHud() {
+  const gs = state.gameState;
+  const isMp = Boolean(gs && gs.mode === "multi");
+  if (!isMp) {
+    els.hudMpStatus?.classList.add("hidden");
+    els.btnForceTurn?.classList.add("hidden");
+    els.mobMpControls?.classList.add("hidden");
+    els.btnMobForceTurn?.classList.add("hidden");
+    return;
+  }
+  const humanSeats = (gs.seats || []).filter((s) => s.is_human);
+  const subCount = humanSeats.filter((s) => s.submitted).length;
+  const totalCount = humanSeats.length;
+  const allSub = totalCount > 0 && subCount === totalCount;
+  const seatSummary = humanSeats
+    .map((s) => `${s.username || `Seat #${s.empire_id}`}: ${s.submitted ? "Submitted" : "Pending"}`)
+    .join(" | ");
+  const text = `${subCount}/${totalCount}`;
+
+  if (els.hudMpStatus) {
+    els.hudMpStatus.textContent = text;
+    els.hudMpStatus.title = seatSummary || "Multiplayer seat submissions";
+    els.hudMpStatus.classList.remove("hidden");
+    els.hudMpStatus.classList.toggle("all-ready", allSub);
+  }
+  if (els.btnForceTurn) {
+    els.btnForceTurn.classList.toggle("hidden", !gs.is_host);
+    if (els.btnForceTurn.dataset.armed !== "1") {
+      els.btnForceTurn.textContent = "Force";
+      els.btnForceTurn.title = "Host: resolve turn immediately without waiting";
+      els.btnForceTurn.classList.remove("btn-danger");
+    }
+  }
+  if (els.mobMpControls) {
+    els.mobMpControls.classList.remove("hidden");
+  }
+  if (els.mobMpStatus) {
+    els.mobMpStatus.textContent = `Turn Submissions: ${text}`;
+    els.mobMpStatus.title = seatSummary || "Multiplayer seat submissions";
+    els.mobMpStatus.classList.toggle("all-ready", allSub);
+  }
+  if (els.btnMobForceTurn) {
+    els.btnMobForceTurn.classList.toggle("hidden", !gs.is_host);
+    if (els.btnMobForceTurn.dataset.armed !== "1") {
+      els.btnMobForceTurn.textContent = "Force Generate";
+    }
+  }
+}
+
+function stopMpPolling() {
+  if (state.mpPollTimer != null) {
+    clearInterval(state.mpPollTimer);
+    state.mpPollTimer = null;
+  }
+  state.mpPollBusy = false;
+}
+
+async function pollMpTurnStatus() {
+  const gs = state.gameState;
+  if (!gs || gs.mode !== "multi" || gs.status !== "active") return;
+  if (document.visibilityState !== "visible") return;
+  if (state.resolvingTurn || state.mpPollBusy) return;
+  const gid = gs.game_id;
+  const curTurnId = gs.timeline?.current_turn_id ?? null;
+  state.mpPollBusy = true;
+  try {
+    const ts = await api.getTurnStatus(gid);
+    if (!state.gameState || state.gameState.game_id !== gid) return;
+    if (ts.current_turn_id != null && ts.current_turn_id !== curTurnId) {
+      cancelPendingSave();
+      const prevVictoryState = state.gameState.game_status?.victory_state || "Playing";
+      const nextState = await api.getGame(gid);
+      if (!state.gameState || state.gameState.game_id !== gid) return;
+      handleTurnResolvedNotifications(prevVictoryState, nextState, { fromPoll: true });
+      return;
+    }
+    let changed = false;
+    const byEid = new Map((ts.seats || []).map((s) => [s.empire_id, Boolean(s.submitted)]));
+    for (const s of state.gameState.seats || []) {
+      const nextSub = byEid.get(s.empire_id) ?? false;
+      if (Boolean(s.submitted) !== nextSub) {
+        s.submitted = nextSub;
+        changed = true;
+      }
+    }
+    const viewerSub = byEid.get(state.gameState.human_empire_id) ?? false;
+    if (Boolean(state.gameState.viewer_submitted) !== viewerSub) {
+      state.gameState.viewer_submitted = viewerSub;
+      changed = true;
+    }
+    if (changed) {
+      syncTimelineControls();
+    }
+  } catch {
+    // Silent retry on next 5s poll tick
+  } finally {
+    state.mpPollBusy = false;
+  }
+}
+
+function startMpPolling() {
+  stopMpPolling();
+  if (!state.gameState || state.gameState.mode !== "multi" || state.gameState.status !== "active") {
+    return;
+  }
+  state.mpPollTimer = window.setInterval(() => {
+    pollMpTurnStatus().catch(() => {});
+  }, 5000);
+}
+
+function stopLobbyPolling() {
+  if (state.lobbyPollTimer != null) {
+    clearInterval(state.lobbyPollTimer);
+    state.lobbyPollTimer = null;
+  }
+}
+
+function startLobbyPolling() {
+  stopLobbyPolling();
+  state.lobbyPollTimer = window.setInterval(() => {
+    pollLobbyState().catch(() => {});
+  }, 5000);
+}
+
+async function pollLobbyState() {
+  const lobby = state.lobbyState;
+  if (!lobby) return;
+  if (document.visibilityState !== "visible") return;
+  const modalEl = document.getElementById("modal-lobby");
+  if (!modalEl || modalEl.classList.contains("hidden")) return;
+  if (state.lobbyBusy) return;
+  try {
+    const fresh = await api.getLobby(lobby.game_id);
+    if (!state.lobbyState || state.lobbyState.game_id !== lobby.game_id) return;
+    state.lobbyState = fresh;
+    if (fresh.status !== "lobby") {
+      stopLobbyPolling();
+      closeModal("modal-lobby");
+      const gs = await api.getGame(fresh.game_id);
+      applyLoadedGame(gs, false);
+      toast(`Multiplayer game "${gs.name}" started!`);
+      return;
+    }
+    renderLobbyModal();
+  } catch {
+    // Ignore transient lobby poll errors
+  }
+}
+
+function setLobbyError(msg = "") {
+  if (!els.lobbyError) return;
+  els.lobbyError.textContent = msg;
+  els.lobbyError.classList.toggle("hidden", !msg);
+}
+
+function renderLobbyModal() {
+  const lobby = state.lobbyState;
+  if (!lobby) return;
+  if (els.lobbyTitle) {
+    els.lobbyTitle.textContent = `Multiplayer Lobby — ${lobby.name}`;
+  }
+  if (els.lobbyInviteCode) {
+    els.lobbyInviteCode.textContent = lobby.invite_code || "—";
+  }
+  const humanSeats = lobby.seats.filter((s) => s.is_human);
+  const filledHumans = humanSeats.filter((s) => s.user_id != null).length;
+  const readyHumans = humanSeats.filter((s) => s.empire_id === 1 || s.ready).length;
+  if (els.lobbyStatusNote) {
+    els.lobbyStatusNote.textContent = `${filledHumans}/${humanSeats.length} humans joined • ${readyHumans}/${humanSeats.length} ready`;
+  }
+  if (els.btnLobbyAddSeat) {
+    els.btnLobbyAddSeat.classList.toggle("hidden", !lobby.is_host || lobby.seats.length >= 16);
+  }
+
+  const viewerSeat = lobby.seats.find((s) => s.empire_id === lobby.viewer_empire_id);
+  if (els.lobbyMyRaceLabel) {
+    const r = viewerSeat?.race;
+    els.lobbyMyRaceLabel.textContent = r
+      ? `${r.name || "Custom"} (${r.prt})`
+      : "Default Human (JOAT)";
+  }
+  if (els.btnLobbyReady) {
+    const isHostViewer = Boolean(lobby.is_host || viewerSeat?.empire_id === 1);
+    els.btnLobbyReady.classList.toggle("hidden", isHostViewer);
+    if (!isHostViewer) {
+      const isReady = Boolean(viewerSeat?.ready);
+      els.btnLobbyReady.textContent = isReady ? "Ready ✓" : "Mark Ready";
+      els.btnLobbyReady.classList.toggle("btn-primary", isReady);
+    }
+  }
+  if (els.btnLobbyStart) {
+    els.btnLobbyStart.classList.toggle("hidden", !lobby.is_host);
+    const allFilled = humanSeats.every((s) => s.user_id != null);
+    const othersReady = humanSeats.every((s) => s.empire_id === 1 || s.ready);
+    els.btnLobbyStart.disabled = !allFilled || !othersReady || state.lobbyBusy;
+  }
+
+  if (els.lobbySeatsList) {
+    const diffs = ["Passive", "Easy", "Standard", "Hard", "Expert"];
+    els.lobbySeatsList.innerHTML = lobby.seats
+      .map((s) => {
+        const isSelf = s.empire_id === lobby.viewer_empire_id;
+        const roleBadge = s.is_human
+          ? `<span class="badge ${s.user_id != null ? "badge-ok" : "badge-warn"}">${s.empire_id === 1 ? "Host" : "Human"}</span>`
+          : `<span class="badge">AI</span>`;
+        const playerTxt = s.is_human
+          ? s.username
+            ? `<strong>${escHtml(s.username)}</strong>`
+            : `<span class="muted">Open Slot (waiting for join)</span>`
+          : `<span class="muted">AI Commander (${escHtml(s.ai_difficulty)})</span>`;
+        const raceTxt =
+          s.is_human && s.race
+            ? `<span class="badge">${escHtml(s.race.prt)}</span>`
+            : "";
+        const readyBadge = s.is_human
+          ? s.ready || s.empire_id === 1
+            ? `<span class="badge badge-ok">Ready</span>`
+            : `<span class="badge">Not Ready</span>`
+          : "";
+        const teamOpts = Array.from({ length: 8 }, (_, idx) => idx + 1)
+          .map(
+            (t) =>
+              `<option value="${t}" ${Number(s.team_id) === t ? "selected" : ""}>Team ${t}</option>`
+          )
+          .join("");
+        const teamBadge = !s.is_human
+          ? `<span class="badge">Solo (AI)</span>`
+          : !lobby.is_host
+            ? `<span class="badge badge-info">Team ${s.team_id}</span>`
+            : "";
+
+        let hostBtns = "";
+        if (lobby.is_host) {
+          const teamSel = s.is_human
+            ? `<select class="input-sm" data-seat-team="${s.empire_id}" aria-label="Team for Seat ${s.empire_id}">${teamOpts}</select>`
+            : "";
+          if (s.empire_id === 1) {
+            if (teamSel) {
+              hostBtns = `<div class="lobby-seat-actions">${teamSel}</div>`;
+            }
+          } else {
+            const canToggleRole = !s.is_human || s.user_id == null;
+            const toggleBtn = canToggleRole
+              ? `<button type="button" class="btn btn-sm btn-secondary" data-seat-toggle="${s.empire_id}" data-next-human="${s.is_human ? "0" : "1"}">${s.is_human ? "Make AI" : "Make Human"}</button>`
+              : "";
+            const diffSel = !s.is_human
+              ? `<select class="input-sm" data-seat-diff="${s.empire_id}" aria-label="AI Difficulty for Seat ${s.empire_id}">${diffs.map((d) => `<option value="${d}" ${s.ai_difficulty === d ? "selected" : ""}>${d}</option>`).join("")}</select>`
+              : "";
+            const kickBtn =
+              s.is_human && s.user_id != null
+                ? `<button type="button" class="btn btn-sm btn-danger" data-seat-kick="${s.empire_id}">Kick</button>`
+                : "";
+            const canRemove =
+              lobby.seats.length > 2 && (!s.is_human || humanSeats.length > 2);
+            const removeBtn = canRemove
+              ? `<button type="button" class="btn btn-sm btn-danger" data-seat-remove="${s.empire_id}">Remove</button>`
+              : "";
+            hostBtns = `<div class="lobby-seat-actions">${teamSel}${diffSel}${toggleBtn}${kickBtn}${removeBtn}</div>`;
+          }
+        }
+
+        return `<div class="lobby-seat-row">
+          <div class="lobby-seat-meta">
+            <span class="mono muted">#${s.empire_id}</span>
+            ${roleBadge}
+            ${playerTxt}
+            ${isSelf ? '<span class="badge">You</span>' : ""}
+            ${teamBadge}
+            ${raceTxt}
+            ${readyBadge}
+          </div>
+          ${hostBtns}
+        </div>`;
+      })
+      .join("");
+  }
+}
+
+async function openLobbyModal(gameId) {
+  setLobbyError("");
+  const lobby = await api.getLobby(gameId);
+  state.lobbyState = lobby;
+  if (lobby.status !== "lobby") {
+    const gs = await api.getGame(gameId);
+    applyLoadedGame(gs, false);
+    return;
+  }
+  state.lobbyRaceOpen = false;
+  els.lobbyRaceWizardBox?.classList.add("hidden");
+  els.btnLobbySaveRace?.classList.add("hidden");
+  mountRaceWizard(els.gamesRaceWizardHost);
+  renderLobbyModal();
+  openModal("modal-lobby");
+  startLobbyPolling();
+}
+
+function handleTurnResolvedNotifications(prevVictoryState, nextState, { fromPoll = false } = {}) {
+  if (nextState.timeline?.branch_name) {
+    state.preferredBranch = nextState.timeline.branch_name;
+  }
+  const battles = nextState.view.recent_replays?.length || 0;
+  const orderWarnings = (nextState.view.turn_log || []).filter(isOrderWarningLog);
+  const invasionWins = (nextState.view.turn_log || []).filter(isInvasionSuccessLog);
+  applyLoadedGame(nextState, true);
+  const nextVictoryState = nextState.game_status?.victory_state || "Playing";
+  if (
+    prevVictoryState === "Playing" &&
+    (nextVictoryState === "Victory" || nextVictoryState === "Defeat")
+  ) {
+    openVictoryModal({ focusVictoryTab: true });
+  }
+  if (orderWarnings.length > 0) {
+    if (state.activeTab !== "tech") {
+      state.unreadLogWarnings = orderWarnings.length;
+      syncTechWarnBadge();
+    }
+    if (orderWarnings.length === 1) {
+      toast(orderWarnings[0], true);
+    } else {
+      toast(
+        `Year ${nextState.view.year} — ${orderWarnings.length} alerts/warnings`,
+        true,
+        resolveLogEntryTarget(nextState, orderWarnings[0])
+      );
+    }
+  }
+  if (battles > 0) {
+    const r0 = nextState.view.recent_replays[0];
+    const locTarget = resolveBattleLocationTarget(nextState, r0);
+    const battleTitle =
+      battles === 1 && r0?.planet_name
+        ? `Year ${nextState.view.year} — Battle at ${r0.planet_name}!`
+        : `Year ${nextState.view.year} — ${battles} battle(s) fought!`;
+    const actions = [
+      {
+        actionId: "vcr",
+        label: "Open VCR",
+        primary: true,
+        title: "Watch tactical battle replay",
+        onClick: () =>
+          jumpToResolvedTarget({
+            kind: "vcr",
+            replayIdx: 0,
+            x: r0?.location_x,
+            y: r0?.location_y,
+            label: r0?.planet_name || "Watch Battle",
+          }),
+      },
+    ];
+    if (locTarget) {
+      actions.push({
+        actionId: "location",
+        label: `Go to ${locTarget.label}`,
+        primary: false,
+        title: `Center starmap on ${locTarget.label}`,
+        onClick: () => {
+          jumpToResolvedTarget(locTarget);
+          if (locTarget.kind === "coords") {
+            toast(`Centered map on ${locTarget.label}.`);
+          }
+        },
+      });
+    }
+    toast(battleTitle, false, null, { actions, durationMs: 6500 });
+  } else if (orderWarnings.length === 0 && invasionWins.length > 0) {
+    toast(
+      invasionWins.length === 1
+        ? invasionWins[0]
+        : `Year ${nextState.view.year} — ${invasionWins.length} colonies captured!`,
+      false,
+      resolveLogEntryTarget(nextState, invasionWins[0])
+    );
+  } else if (fromPoll && orderWarnings.length === 0) {
+    toast(`Turn resolved — welcome to Year ${nextState.view.year}.`);
+  }
+}
+
+async function handleForceTurn(btn) {
+  if (isServerBusy() || !state.gameState) return;
+  if (state.gameState.mode !== "multi" || !state.gameState.is_host) return;
+  if (!armTwoClickConfirm(btn, "Force?", 3500)) return;
+  if (state.replayActive) stopReplay(false);
+  const prevVictoryState = state.gameState.game_status?.victory_state || "Playing";
+  state.resolvingTurn = true;
+  if (els.btnEndTurn) els.btnEndTurn.disabled = true;
+  if (els.btnForceTurn) els.btnForceTurn.disabled = true;
+  if (els.btnMobForceTurn) els.btnMobForceTurn.disabled = true;
+  setSync("Resolving...", "dirty");
+  try {
+    await flushPendingOrders();
+    const res = await api.forceTurn(state.gameState.game_id);
+    if (res.state) {
+      closeModal("modal-mobile-menu");
+      handleTurnResolvedNotifications(prevVictoryState, res.state);
+    }
+  } catch (err) {
+    setSync("Error", "error");
+    toast(`Force turn failed: ${err.message}`, true);
+  } finally {
+    state.resolvingTurn = false;
+    if (els.btnEndTurn) els.btnEndTurn.disabled = false;
+    if (els.btnForceTurn) els.btnForceTurn.disabled = false;
+    if (els.btnMobForceTurn) els.btnMobForceTurn.disabled = false;
+  }
+}
+
+async function handleEndTurn() {
+  if (isServerBusy() || !state.gameState) return;
+  if (state.replayActive) stopReplay(false);
+  const prevVictoryState = state.gameState.game_status?.victory_state || "Playing";
+  const isMp = state.gameState.mode === "multi";
+  state.resolvingTurn = true;
+  els.btnEndTurn.disabled = true;
+  setSync(isMp ? "Submitting..." : "Resolving...", "dirty");
+  try {
+    await flushPendingOrders();
+    if (isMp) {
+      const wantSub = !state.gameState.viewer_submitted;
+      const res = await api.submitTurn(state.gameState.game_id, {
+        submitted: wantSub,
+        orders: wantSub ? state.gameState.staged_orders : undefined,
+      });
+      if (res.resolved && res.state) {
+        handleTurnResolvedNotifications(prevVictoryState, res.state);
+      } else {
+        const byEid = new Map(
+          (res.turn_status?.seats || []).map((s) => [s.empire_id, Boolean(s.submitted)])
+        );
+        for (const s of state.gameState.seats || []) {
+          s.submitted = byEid.get(s.empire_id) ?? false;
+        }
+        state.gameState.viewer_submitted = wantSub;
+        syncTimelineControls();
+        setSync("Synced", "");
+        toast(
+          wantSub
+            ? "Orders submitted — waiting for other players."
+            : "Submission withdrawn — you can continue editing orders."
+        );
+      }
+      return;
+    }
+
+    const nextState = await api.advanceTurn(
+      state.gameState.game_id,
+      state.gameState.staged_orders
+    );
+    handleTurnResolvedNotifications(prevVictoryState, nextState);
+  } catch (err) {
+    setSync("Error", "error");
+    toast(`Turn failed: ${err.message}`, true);
+  } finally {
+    state.resolvingTurn = false;
+    els.btnEndTurn.disabled = false;
+  }
+}
+
+function wireStaticControls() {
+  window.addEventListener("resize", () => {
+    syncToastBottom();
+    applyMobileSheetState();
+    const nowMobQ = isMobileQueueViewport();
+    if (nowMobQ !== state.lastMobileQueueViewport) {
+      state.lastMobileQueueViewport = nowMobQ;
+      if (state.gameState) renderCurrentInspector();
+    }
+  });
+  document.querySelectorAll(".dock-tab").forEach((btn) =>
+    btn.addEventListener("click", () => setTab(btn.dataset.tab))
+  );
+
+  document.querySelectorAll(".modal-close").forEach((btn) =>
+    btn.addEventListener("click", () => closeModal(btn.dataset.close))
+  );
+
+  document.querySelectorAll(".modal-backdrop").forEach((backdrop) =>
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop) closeModal(backdrop.id);
+    })
+  );
+
+  document.getElementById("btn-games-modal")?.addEventListener("click", async () => {
+    mountRaceWizard(els.gamesRaceWizardHost);
+    syncAuthUi();
+    await refreshSavedGamesList();
+    openModal("modal-games");
+  });
+
+  wireAuthAndAccountControls();
+  wireMpControls();
+
+  const syncNewPlanetCount = () => {
+    const sz = document.getElementById("new-game-size")?.value || "small";
+    const den = document.getElementById("new-game-density")?.value || "normal";
+    const preset = UNIVERSE_SIZE_PRESETS[sz];
+    const planetsInput = document.getElementById("new-game-planets");
+    if (preset && planetsInput) {
+      planetsInput.value = String(preset.counts[den] ?? preset.counts.normal);
+    }
+  };
+  document.getElementById("new-game-size")?.addEventListener("change", syncNewPlanetCount);
+  document.getElementById("new-game-density")?.addEventListener("change", syncNewPlanetCount);
+
+  document.getElementById("btn-create-game")?.addEventListener("click", () =>
+    runMutation(async () => {
+      await raceWizard.ensureFreshPreview();
+      if (!raceWizard.isRaceValid()) {
+        toast("Custom race exceeds 1,650 Advantage Point budget.", true);
+        return;
+      }
+      const name = document.getElementById("new-game-name").value.trim() || undefined;
+      const seedVal = document.getElementById("new-game-seed").value.trim();
+      const parsedSeed = seedVal ? Number(seedVal) : undefined;
+      const seed = Number.isFinite(parsedSeed) ? Math.max(0, Math.floor(parsedSeed)) : undefined;
+      const universe_size = document.getElementById("new-game-size")?.value || "small";
+      const universe_density = document.getElementById("new-game-density")?.value || "normal";
+      const name_theme = document.getElementById("new-game-name-theme")?.value || "astronomical";
+      const num_planets = Number(document.getElementById("new-game-planets").value || 96);
+      const num_empires = Number(document.getElementById("new-game-empires").value || 2);
+      const ai_difficulty = document.getElementById("new-game-ai-difficulty")?.value || "standard";
+      const race = raceWizard.getRaceConfig() || undefined;
+      try {
+        try { await flushPendingOrders(); } catch {}
+        const gs = await api.createGame({
+          name,
+          seed,
+          universe_size,
+          universe_density,
+          name_theme,
+          num_planets,
+          num_empires,
+          ai_difficulty,
+          race,
+        });
+        applyLoadedGame(gs, false);
+        closeModal("modal-games");
+        toast(
+          `Created "${gs.name}" (${Math.round(gs.view.width)}×${Math.round(gs.view.height)} ly, Seed ${gs.seed}).`
+        );
+      } catch (err) {
+        toast(err.message, true);
+      }
+    })
+  );
+
+  document.getElementById("btn-export-game")?.addEventListener("click", async () => {
+    if (!state.gameState || isServerBusy()) return;
+    try {
+      await flushPendingOrders();
+      const payload = await api.exportGame(state.gameState.game_id);
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `gaseous-orbs-${payload.name.replace(/\W+/g, "_")}-yr${payload.universe.year}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+
+  document.getElementById("input-import-game")?.addEventListener("change", (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    return runMutation(async () => {
+      try {
+        try { await flushPendingOrders(); } catch {}
+        const json = JSON.parse(await file.text());
+        const gs = await api.importGame(json);
+        applyLoadedGame(gs, false);
+        closeModal("modal-games");
+        toast(`Imported "${gs.name}".`);
+      } catch (err) {
+        toast(`Import failed: ${err.message}`, true);
+      } finally {
+        e.target.value = "";
+      }
+    });
+  });
+
+  document.getElementById("btn-tech-tree")?.addEventListener("click", () => {
+    if (!state.gameState) return;
+    techTree.open(state.gameState, state.catalog);
+    openModal("modal-tech");
+  });
+
+  document.getElementById("btn-reports")?.addEventListener("click", () => {
+    if (!state.gameState) return;
+    reports.open(state.gameState, state.catalog);
+    openModal("modal-reports");
+  });
+
+  document.getElementById("btn-designer")?.addEventListener("click", () => {
+    if (!state.gameState) return;
+    designer.open(state.gameState, state.catalog);
+    openModal("modal-designer");
+  });
+
+  document.getElementById("btn-vcr")?.addEventListener("click", () => {
+    openModal("modal-vcr");
+    vcrViewer.open(state.gameState?.view?.recent_replays || [], 0, state.catalog);
+  });
+
+  els.btnEndTurn?.addEventListener("click", handleEndTurn);
+  els.btnForceTurn?.addEventListener("click", () => handleForceTurn(els.btnForceTurn));
+  els.btnMobForceTurn?.addEventListener("click", () => handleForceTurn(els.btnMobForceTurn));
+
+  els.hudResearchField?.addEventListener("change", (e) => {
+    updateOrders((orders) => {
+      orders.research_field = e.target.value;
+    });
+  });
+
+  els.hudResearchPct?.addEventListener("input", (e) => {
+    const val = Number(e.target.value);
+    els.hudResearchPctVal.textContent = `${val}%`;
+    if (state.gameState) {
+      const orders = state.gameState.staged_orders || emptyOrders();
+      orders.research_pct = val;
+      state.gameState.staged_orders = orders;
+      renderHud();
+    }
+  });
+
+  els.hudResearchPct?.addEventListener("change", (e) => {
+    const val = Number(e.target.value);
+    updateOrders((orders) => {
+      orders.research_pct = val;
+    });
+  });
+
+  document.getElementById("btn-zoom-in")?.addEventListener("click", () => starmap.zoomBy(1.2));
+  document.getElementById("btn-zoom-out")?.addEventListener("click", () => starmap.zoomBy(0.83));
+  document.getElementById("btn-zoom-fit")?.addEventListener("click", () => starmap.fitGalaxy());
+
+  els.btnToggleScanners?.addEventListener("click", cycleScannerMode);
+
+  els.btnRulerMode?.addEventListener("click", () => {
+    const wasPlot = starmap.plotMode;
+    starmap.setRulerMode(!starmap.rulerMode);
+    syncMapModeButtons();
+    if (wasPlot && !starmap.plotMode) renderCurrentInspector();
+  });
+
+  els.mapOverlayMode?.addEventListener("change", (e) => {
+    starmap.setOverlayMode(e.target.value);
+  });
+
+  els.btnMapLayers?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const open = els.mapLayersPopover?.classList.contains("hidden");
+    els.mapLayersPopover?.classList.toggle("hidden", !open);
+    els.btnMapLayers?.setAttribute("aria-expanded", open ? "true" : "false");
+  });
+
+  const wireLayerCheckbox = (checkbox, key) => {
+    checkbox?.addEventListener("change", () => {
+      applyMapLayers({ ...state.mapLayers, [key]: Boolean(checkbox.checked) });
+    });
+  };
+  wireLayerCheckbox(els.layerMinefields, "minefields");
+  wireLayerCheckbox(els.layerFriendlyFleets, "friendlyFleets");
+  wireLayerCheckbox(els.layerEnemyFleets, "enemyFleets");
+  wireLayerCheckbox(els.layerPatrolZones, "patrolZones");
+
+  els.btnHudAlerts?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const opening = els.hudAlertsPopover?.classList.contains("hidden");
+    closeLayersPopover();
+    els.hudAlertsPopover?.classList.toggle("hidden", !opening);
+    els.btnHudAlerts?.setAttribute("aria-expanded", opening ? "true" : "false");
+    if (opening) renderAlertsContainers();
+  });
+
+  document.addEventListener("click", (e) => {
+    if (els.mapLayersPopover && !els.mapLayersPopover.classList.contains("hidden")) {
+      if (!e.target?.closest?.(".layers-menu-wrap")) closeLayersPopover();
+    }
+    if (els.hudAlertsPopover && !els.hudAlertsPopover.classList.contains("hidden")) {
+      if (!e.target?.closest?.(".hud-alerts-wrap")) closeAlertsPopover();
+    }
+  });
+
+  els.btnTextScale?.addEventListener("click", () => {
+    const idx = TEXT_SCALES.indexOf(state.textScale);
+    const next = TEXT_SCALES[(idx + 1) % TEXT_SCALES.length];
+    applyTextScale(next);
+  });
+
+  els.btnTheme?.addEventListener("click", () => {
+    const idx = THEMES.indexOf(state.theme);
+    const next = THEMES[(idx + 1) % THEMES.length];
+    applyTheme(next);
+  });
+
+  els.btnPlotMode?.addEventListener("click", () => {
+    if (state.selection.type !== "fleet" && state.gameState?.view?.owned_fleets?.[0]) {
+      state.selection = { type: "fleet", id: state.gameState.view.owned_fleets[0].id };
+      starmap.setSelection(state.selection);
+      setTab("fleet");
+    }
+    const nextPlot = !starmap.plotMode;
+    starmap.setPlotMode(nextPlot);
+    if (nextPlot && isMobileLayout()) state.mobileSheet = "closed";
+    syncMapModeButtons();
+    renderCurrentInspector();
+  });
+
+  // Mobile bottom nav, sheet controls, plot banner, and command menu
+  document.querySelectorAll("[data-mobile-nav]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.mobileNav;
+      if (target === "map") {
+        setMobileSheet("closed");
+        return;
+      }
+      if (state.activeTab !== target) {
+        setTab(target);
+      }
+      if (state.mobileSheet === "closed") {
+        setMobileSheet("half");
+      } else {
+        applyMobileSheetState();
+      }
+    })
+  );
+
+  els.btnSheetExpand?.addEventListener("click", () => {
+    setMobileSheet(state.mobileSheet === "full" ? "half" : "full");
+  });
+
+  document.getElementById("btn-sheet-close")?.addEventListener("click", () => {
+    setMobileSheet("closed");
+  });
+
+  const sheetHeaderEl = document.querySelector(".mobile-sheet-header");
+  let sheetSwipeStartY = null;
+  sheetHeaderEl?.addEventListener(
+    "touchstart",
+    (e) => {
+      sheetSwipeStartY = e.touches[0]?.clientY ?? null;
+    },
+    { passive: true }
+  );
+  sheetHeaderEl?.addEventListener(
+    "touchend",
+    (e) => {
+      if (sheetSwipeStartY == null) return;
+      const endY = e.changedTouches[0]?.clientY ?? sheetSwipeStartY;
+      const dy = endY - sheetSwipeStartY;
+      sheetSwipeStartY = null;
+      if (Math.abs(dy) < 24) return;
+      if (dy < 0) {
+        setMobileSheet(state.mobileSheet === "closed" ? "half" : "full");
+      } else {
+        setMobileSheet(state.mobileSheet === "full" ? "half" : "closed");
+      }
+    },
+    { passive: true }
+  );
+
+  document.getElementById("btn-mobile-plot-done")?.addEventListener("click", () => {
+    clearPlotMode();
+    if (isMobileLayout()) setMobileSheet("half");
+    renderCurrentInspector();
+  });
+
+  document.getElementById("btn-mobile-menu")?.addEventListener("click", () => {
+    renderHud();
+    openModal("modal-mobile-menu");
+  });
+
+  els.mobResearchField?.addEventListener("change", (e) => {
+    updateOrders((orders) => {
+      orders.research_field = e.target.value;
+    });
+  });
+
+  els.mobResearchPct?.addEventListener("input", (e) => {
+    const val = Number(e.target.value);
+    if (els.mobResearchPctVal) els.mobResearchPctVal.textContent = `${val}%`;
+    if (state.gameState) {
+      const orders = state.gameState.staged_orders || emptyOrders();
+      orders.research_pct = val;
+      state.gameState.staged_orders = orders;
+      renderHud();
+    }
+  });
+
+  els.mobResearchPct?.addEventListener("change", (e) => {
+    const val = Number(e.target.value);
+    updateOrders((orders) => {
+      orders.research_pct = val;
+    });
+  });
+
+  const bindMobMenuModal = (btnId, fn) => {
+    document.getElementById(btnId)?.addEventListener("click", () => {
+      closeModal("modal-mobile-menu");
+      fn();
+    });
+  };
+  bindMobMenuModal("btn-mob-tech-tree", () => {
+    if (!state.gameState) return;
+    techTree.open(state.gameState, state.catalog);
+    openModal("modal-tech");
+  });
+  bindMobMenuModal("btn-mob-reports", () => {
+    if (!state.gameState) return;
+    reports.open(state.gameState, state.catalog);
+    openModal("modal-reports");
+  });
+  bindMobMenuModal("btn-mob-scores", () => {
+    openVictoryModal();
+  });
+  bindMobMenuModal("btn-mob-designer", () => {
+    if (!state.gameState) return;
+    designer.open(state.gameState, state.catalog);
+    openModal("modal-designer");
+  });
+  bindMobMenuModal("btn-mob-vcr", () => {
+    openModal("modal-vcr");
+    vcrViewer.open(state.gameState?.view?.recent_replays || [], 0, state.catalog);
+  });
+  bindMobMenuModal("btn-mob-games", async () => {
+    mountRaceWizard(els.gamesRaceWizardHost);
+    syncAuthUi();
+    await refreshSavedGamesList();
+    openModal("modal-games");
+  });
+  document.getElementById("btn-mob-text-scale")?.addEventListener("click", () => {
+    const idx = TEXT_SCALES.indexOf(state.textScale);
+    const next = TEXT_SCALES[(idx + 1) % TEXT_SCALES.length];
+    applyTextScale(next);
+  });
+  document.getElementById("btn-mob-theme")?.addEventListener("click", () => {
+    const idx = THEMES.indexOf(state.theme);
+    const next = THEMES[(idx + 1) % THEMES.length];
+    applyTheme(next);
+  });
+
+  window.addEventListener("keydown", (e) => {
+    const active = document.activeElement;
+    const tag = active?.tagName;
+
+    if (e.key === "Escape") {
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") {
+        active.blur();
+      }
+      if (anyModalOpen()) {
+        const openModals = [...document.querySelectorAll(".modal-backdrop:not(.hidden)")];
+        if (
+          openModals.length > 1 &&
+          !document.getElementById("modal-vcr")?.classList.contains("hidden")
+        ) {
+          closeModal("modal-vcr");
+        } else {
+          openModals.forEach((m) => closeModal(m.id));
+        }
+        return;
+      }
+      if (els.hudAlertsPopover && !els.hudAlertsPopover.classList.contains("hidden")) {
+        closeAlertsPopover();
+        return;
+      }
+      if (!els.mapLayersPopover?.classList.contains("hidden")) {
+        closeLayersPopover();
+        return;
+      }
+      if (state.replayActive) {
+        exitReplay({ restoreOrigin: true });
+        return;
+      }
+      const changed = starmap.plotMode || starmap.rulerMode;
+      starmap.setPlotMode(false);
+      starmap.setRulerMode(false);
+      syncMapModeButtons();
+      if (changed) renderCurrentInspector();
+      return;
+    }
+
+    const isVcrScrubber = document.activeElement?.id === "vcr-scrubber";
+    if ((tag === "INPUT" && !isVcrScrubber) || tag === "SELECT" || tag === "TEXTAREA") return;
+
+    const vcrOpen = !document.getElementById("modal-vcr")?.classList.contains("hidden");
+    if (vcrOpen) {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (isVcrScrubber && (e.key === "ArrowLeft" || e.key === "ArrowRight")) return;
+      if (e.code === "Space") {
+        e.preventDefault();
+        if (!e.repeat) vcrViewer.togglePlay();
+      } else if ((e.key === "ArrowLeft" && e.shiftKey) || e.key === "[") {
+        e.preventDefault();
+        vcrViewer.jumpRound(-1);
+      } else if ((e.key === "ArrowRight" && e.shiftKey) || e.key === "]") {
+        e.preventDefault();
+        vcrViewer.jumpRound(1);
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        vcrViewer.stepBy(-1);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        vcrViewer.stepBy(1);
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        vcrViewer.stop();
+        vcrViewer.stepTo(0);
+      } else if (e.key === "End") {
+        e.preventDefault();
+        vcrViewer.stop();
+        vcrViewer.stepTo(Math.max(0, (vcrViewer.frames?.length || 1) - 1));
+      } else if (e.key === "r" || e.key === "R") {
+        e.preventDefault();
+        if (!e.repeat) vcrViewer.toggleRange();
+      }
+      return;
+    }
+    if (isVcrScrubber) return;
+
+    if (anyModalOpen()) return;
+
+    if ((e.code === "Space" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey)) {
+      if (tag === "BUTTON" || tag === "SUMMARY" || tag === "A") return;
+      e.preventDefault();
+      if (state.replayActive) {
+        state.replayPaused = !state.replayPaused;
+        syncTimelineControls();
+        if (!state.replayPaused) scheduleReplayTick();
+      } else {
+        handleEndTurn();
+      }
+      return;
+    }
+
+    if (e.key === "Enter" && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      handleEndTurn();
+      return;
+    }
+
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+    if (e.key === "d" || e.key === "D") {
+      if (state.gameState) {
+        designer.open(state.gameState, state.catalog);
+        openModal("modal-designer");
+      }
+    } else if (e.key === "t" || e.key === "T") {
+      if (state.gameState) {
+        techTree.open(state.gameState, state.catalog);
+        openModal("modal-tech");
+      }
+    } else if (e.key === "F3") {
+      e.preventDefault();
+      if (state.gameState) {
+        reports.open(state.gameState, state.catalog);
+        openModal("modal-reports");
+      }
+    } else if (e.key === "F10") {
+      e.preventDefault();
+      openVictoryModal();
+    } else if (e.key === "b" || e.key === "B") {
+      openModal("modal-vcr");
+      vcrViewer.open(state.gameState?.view?.recent_replays || [], 0, state.catalog);
+    } else if (e.key === "r" || e.key === "R") {
+      cycleScannerMode();
+    } else if (e.key === "m" || e.key === "M") {
+      els.btnRulerMode?.click();
+    } else if (e.key === "p" || e.key === "P") {
+      els.btnPlotMode?.click();
+    } else if (e.key === "/") {
+      e.preventDefault();
+      openJumpPicker();
+    } else if (e.key === "[" || e.key === "]") {
+      const owned = state.gameState?.view?.owned_planets || [];
+      if (!owned.length) return;
+      const curId = state.selection.type === "planet" ? state.selection.id : state.lastPlanetId;
+      const idx = owned.findIndex((p) => p.id === curId);
+      const step = e.key === "]" ? 1 : -1;
+      const next = owned[(Math.max(0, idx) + step + owned.length) % owned.length];
+      focusPlanet(next.id, { center: true, openSheetHalf: true });
+    } else if (e.key === "n" || e.key === "N") {
+      const gs = state.gameState;
+      const owned = gs?.view?.owned_fleets || [];
+      const idle = owned.filter((f) => isFleetIdle(gs, f));
+      const pool = idle.length ? idle : owned;
+      if (!pool.length) return;
+      const idx = pool.findIndex((f) => f.id === state.selection.id);
+      const next = pool[(idx + 1) % pool.length];
+      focusFleet(next.id, { center: true, openSheetHalf: true });
+    } else if (e.key === "c" || e.key === "C") {
+      const owned = state.gameState?.view?.owned_planets || [];
+      const hw = owned.find((p) => p.is_homeworld) || owned[0];
+      if (hw) focusPlanet(hw.id, { center: true, openSheetHalf: false });
+    }
+  });
+
+  let jumpFilter = "all";
+  let jumpActiveIdx = 0;
+
+  const getFilteredJumpItems = (query) => {
+    const view = state.gameState?.view;
+    if (!view) return { total: 0, shown: [] };
+    const q = String(query || "").trim().toLowerCase();
+    const ownSet = new Set((view.owned_planets || []).map((p) => p.id));
+    const all = [
+      ...(view.planet_reports || []).map((p) => ({
+        kind: "planet",
+        id: p.id,
+        name: p.name,
+        meta: ownSet.has(p.id) ? "Colony" : p.intel ? "Surveyed" : "Star",
+        x: p.x,
+        y: p.y,
+        rank: ownSet.has(p.id) ? 0 : p.intel ? 1 : 2,
+      })),
+      ...(view.owned_fleets || []).map((f) => ({
+        kind: "fleet",
+        id: f.id,
+        name: f.name,
+        meta: "Fleet",
+        x: f.x,
+        y: f.y,
+        rank: 0,
+      })),
+    ];
+    const matched = all
+      .filter((it) => {
+        if (jumpFilter === "colony" && it.meta !== "Colony") return false;
+        if (jumpFilter === "fleet" && it.kind !== "fleet") return false;
+        if (jumpFilter === "surveyed" && (it.kind !== "planet" || it.meta === "Star")) return false;
+        return !q || it.name.toLowerCase().includes(q);
+      })
+      .sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name));
+    return { total: matched.length, shown: matched.slice(0, 40) };
+  };
+
+  const renderJumpResults = (query, resetIdx = true) => {
+    const resEl = document.getElementById("jump-results");
+    const countEl = document.getElementById("jump-count");
+    if (!resEl || !state.gameState?.view) return [];
+    const { total, shown: items } = getFilteredJumpItems(query);
+    if (resetIdx) jumpActiveIdx = 0;
+    else if (items.length > 0) jumpActiveIdx = Math.max(0, Math.min(jumpActiveIdx, items.length - 1));
+    else jumpActiveIdx = 0;
+    if (countEl) {
+      countEl.textContent = total > items.length ? `Showing ${items.length} of ${total}` : `${total} match${total === 1 ? "" : "es"}`;
+    }
+
+    resEl.innerHTML = items.length
+      ? items
+          .map(
+            (it, idx) => `<button type="button" class="jump-row ${idx === jumpActiveIdx ? "active" : ""}" data-jump-pick="${idx}">
+              <span><strong>${escHtml(it.name)}</strong> <span class="muted small-note">(${escHtml(it.meta)})</span></span>
+              <span class="mono muted small-note">(${Math.round(it.x)}, ${Math.round(it.y)})</span>
+            </button>`
+          )
+          .join("")
+      : `<div class="muted">No planets or fleets match "${escHtml(query)}".</div>`;
+    resEl.querySelectorAll("[data-jump-pick]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const chosen = items[Number(btn.dataset.jumpPick)];
+        if (!chosen) return;
+        closeModal("modal-jump");
+        if (chosen.kind === "planet") focusPlanet(chosen.id, { center: true, openSheetHalf: true });
+        else focusFleet(chosen.id, { center: true, openSheetHalf: true });
+      })
+    );
+    return items;
+  };
+
+  function openJumpPicker() {
+    if (!state.gameState) return;
+    jumpFilter = "all";
+    jumpActiveIdx = 0;
+    document.querySelectorAll("[data-jump-filter]").forEach((b) =>
+      b.classList.toggle("active", b.dataset.jumpFilter === "all")
+    );
+    const inp = document.getElementById("jump-search-input");
+    if (inp) inp.value = "";
+    renderJumpResults("", true);
+    openModal("modal-jump");
+    setTimeout(() => inp?.focus(), 0);
+  }
+
+  els.hudVictoryBadge?.addEventListener("click", () => {
+    openVictoryModal({ focusVictoryTab: true });
+  });
+  els.hudVictoryBadge?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.code === "Space") {
+      e.preventDefault();
+      openVictoryModal({ focusVictoryTab: true });
+    }
+  });
+  els.btnTurnPrev?.addEventListener("click", () => {
+    const nav = getTimelineNav();
+    const pid = nav.prevTurnId ?? state.gameState?.timeline?.parent_turn_id;
+    if (pid) checkoutTurnId(pid);
+  });
+  els.btnTurnNext?.addEventListener("click", () => {
+    const nav = getTimelineNav();
+    const cid = nav.nextTurnId ?? state.gameState?.timeline?.child_turn_ids?.[0];
+    if (cid) checkoutTurnId(cid);
+  });
+  els.btnTimelineToggle?.addEventListener("click", async () => {
+    if (!state.gameState) return;
+    state.renamingBranch = null;
+    await refreshTimelineHistory();
+    renderTimelineModal();
+    openModal("modal-timeline");
+  });
+  els.btnJumpLatest?.addEventListener("click", () => {
+    const nav = getTimelineNav();
+    if (nav.latestTurnId) checkoutTurnId(nav.latestTurnId, { keepBranch: nav.activeBranch });
+  });
+  els.btnReplayPlay?.addEventListener("click", () => {
+    if (!state.replayActive) return;
+    state.replayPaused = !state.replayPaused;
+    syncTimelineControls();
+    if (!state.replayPaused) scheduleReplayTick();
+  });
+  els.btnReplayPrev?.addEventListener("click", () => {
+    const nav = getTimelineNav();
+    state.replayPaused = true;
+    if (nav.prevTurnId) checkoutTurnId(nav.prevTurnId, { keepReplay: true });
+    else syncTimelineControls();
+  });
+  els.btnReplayNext?.addEventListener("click", () => {
+    const nav = getTimelineNav();
+    state.replayPaused = true;
+    if (nav.nextTurnId) checkoutTurnId(nav.nextTurnId, { keepReplay: true });
+    else syncTimelineControls();
+  });
+  els.btnReplaySpeed?.addEventListener("click", () => {
+    state.replaySpeedMs = state.replaySpeedMs <= 400 ? 800 : 400;
+    syncTimelineControls();
+    if (state.replayActive && !state.replayPaused) scheduleReplayTick();
+  });
+  els.btnReplayStay?.addEventListener("click", () => stopReplay(true));
+  els.btnReplayExit?.addEventListener("click", () => exitReplay({ restoreOrigin: true }));
+
+  document.getElementById("btn-jump-picker")?.addEventListener("click", openJumpPicker);
+  document.querySelectorAll("[data-jump-filter]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      jumpFilter = btn.dataset.jumpFilter || "all";
+      document.querySelectorAll("[data-jump-filter]").forEach((b) =>
+        b.classList.toggle("active", b.dataset.jumpFilter === jumpFilter)
+      );
+      const inp = document.getElementById("jump-search-input");
+      renderJumpResults(inp?.value || "", true);
+      inp?.focus();
+    })
+  );
+  document.getElementById("jump-search-input")?.addEventListener("input", (e) => {
+    renderJumpResults(e.target.value, true);
+  });
+  document.getElementById("jump-search-input")?.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const inpVal = e.target.value || "";
+      const { shown } = getFilteredJumpItems(inpVal);
+      if (!shown.length) return;
+      jumpActiveIdx =
+        e.key === "ArrowDown"
+          ? (jumpActiveIdx + 1) % shown.length
+          : (jumpActiveIdx - 1 + shown.length) % shown.length;
+      renderJumpResults(inpVal, false);
+      const activeBtn = document.querySelector(`#jump-results [data-jump-pick='${jumpActiveIdx}']`);
+      activeBtn?.scrollIntoView({ block: "nearest" });
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const targetBtn =
+        document.querySelector(`#jump-results [data-jump-pick='${jumpActiveIdx}']`) ||
+        document.querySelector("#jump-results [data-jump-pick='0']");
+      targetBtn?.click();
+    }
+  });
+}
+
+async function copyTextWithFeedback(text, btn = null, label = "Token") {
+  if (!text) return;
+  let copied = false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    }
+  } catch {
+    copied = false;
+  }
+  if (!copied) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      copied = document.execCommand("copy");
+    } catch {
+      copied = false;
+    }
+    ta.remove();
+  }
+  if (btn && copied) {
+    const orig = btn.textContent;
+    btn.textContent = "Copied!";
+    setTimeout(() => {
+      if (btn.isConnected) btn.textContent = orig;
+    }, 1800);
+  }
+  const cleanLabel = String(label || "Token").trim() || "Token";
+  const lower = cleanLabel.toLowerCase();
+  toast(copied ? `${cleanLabel} copied to clipboard.` : `Select and copy the ${lower} manually.`, !copied);
+}
+
+function setAuthError(msg = "") {
+  if (!els.authErrorBanner) return;
+  const clean = String(msg || "").trim();
+  els.authErrorBanner.textContent = clean;
+  els.authErrorBanner.classList.toggle("hidden", !clean);
+}
+
+function syncAuthUi() {
+  const uname = state.authUser?.username || "";
+  if (els.btnAccount) {
+    els.btnAccount.textContent = uname || "Sign In";
+    els.btnAccount.title = uname
+      ? `Signed in as ${uname} — Manage Account & Token`
+      : "Sign In / Create Account";
+  }
+  if (els.btnMobAccount) {
+    els.btnMobAccount.textContent = uname ? `Account (${uname})` : "Account";
+  }
+  if (els.gamesAccountLabel) {
+    els.gamesAccountLabel.textContent = uname ? `Signed in as: ${uname}` : "Not signed in";
+  }
+  if (els.btnAuthClose) {
+    const canClose = Boolean(state.authUser) && state.authModalMode !== "created";
+    els.btnAuthClose.classList.toggle("hidden", !canClose);
+  }
+}
+
+function renderSavedAccountRows(container, { allowSignInCurrent = false } = {}) {
+  if (!container) return;
+  const saved = loadSavedAccounts();
+  if (!saved.length) {
+    container.innerHTML = `<div class="muted small-note">No saved accounts stored on this browser yet.</div>`;
+    return;
+  }
+  container.innerHTML = saved
+    .map((acc) => {
+      const isCurrent = Boolean(state.authToken && acc.token === state.authToken);
+      const masked = `${acc.token.slice(0, 10)}…${acc.token.slice(-4)}`;
+      return `<div class="saved-game-row">
+        <div class="account-row-meta">
+          <div><strong>${escHtml(acc.username)}</strong>${isCurrent ? ` <span class="badge badge-ok">Active</span>` : ""}</div>
+          <div class="mono muted" style="font-size:11.5px;">${escHtml(masked)}</div>
+        </div>
+        <div class="row-actions">
+          ${
+            !isCurrent || allowSignInCurrent
+              ? `<button class="btn btn-sm btn-primary" type="button" data-auth-pick="${escHtml(acc.token)}">${isCurrent ? "Use" : "Switch"}</button>`
+              : ""
+          }
+          <button class="btn btn-sm btn-danger" type="button" data-auth-forget="${escHtml(acc.token)}">Forget</button>
+        </div>
+      </div>`;
+    })
+    .join("");
+}
+
+function setAuthModalMode(mode, errorMsg = "") {
+  const saved = loadSavedAccounts();
+  const effective = mode === "choose" && saved.length === 0 ? "register" : mode;
+  state.authModalMode = effective;
+  setAuthError(errorMsg);
+
+  const isCreated = effective === "created";
+  els.authModeTabs?.classList.toggle("hidden", isCreated);
+  els.btnAuthTabChoose?.classList.toggle("hidden", saved.length === 0);
+  els.btnAuthTabChoose?.classList.toggle("active", effective === "choose");
+  els.btnAuthTabRegister?.classList.toggle("active", effective === "register");
+  els.btnAuthTabLogin?.classList.toggle("active", effective === "login");
+
+  els.authPanelChoose?.classList.toggle("hidden", effective !== "choose");
+  els.authPanelRegister?.classList.toggle("hidden", effective !== "register");
+  els.authPanelLogin?.classList.toggle("hidden", effective !== "login");
+  els.authPanelCreated?.classList.toggle("hidden", !isCreated);
+
+  if (els.authModalTitle) {
+    els.authModalTitle.textContent = isCreated
+      ? "Account Created"
+      : effective === "choose"
+      ? "Choose Account"
+      : "Sign In to Gaseous Orbs!";
+  }
+  syncAuthUi();
+
+  if (effective === "choose") {
+    renderSavedAccountRows(els.authSavedAccountsList, { allowSignInCurrent: true });
+  } else if (effective === "register") {
+    setTimeout(() => els.authRegisterUsername?.focus(), 0);
+  } else if (effective === "login") {
+    setTimeout(() => els.authLoginToken?.focus(), 0);
+  }
+}
+
+function openAuthModal(mode = "register", errorMsg = "") {
+  setAuthModalMode(mode, errorMsg);
+  openModal("modal-auth");
+}
+
+function renderAccountModal() {
+  if (els.accountCurrentUsername) {
+    els.accountCurrentUsername.textContent = state.authUser?.username || "—";
+  }
+  if (els.accountTokenDisplay) {
+    els.accountTokenDisplay.textContent =
+      state.accountTokenRevealed && state.authToken ? state.authToken : "••••••••••••••••••••••••••••";
+  }
+  if (els.btnAccountToggleToken) {
+    els.btnAccountToggleToken.textContent = state.accountTokenRevealed ? "Hide" : "Show";
+  }
+  renderSavedAccountRows(els.accountSavedList, { allowSignInCurrent: false });
+}
+
+function openAccountModal() {
+  if (!state.authUser) {
+    openAuthModal(loadSavedAccounts().length > 0 ? "choose" : "register");
+    return;
+  }
+  state.accountTokenRevealed = false;
+  renderAccountModal();
+  openModal("modal-account");
+}
+
+async function loadInitialGameForCurrentUser() {
+  if (!state.authUser) return;
+  const games = await api.listGames();
+  const lastId = Number(localStorage.getItem(lastGameStorageKey(state.authUser.id)));
+  const lastMatch = lastId ? games.find((g) => g.id === lastId) : null;
+  if (lastMatch) {
+    if (lastMatch.status === "lobby") {
+      await openLobbyModal(lastMatch.id);
+    } else {
+      applyLoadedGame(await api.getGame(lastMatch.id), false);
+    }
+    return;
+  }
+  const activeFirst = games.find((g) => g.status !== "lobby");
+  if (activeFirst) {
+    applyLoadedGame(await api.getGame(activeFirst.id), false);
+  } else if (games.length > 0) {
+    await openLobbyModal(games[0].id);
+  } else {
+    const gs = await api.createGame({
+      name: "Sol Frontier",
+      seed: 42,
+      num_planets: 28,
+      num_empires: 2,
+    });
+    applyLoadedGame(gs, false);
+  }
+}
+
+async function completeSignIn(user, token, { showCreatedScreen = false, skipInitialLoad = false } = {}) {
+  if (state.gameState && state.authToken && state.authToken !== token) {
+    try {
+      await flushPendingOrders();
+    } catch {
+      // Old session might be stale; do not block switching accounts
+    }
+  }
+  if (state.authToken !== token || !state.gameState) {
+    applyLoadedGame(null, false, { clearLastGame: false });
+  }
+  state.authUser = user;
+  state.authToken = token;
+  state.accountTokenRevealed = false;
+  setActiveAuthToken(token);
+  upsertSavedAccount({
+    id: user.id,
+    username: user.username,
+    token,
+    createdAt: user.created_at,
+  });
+
+  if (showCreatedScreen) {
+    if (els.authCreatedUsername) els.authCreatedUsername.textContent = user.username;
+    if (els.authCreatedTokenValue) els.authCreatedTokenValue.value = token;
+    closeModal("modal-account");
+    closeModal("modal-games");
+    openAuthModal("created");
+    return;
+  }
+
+  state.authModalMode = "login";
+  syncAuthUi();
+  if (skipInitialLoad) {
+    closeModal("modal-account");
+    closeModal("modal-auth");
+    closeModal("modal-games");
+    return;
+  }
+  try {
+    await loadInitialGameForCurrentUser();
+  } finally {
+    closeModal("modal-account");
+    closeModal("modal-auth");
+    closeModal("modal-games");
+  }
+}
+
+async function signInWithSavedToken(token, { fromModal = "auth" } = {}) {
+  if (state.authBusy) return;
+  state.authBusy = true;
+  try {
+    const { user } = await api.authMe(token);
+    await completeSignIn(user, token);
+    toast(`Signed in as ${user.username}.`);
+  } catch (err) {
+    if (err.status === 401) {
+      const msg = "That saved token was rejected by the server. Click Forget to remove it, or sign in with a valid token.";
+      if (fromModal === "account") {
+        closeModal("modal-account");
+      }
+      openAuthModal("choose", msg);
+    } else if (fromModal === "auth") {
+      setAuthError(err.message);
+    } else {
+      toast(err.message, true);
+    }
+  } finally {
+    state.authBusy = false;
+  }
+}
+
+async function signOutThisTab() {
+  stopMpPolling();
+  stopLobbyPolling();
+  state.lobbyState = null;
+  if (state.gameState && state.authToken) {
+    try {
+      await flushPendingOrders();
+    } catch {
+      // ignore flush failure on sign out
+    }
+  }
+  applyLoadedGame(null, false, { clearLastGame: false });
+  state.authUser = null;
+  state.authToken = null;
+  state.accountTokenRevealed = false;
+  setActiveAuthToken(null);
+  syncAuthUi();
+  for (const id of ["modal-account", "modal-games", "modal-lobby", "modal-tech", "modal-reports", "modal-designer", "modal-vcr", "modal-timeline", "modal-victory"]) {
+    closeModal(id);
+  }
+  openAuthModal(loadSavedAccounts().length > 0 ? "choose" : "register");
+}
+
+function wireMpControls() {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      if (state.gameState?.mode === "multi" && state.gameState?.status === "active") {
+        pollMpTurnStatus().catch(() => {});
+      }
+      if (state.lobbyState && !document.getElementById("modal-lobby")?.classList.contains("hidden")) {
+        pollLobbyState().catch(() => {});
+      }
+    }
+  });
+
+  els.btnCreateMpLobby?.addEventListener("click", () =>
+    runMutation(async () => {
+      const name = document.getElementById("new-game-name").value.trim() || undefined;
+      const seedVal = document.getElementById("new-game-seed").value.trim();
+      const parsedSeed = seedVal ? Number(seedVal) : undefined;
+      const seed = Number.isFinite(parsedSeed) ? Math.max(0, Math.floor(parsedSeed)) : undefined;
+      const universe_size = document.getElementById("new-game-size")?.value || "small";
+      const universe_density = document.getElementById("new-game-density")?.value || "normal";
+      const name_theme = document.getElementById("new-game-name-theme")?.value || "astronomical";
+      const num_planets = Number(document.getElementById("new-game-planets").value || 96);
+      const num_humans = Math.max(2, Math.min(16, Number(els.newMpHumans?.value || 2)));
+      const rawEmpires = Number(document.getElementById("new-game-empires").value || num_humans);
+      const num_empires = Math.max(num_humans, Math.min(16, rawEmpires));
+      const ai_difficulty = document.getElementById("new-game-ai-difficulty")?.value || "standard";
+      try {
+        try { await flushPendingOrders(); } catch {}
+        const lobby = await api.createLobby({
+          name,
+          seed,
+          universe_size,
+          universe_density,
+          name_theme,
+          num_planets,
+          num_humans,
+          num_empires,
+          ai_difficulty,
+        });
+        closeModal("modal-games");
+        state.lobbyState = lobby;
+        renderLobbyModal();
+        openModal("modal-lobby");
+        startLobbyPolling();
+        toast(`Lobby created! Invite code: ${lobby.invite_code}`);
+      } catch (err) {
+        toast(err.message, true);
+      }
+    })
+  );
+
+  els.btnJoinLobby?.addEventListener("click", () =>
+    runMutation(async () => {
+      const code = els.joinInviteCode?.value?.trim().toUpperCase() || "";
+      if (!code) {
+        toast("Enter an invite code to join.", true);
+        return;
+      }
+      try {
+        try { await flushPendingOrders(); } catch {}
+        const res = await api.joinLobby(code);
+        if (els.joinInviteCode) els.joinInviteCode.value = "";
+        closeModal("modal-games");
+        if (res.status === "active") {
+          const gs = await api.getGame(res.game_id);
+          applyLoadedGame(gs, false);
+          toast(`Joined active multiplayer sector "${gs.name}".`);
+        } else if (res.lobby) {
+          if (state.authUser) {
+            localStorage.setItem(lastGameStorageKey(state.authUser.id), String(res.lobby.game_id));
+          }
+          state.lobbyState = res.lobby;
+          renderLobbyModal();
+          openModal("modal-lobby");
+          startLobbyPolling();
+          toast(`Joined lobby "${res.lobby.name}" as Empire #${res.lobby.viewer_empire_id}.`);
+        }
+      } catch (err) {
+        toast(err.message, true);
+      }
+    })
+  );
+
+  els.btnLobbyCopyCode?.addEventListener("click", () => {
+    copyTextWithFeedback(state.lobbyState?.invite_code || "", els.btnLobbyCopyCode, "Invite code");
+  });
+
+  els.btnLobbyClose?.addEventListener("click", () => closeModal("modal-lobby"));
+
+  function enqueueLobbyMutation(fn) {
+    state.lobbyPendingOps += 1;
+    state.lobbyBusy = true;
+    if (els.btnLobbyStart) els.btnLobbyStart.disabled = true;
+    setLobbyError("");
+    const run = state.lobbyQueue.then(async () => {
+      try {
+        await fn();
+      } catch (err) {
+        setLobbyError(err.message);
+      } finally {
+        state.lobbyPendingOps = Math.max(0, state.lobbyPendingOps - 1);
+        state.lobbyBusy = state.lobbyPendingOps > 0;
+        if (state.lobbyPendingOps === 0) {
+          renderLobbyModal();
+        }
+      }
+    });
+    state.lobbyQueue = run.catch(() => {});
+    return run;
+  }
+
+  els.btnLobbyAddSeat?.addEventListener("click", () => {
+    const gameId = state.lobbyState?.game_id;
+    if (!gameId) return;
+    enqueueLobbyMutation(async () => {
+      state.lobbyState = await api.updateLobbySeat(gameId, {
+        action: "add",
+        is_human: false,
+        ai_difficulty: "standard",
+      });
+    });
+  });
+
+  els.lobbySeatsList?.addEventListener("click", (e) => {
+    const gameId = state.lobbyState?.game_id;
+    if (!gameId) return;
+    const toggleBtn = e.target.closest("[data-seat-toggle]");
+    const kickBtn = e.target.closest("[data-seat-kick]");
+    const removeBtn = e.target.closest("[data-seat-remove]");
+    if (!toggleBtn && !kickBtn && !removeBtn) return;
+
+    const payload = toggleBtn
+      ? {
+          action: "configure",
+          empire_id: Number(toggleBtn.dataset.seatToggle),
+          is_human: toggleBtn.dataset.nextHuman === "1",
+        }
+      : kickBtn
+        ? {
+            action: "configure",
+            empire_id: Number(kickBtn.dataset.seatKick),
+            kick: true,
+          }
+        : {
+            action: "remove",
+            empire_id: Number(removeBtn.dataset.seatRemove),
+          };
+    enqueueLobbyMutation(async () => {
+      state.lobbyState = await api.updateLobbySeat(gameId, payload);
+    });
+  });
+
+  els.lobbySeatsList?.addEventListener("change", (e) => {
+    const gameId = state.lobbyState?.game_id;
+    if (!gameId) return;
+    const diffSel = e.target.closest("[data-seat-diff]");
+    const teamSel = e.target.closest("[data-seat-team]");
+    if (!diffSel && !teamSel) return;
+
+    const payload = diffSel
+      ? {
+          action: "configure",
+          empire_id: Number(diffSel.dataset.seatDiff),
+          ai_difficulty: diffSel.value,
+        }
+      : {
+          action: "configure",
+          empire_id: Number(teamSel.dataset.seatTeam),
+          team_id: Number(teamSel.value),
+        };
+    enqueueLobbyMutation(async () => {
+      state.lobbyState = await api.updateLobbySeat(gameId, payload);
+    });
+  });
+
+  els.btnLobbyToggleRace?.addEventListener("click", () => {
+    if (!state.lobbyState) return;
+    state.lobbyRaceOpen = !state.lobbyRaceOpen;
+    if (state.lobbyRaceOpen) {
+      const seat = state.lobbyState.seats.find(
+        (s) => s.empire_id === state.lobbyState.viewer_empire_id
+      );
+      if (seat?.race) {
+        raceWizard.race = JSON.parse(JSON.stringify(seat.race));
+      } else if (raceWizard.presets?.length) {
+        const joat = raceWizard.presets.find((p) => p.prt === "Joat") || raceWizard.presets[0];
+        raceWizard.race = JSON.parse(JSON.stringify(joat));
+      }
+      mountRaceWizard(els.lobbyRaceWizardBox);
+      raceWizard.render();
+      raceWizard.refreshPreviewImmediate();
+      els.lobbyRaceWizardBox?.classList.remove("hidden");
+      els.btnLobbySaveRace?.classList.remove("hidden");
+      if (els.btnLobbyToggleRace) els.btnLobbyToggleRace.textContent = "Hide Editor";
+    } else {
+      els.lobbyRaceWizardBox?.classList.add("hidden");
+      els.btnLobbySaveRace?.classList.add("hidden");
+      mountRaceWizard(els.gamesRaceWizardHost);
+      if (els.btnLobbyToggleRace) els.btnLobbyToggleRace.textContent = "Customize Race";
+    }
+  });
+
+  els.btnLobbySaveRace?.addEventListener("click", async () => {
+    if (!state.lobbyState || state.lobbyBusy) return;
+    await raceWizard.ensureFreshPreview();
+    if (!raceWizard.isRaceValid()) {
+      setLobbyError("Custom race exceeds 1,650 Advantage Point budget.");
+      return;
+    }
+    state.lobbyBusy = true;
+    setLobbyError("");
+    try {
+      state.lobbyState = await api.updateLobbySeat(state.lobbyState.game_id, {
+        action: "self",
+        race: raceWizard.getRaceConfig(),
+      });
+      state.lobbyRaceOpen = false;
+      els.lobbyRaceWizardBox?.classList.add("hidden");
+      els.btnLobbySaveRace?.classList.add("hidden");
+      mountRaceWizard(els.gamesRaceWizardHost);
+      if (els.btnLobbyToggleRace) els.btnLobbyToggleRace.textContent = "Customize Race";
+      toast("Saved race to lobby.");
+    } catch (err) {
+      setLobbyError(err.message);
+    } finally {
+      state.lobbyBusy = false;
+      renderLobbyModal();
+    }
+  });
+
+  els.btnLobbyReady?.addEventListener("click", async () => {
+    if (!state.lobbyState || state.lobbyBusy) return;
+    const seat = state.lobbyState.seats.find(
+      (s) => s.empire_id === state.lobbyState.viewer_empire_id
+    );
+    const nextReady = !(seat?.ready);
+    state.lobbyBusy = true;
+    setLobbyError("");
+    try {
+      state.lobbyState = await api.updateLobbySeat(state.lobbyState.game_id, {
+        action: "self",
+        ready: nextReady,
+      });
+    } catch (err) {
+      setLobbyError(err.message);
+    } finally {
+      state.lobbyBusy = false;
+      renderLobbyModal();
+    }
+  });
+
+  els.btnLobbyStart?.addEventListener("click", async () => {
+    if (!state.lobbyState || state.lobbyBusy) return;
+    state.lobbyBusy = true;
+    setLobbyError("");
+    renderLobbyModal();
+    try {
+      const gs = await api.startLobby(state.lobbyState.game_id);
+      stopLobbyPolling();
+      state.lobbyState = null;
+      closeModal("modal-lobby");
+      applyLoadedGame(gs, false);
+      toast(`Started multiplayer sector "${gs.name}"!`);
+    } catch (err) {
+      setLobbyError(err.message);
+    } finally {
+      state.lobbyBusy = false;
+      renderLobbyModal();
+    }
+  });
+}
+
+function handleForgetSavedToken(token, source) {
+  removeSavedAccount(token);
+  if (state.authToken === token) {
+    toast("Removed from this browser's saved accounts (this tab stays signed in until you sign out).");
+  } else {
+    toast("Removed saved account from this browser.");
+  }
+  if (source === "account") {
+    renderAccountModal();
+  } else {
+    const rem = loadSavedAccounts();
+    setAuthModalMode(rem.length > 0 ? "choose" : "register");
+  }
+}
+
+function wireAuthAndAccountControls() {
+  els.btnAccount?.addEventListener("click", openAccountModal);
+  els.btnMobAccount?.addEventListener("click", () => {
+    closeModal("modal-mobile-menu");
+    openAccountModal();
+  });
+  els.btnGamesSwitchAccount?.addEventListener("click", () => {
+    closeModal("modal-games");
+    openAccountModal();
+  });
+
+  els.btnAuthTabChoose?.addEventListener("click", () => setAuthModalMode("choose"));
+  els.btnAuthTabRegister?.addEventListener("click", () => setAuthModalMode("register"));
+  els.btnAuthTabLogin?.addEventListener("click", () => setAuthModalMode("login"));
+
+  els.authRegisterForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (state.authBusy) return;
+    const username = els.authRegisterUsername?.value?.trim() || "";
+    if (!username) return;
+    state.authBusy = true;
+    if (els.btnAuthRegisterSubmit) els.btnAuthRegisterSubmit.disabled = true;
+    setAuthError("");
+    try {
+      const res = await api.authRegister(username);
+      if (els.authRegisterUsername) els.authRegisterUsername.value = "";
+      await completeSignIn(res.user, res.token, { showCreatedScreen: true });
+    } catch (err) {
+      setAuthError(err.message);
+    } finally {
+      state.authBusy = false;
+      if (els.btnAuthRegisterSubmit) els.btnAuthRegisterSubmit.disabled = false;
+    }
+  });
+
+  els.authLoginForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (state.authBusy) return;
+    const token = els.authLoginToken?.value?.trim() || "";
+    if (!token) return;
+    state.authBusy = true;
+    if (els.btnAuthLoginSubmit) els.btnAuthLoginSubmit.disabled = true;
+    setAuthError("");
+    try {
+      const res = await api.authLogin(token);
+      if (els.authLoginToken) els.authLoginToken.value = "";
+      await completeSignIn(res.user, token);
+      toast(`Signed in as ${res.user.username}.`);
+    } catch (err) {
+      setAuthError(err.message);
+    } finally {
+      state.authBusy = false;
+      if (els.btnAuthLoginSubmit) els.btnAuthLoginSubmit.disabled = false;
+    }
+  });
+
+  els.btnAuthCopyCreatedToken?.addEventListener("click", () => {
+    copyTextWithFeedback(els.authCreatedTokenValue?.value || state.authToken, els.btnAuthCopyCreatedToken);
+  });
+
+  els.btnAuthContinue?.addEventListener("click", async () => {
+    if (state.authBusy || !state.authUser) return;
+    state.authBusy = true;
+    if (els.btnAuthContinue) els.btnAuthContinue.disabled = true;
+    try {
+      state.authModalMode = "register";
+      syncAuthUi();
+      closeModal("modal-auth");
+      await loadInitialGameForCurrentUser();
+    } catch (err) {
+      toast(`Failed to load sector: ${err.message}`, true);
+    } finally {
+      state.authBusy = false;
+      if (els.btnAuthContinue) els.btnAuthContinue.disabled = false;
+    }
+  });
+
+  els.authSavedAccountsList?.addEventListener("click", (e) => {
+    const pickBtn = e.target.closest("[data-auth-pick]");
+    if (pickBtn) {
+      signInWithSavedToken(pickBtn.dataset.authPick, { fromModal: "auth" });
+      return;
+    }
+    const forgetBtn = e.target.closest("[data-auth-forget]");
+    if (forgetBtn) {
+      handleForgetSavedToken(forgetBtn.dataset.authForget, "auth");
+    }
+  });
+
+  els.accountSavedList?.addEventListener("click", (e) => {
+    const pickBtn = e.target.closest("[data-auth-pick]");
+    if (pickBtn) {
+      signInWithSavedToken(pickBtn.dataset.authPick, { fromModal: "account" });
+      return;
+    }
+    const forgetBtn = e.target.closest("[data-auth-forget]");
+    if (forgetBtn) {
+      handleForgetSavedToken(forgetBtn.dataset.authForget, "account");
+    }
+  });
+
+  els.btnAccountToggleToken?.addEventListener("click", () => {
+    state.accountTokenRevealed = !state.accountTokenRevealed;
+    renderAccountModal();
+  });
+
+  els.btnAccountCopyToken?.addEventListener("click", () => {
+    copyTextWithFeedback(state.authToken, els.btnAccountCopyToken);
+  });
+
+  els.btnAccountAddRegister?.addEventListener("click", () => {
+    closeModal("modal-account");
+    openAuthModal("register");
+  });
+
+  els.btnAccountAddLogin?.addEventListener("click", () => {
+    closeModal("modal-account");
+    openAuthModal("login");
+  });
+
+  els.btnAccountSignout?.addEventListener("click", signOutThisTab);
+}
+
+async function bootAuth() {
+  syncAuthUi();
+  const tabToken = getActiveAuthToken();
+  if (tabToken) {
+    try {
+      const { user } = await api.authMe(tabToken);
+      await completeSignIn(user, tabToken);
+      return;
+    } catch (err) {
+      setActiveAuthToken(null);
+      if (err.status === 401) {
+        const saved = loadSavedAccounts();
+        openAuthModal(
+          saved.length > 0 ? "choose" : "login",
+          "Your previous session token was rejected or expired. Pick an account, forget it, or sign in again."
+        );
+        return;
+      }
+      throw err;
+    }
+  }
+
+  const saved = loadSavedAccounts();
+  if (saved.length === 0) {
+    openAuthModal("register");
+    return;
+  }
+  if (saved.length === 1) {
+    try {
+      const { user } = await api.authMe(saved[0].token);
+      await completeSignIn(user, saved[0].token);
+      return;
+    } catch (err) {
+      if (err.status === 401) {
+        openAuthModal(
+          "choose",
+          `Saved token for "${saved[0].username}" is no longer valid on this server. Click Forget or sign in with a valid token.`
+        );
+        return;
+      }
+      throw err;
+    }
+  }
+
+  openAuthModal("choose");
+}
+
+async function boot() {
+  state.lastMobileQueueViewport = isMobileQueueViewport();
+  applyTextScale(state.textScale);
+  applyTheme(state.theme);
+  applyScannerMode(state.scannerMode);
+  applyMapLayers(state.mapLayers);
+  starmap.setMinimapCanvas(document.getElementById("starmap-minimap"));
+  window.addEventListener("resize", syncToastBottom);
+  wireStaticControls();
+  try {
+    state.catalog = await api.catalog();
+    raceWizard.setCatalog(state.catalog);
+    await bootAuth();
+  } catch (err) {
+    toast(`Startup failed: ${err.message}`, true);
+  }
+}
+
+boot();

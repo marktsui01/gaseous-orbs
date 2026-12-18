@@ -1,0 +1,1910 @@
+{
+  "format": "stars-reimagined-save-v1",
+  "human_empire_id": 1,
+  "name": "M3: Endgame Siege to Victory",
+  "staged_orders": {
+    "delete_designs": [],
+    "fleet_battle_plans": {},
+    "fleet_ops": [],
+    "fleet_renames": {},
+    "fleet_repeat_orders": {},
+    "fleet_waypoints": {},
+    "new_designs": [],
+    "next_research": null,
+    "planet_packet_orders": {},
+    "planet_queues": {},
+    "planet_routes": {},
+    "research_field": null,
+    "research_pct": null
+  },
+  "universe": {
+    "empires": {
+      "1": {
+        "designs": [
+          {
+            "hull": "Scout",
+            "id": 1,
+            "name": "Long Range Scout",
+            "slots": [
+              {
+                "component": "QuickJump5",
+                "count": 1,
+                "slot_index": 0
+              },
+              {
+                "component": "RhinoScanner",
+                "count": 1,
+                "slot_index": 1
+              }
+            ]
+          },
+          {
+            "hull": "ColonyShip",
+            "id": 2,
+            "name": "Santa Maria",
+            "slots": [
+              {
+                "component": "QuickJump5",
+                "count": 1,
+                "slot_index": 0
+              },
+              {
+                "component": "ColonyModule",
+                "count": 1,
+                "slot_index": 1
+              }
+            ]
+          },
+          {
+            "hull": "MediumFreighter",
+            "id": 3,
+            "name": "Medium Freighter",
+            "slots": [
+              {
+                "component": "QuickJump5",
+                "count": 1,
+                "slot_index": 0
+              },
+              {
+                "component": "BatScanner",
+                "count": 1,
+                "slot_index": 1
+              },
+              {
+                "component": "MoleSkinShield",
+                "count": 1,
+                "slot_index": 2
+              }
+            ]
+          },
+          {
+            "hull": "OrbitalStarbase",
+            "id": 4,
+            "name": "Starbase Alpha",
+            "slots": [
+              {
+                "component": "Laser",
+                "count": 4,
+                "slot_index": 0
+              },
+              {
+                "component": "MoleSkinShield",
+                "count": 4,
+                "slot_index": 4
+              }
+            ]
+          },
+          {
+            "hull": "OrbitalStarbase",
+            "id": 9,
+            "name": "Empire Fortress",
+            "slots": [
+              {
+                "component": "HeavyBlaster",
+                "count": 4,
+                "slot_index": 0
+              },
+              {
+                "component": "JihadMissile",
+                "count": 4,
+                "slot_index": 1
+              },
+              {
+                "component": "WolverineShield",
+                "count": 4,
+                "slot_index": 4
+              },
+              {
+                "component": "OrganicArmor",
+                "count": 4,
+                "slot_index": 5
+              },
+              {
+                "component": "DolphinScanner",
+                "count": 1,
+                "slot_index": 8
+              },
+              {
+                "component": "SuperDriver7",
+                "count": 1,
+                "slot_index": 10
+              }
+            ]
+          },
+          {
+            "hull": "Battleship",
+            "id": 10,
+            "name": "Sovereign Battleship",
+            "slots": [
+              {
+                "component": "TransGalacticSuperScoop",
+                "count": 4,
+                "slot_index": 0
+              },
+              {
+                "component": "HeavyBlaster",
+                "count": 4,
+                "slot_index": 1
+              },
+              {
+                "component": "DeltaTorpedo",
+                "count": 4,
+                "slot_index": 2
+              },
+              {
+                "component": "WolverineShield",
+                "count": 4,
+                "slot_index": 5
+              },
+              {
+                "component": "SuperComputer",
+                "count": 3,
+                "slot_index": 8
+              },
+              {
+                "component": "TachyonDetector",
+                "count": 2,
+                "slot_index": 9
+              }
+            ]
+          },
+          {
+            "hull": "Bomber",
+            "id": 11,
+            "name": "Smart Siege Bomber",
+            "slots": [
+              {
+                "component": "TransGalacticSuperScoop",
+                "count": 1,
+                "slot_index": 0
+              },
+              {
+                "component": "SmartBomb",
+                "count": 2,
+                "slot_index": 1
+              },
+              {
+                "component": "SmartBomb",
+                "count": 2,
+                "slot_index": 2
+              },
+              {
+                "component": "WolverineShield",
+                "count": 2,
+                "slot_index": 3
+              },
+              {
+                "component": "DolphinScanner",
+                "count": 1,
+                "slot_index": 4
+              }
+            ]
+          }
+        ],
+        "id": 1,
+        "name": "Terran Republic",
+        "next_research": "SameField",
+        "planet_intel": {
+          "0": {
+            "concentrations": {
+              "boranium": 65,
+              "germanium": 65,
+              "ironium": 65
+            },
+            "defenses": 45,
+            "estimated_pop": 260000,
+            "habitability": 100,
+            "has_starbase": true,
+            "last_seen_year": 2520,
+            "owner": 1,
+            "planet_id": 0,
+            "surface": {
+              "boranium": 1200,
+              "germanium": 1100,
+              "ironium": 1500
+            }
+          },
+          "1": {
+            "concentrations": {
+              "boranium": 69,
+              "germanium": 84,
+              "ironium": 64
+            },
+            "defenses": 0,
+            "estimated_pop": null,
+            "habitability": 30,
+            "has_starbase": false,
+            "last_seen_year": 2520,
+            "owner": null,
+            "planet_id": 1,
+            "surface": {
+              "boranium": 193,
+              "germanium": 112,
+              "ironium": 217
+            }
+          },
+          "10": {
+            "concentrations": {
+              "boranium": 20,
+              "germanium": 32,
+              "ironium": 77
+            },
+            "defenses": 0,
+            "estimated_pop": null,
+            "habitability": 28,
+            "has_starbase": false,
+            "last_seen_year": 2520,
+            "owner": null,
+            "planet_id": 10,
+            "surface": {
+              "boranium": 205,
+              "germanium": 64,
+              "ironium": 140
+            }
+          },
+          "11": {
+            "concentrations": {
+              "boranium": 68,
+              "germanium": 64,
+              "ironium": 66
+            },
+            "defenses": 45,
+            "estimated_pop": 260000,
+            "habitability": 70,
+            "has_starbase": true,
+            "last_seen_year": 2520,
+            "owner": 1,
+            "planet_id": 11,
+            "surface": {
+              "boranium": 1200,
+              "germanium": 1100,
+              "ironium": 1500
+            }
+          },
+          "12": {
+            "concentrations": {
+              "boranium": 85,
+              "germanium": 82,
+              "ironium": 41
+            },
+            "defenses": 0,
+            "estimated_pop": null,
+            "habitability": 12,
+            "has_starbase": false,
+            "last_seen_year": 2520,
+            "owner": null,
+            "planet_id": 12,
+            "surface": {
+              "boranium": 108,
+              "germanium": 154,
+              "ironium": 148
+            }
+          },
+          "13": {
+            "concentrations": {
+              "boranium": 79,
+              "germanium": 59,
+              "ironium": 90
+            },
+            "defenses": 45,
+            "estimated_pop": 260000,
+            "habitability": 22,
+            "has_starbase": true,
+            "last_seen_year": 2520,
+            "owner": 1,
+            "planet_id": 13,
+            "surface": {
+              "boranium": 1200,
+              "germanium": 1100,
+              "ironium": 1500
+            }
+          },
+          "15": {
+            "concentrations": {
+              "boranium": 71,
+              "germanium": 27,
+              "ironium": 44
+            },
+            "defenses": 0,
+            "estimated_pop": null,
+            "habitability": 14,
+            "has_starbase": false,
+            "last_seen_year": 2520,
+            "owner": null,
+            "planet_id": 15,
+            "surface": {
+              "boranium": 181,
+              "germanium": 147,
+              "ironium": 119
+            }
+          },
+          "17": {
+            "concentrations": {
+              "boranium": 91,
+              "germanium": 75,
+              "ironium": 85
+            },
+            "defenses": 30,
+            "estimated_pop": 180000,
+            "habitability": 18,
+            "has_starbase": true,
+            "last_seen_year": 2520,
+            "owner": 2,
+            "planet_id": 17,
+            "surface": {
+              "boranium": 800,
+              "germanium": 700,
+              "ironium": 900
+            }
+          },
+          "18": {
+            "concentrations": {
+              "boranium": 54,
+              "germanium": 56,
+              "ironium": 26
+            },
+            "defenses": 45,
+            "estimated_pop": 260000,
+            "habitability": 48,
+            "has_starbase": true,
+            "last_seen_year": 2520,
+            "owner": 1,
+            "planet_id": 18,
+            "surface": {
+              "boranium": 1200,
+              "germanium": 1100,
+              "ironium": 1500
+            }
+          },
+          "19": {
+            "concentrations": {
+              "boranium": 67,
+              "germanium": 54,
+              "ironium": 72
+            },
+            "defenses": 0,
+            "estimated_pop": null,
+            "habitability": 9,
+            "has_starbase": false,
+            "last_seen_year": 2520,
+            "owner": null,
+            "planet_id": 19,
+            "surface": {
+              "boranium": 93,
+              "germanium": 42,
+              "ironium": 158
+            }
+          },
+          "3": {
+            "concentrations": {
+              "boranium": 82,
+              "germanium": 26,
+              "ironium": 93
+            },
+            "defenses": 0,
+            "estimated_pop": null,
+            "habitability": 55,
+            "has_starbase": false,
+            "last_seen_year": 2520,
+            "owner": null,
+            "planet_id": 3,
+            "surface": {
+              "boranium": 157,
+              "germanium": 214,
+              "ironium": 178
+            }
+          },
+          "4": {
+            "concentrations": {
+              "boranium": 56,
+              "germanium": 69,
+              "ironium": 59
+            },
+            "defenses": 0,
+            "estimated_pop": null,
+            "habitability": 32,
+            "has_starbase": false,
+            "last_seen_year": 2520,
+            "owner": null,
+            "planet_id": 4,
+            "surface": {
+              "boranium": 201,
+              "germanium": 71,
+              "ironium": 182
+            }
+          },
+          "6": {
+            "concentrations": {
+              "boranium": 17,
+              "germanium": 39,
+              "ironium": 81
+            },
+            "defenses": 0,
+            "estimated_pop": null,
+            "habitability": 45,
+            "has_starbase": false,
+            "last_seen_year": 2520,
+            "owner": null,
+            "planet_id": 6,
+            "surface": {
+              "boranium": 41,
+              "germanium": 175,
+              "ironium": 57
+            }
+          },
+          "7": {
+            "concentrations": {
+              "boranium": 20,
+              "germanium": 52,
+              "ironium": 20
+            },
+            "defenses": 45,
+            "estimated_pop": 260000,
+            "habitability": 36,
+            "has_starbase": true,
+            "last_seen_year": 2520,
+            "owner": 1,
+            "planet_id": 7,
+            "surface": {
+              "boranium": 1200,
+              "germanium": 1100,
+              "ironium": 1500
+            }
+          },
+          "8": {
+            "concentrations": {
+              "boranium": 68,
+              "germanium": 74,
+              "ironium": 44
+            },
+            "defenses": 0,
+            "estimated_pop": null,
+            "habitability": 46,
+            "has_starbase": false,
+            "last_seen_year": 2520,
+            "owner": null,
+            "planet_id": 8,
+            "surface": {
+              "boranium": 95,
+              "germanium": 45,
+              "ironium": 54
+            }
+          },
+          "9": {
+            "concentrations": {
+              "boranium": 40,
+              "germanium": 45,
+              "ironium": 37
+            },
+            "defenses": 0,
+            "estimated_pop": null,
+            "habitability": 71,
+            "has_starbase": false,
+            "last_seen_year": 2520,
+            "owner": null,
+            "planet_id": 9,
+            "surface": {
+              "boranium": 170,
+              "germanium": 195,
+              "ironium": 52
+            }
+          }
+        },
+        "research_field": "Weapons",
+        "research_invested": 0,
+        "research_pct": 25,
+        "research_progress": {},
+        "seen_designs": {},
+        "tech": {
+          "biotechnology": 10,
+          "construction": 14,
+          "electronics": 12,
+          "energy": 12,
+          "propulsion": 12,
+          "weapons": 16
+        }
+      },
+      "2": {
+        "designs": [
+          {
+            "hull": "Scout",
+            "id": 5,
+            "name": "Long Range Scout",
+            "slots": [
+              {
+                "component": "QuickJump5",
+                "count": 1,
+                "slot_index": 0
+              },
+              {
+                "component": "RhinoScanner",
+                "count": 1,
+                "slot_index": 1
+              }
+            ]
+          },
+          {
+            "hull": "ColonyShip",
+            "id": 6,
+            "name": "Santa Maria",
+            "slots": [
+              {
+                "component": "QuickJump5",
+                "count": 1,
+                "slot_index": 0
+              },
+              {
+                "component": "ColonyModule",
+                "count": 1,
+                "slot_index": 1
+              }
+            ]
+          },
+          {
+            "hull": "MediumFreighter",
+            "id": 7,
+            "name": "Medium Freighter",
+            "slots": [
+              {
+                "component": "QuickJump5",
+                "count": 1,
+                "slot_index": 0
+              },
+              {
+                "component": "BatScanner",
+                "count": 1,
+                "slot_index": 1
+              },
+              {
+                "component": "MoleSkinShield",
+                "count": 1,
+                "slot_index": 2
+              }
+            ]
+          },
+          {
+            "hull": "OrbitalStarbase",
+            "id": 8,
+            "name": "Starbase Alpha",
+            "slots": [
+              {
+                "component": "Laser",
+                "count": 4,
+                "slot_index": 0
+              },
+              {
+                "component": "MoleSkinShield",
+                "count": 4,
+                "slot_index": 4
+              }
+            ]
+          },
+          {
+            "hull": "OrbitalStarbase",
+            "id": 12,
+            "name": "Syndicate Citadel",
+            "slots": [
+              {
+                "component": "HeavyBlaster",
+                "count": 4,
+                "slot_index": 0
+              },
+              {
+                "component": "WolverineShield",
+                "count": 4,
+                "slot_index": 4
+              },
+              {
+                "component": "MoleScanner",
+                "count": 1,
+                "slot_index": 8
+              }
+            ]
+          },
+          {
+            "hull": "Cruiser",
+            "id": 13,
+            "name": "Defender Cruiser",
+            "slots": [
+              {
+                "component": "TransGalacticScoop",
+                "count": 2,
+                "slot_index": 0
+              },
+              {
+                "component": "HeavyBlaster",
+                "count": 3,
+                "slot_index": 1
+              },
+              {
+                "component": "BetaTorpedo",
+                "count": 3,
+                "slot_index": 2
+              },
+              {
+                "component": "WolverineShield",
+                "count": 3,
+                "slot_index": 3
+              },
+              {
+                "component": "SuperComputer",
+                "count": 2,
+                "slot_index": 5
+              }
+            ]
+          }
+        ],
+        "id": 2,
+        "name": "AI Syndicate 1",
+        "next_research": "SameField",
+        "planet_intel": {
+          "1": {
+            "concentrations": {
+              "boranium": 69,
+              "germanium": 84,
+              "ironium": 64
+            },
+            "defenses": 0,
+            "estimated_pop": null,
+            "habitability": 30,
+            "has_starbase": false,
+            "last_seen_year": 2520,
+            "owner": null,
+            "planet_id": 1,
+            "surface": {
+              "boranium": 193,
+              "germanium": 112,
+              "ironium": 217
+            }
+          },
+          "10": {
+            "concentrations": {
+              "boranium": 20,
+              "germanium": 32,
+              "ironium": 77
+            },
+            "defenses": 0,
+            "estimated_pop": null,
+            "habitability": 28,
+            "has_starbase": false,
+            "last_seen_year": 2520,
+            "owner": null,
+            "planet_id": 10,
+            "surface": {
+              "boranium": 205,
+              "germanium": 64,
+              "ironium": 140
+            }
+          },
+          "11": {
+            "concentrations": {
+              "boranium": 68,
+              "germanium": 64,
+              "ironium": 66
+            },
+            "defenses": 45,
+            "estimated_pop": 260000,
+            "habitability": 70,
+            "has_starbase": true,
+            "last_seen_year": 2520,
+            "owner": 1,
+            "planet_id": 11,
+            "surface": {
+              "boranium": 1200,
+              "germanium": 1100,
+              "ironium": 1500
+            }
+          },
+          "12": {
+            "concentrations": {
+              "boranium": 85,
+              "germanium": 82,
+              "ironium": 41
+            },
+            "defenses": 0,
+            "estimated_pop": null,
+            "habitability": 12,
+            "has_starbase": false,
+            "last_seen_year": 2520,
+            "owner": null,
+            "planet_id": 12,
+            "surface": {
+              "boranium": 108,
+              "germanium": 154,
+              "ironium": 148
+            }
+          },
+          "14": {
+            "concentrations": {
+              "boranium": 61,
+              "germanium": 40,
+              "ironium": 40
+            },
+            "defenses": 0,
+            "estimated_pop": null,
+            "habitability": 51,
+            "has_starbase": false,
+            "last_seen_year": 2520,
+            "owner": null,
+            "planet_id": 14,
+            "surface": {
+              "boranium": 55,
+              "germanium": 121,
+              "ironium": 218
+            }
+          },
+          "16": {
+            "concentrations": {
+              "boranium": 66,
+              "germanium": 22,
+              "ironium": 80
+            },
+            "defenses": 30,
+            "estimated_pop": 180000,
+            "habitability": 22,
+            "has_starbase": true,
+            "last_seen_year": 2520,
+            "owner": 2,
+            "planet_id": 16,
+            "surface": {
+              "boranium": 800,
+              "germanium": 700,
+              "ironium": 900
+            }
+          },
+          "17": {
+            "concentrations": {
+              "boranium": 91,
+              "germanium": 75,
+              "ironium": 85
+            },
+            "defenses": 30,
+            "estimated_pop": 180000,
+            "habitability": 18,
+            "has_starbase": true,
+            "last_seen_year": 2520,
+            "owner": 2,
+            "planet_id": 17,
+            "surface": {
+              "boranium": 800,
+              "germanium": 700,
+              "ironium": 900
+            }
+          },
+          "18": {
+            "concentrations": {
+              "boranium": 54,
+              "germanium": 56,
+              "ironium": 26
+            },
+            "defenses": 45,
+            "estimated_pop": 260000,
+            "habitability": 48,
+            "has_starbase": true,
+            "last_seen_year": 2520,
+            "owner": 1,
+            "planet_id": 18,
+            "surface": {
+              "boranium": 1200,
+              "germanium": 1100,
+              "ironium": 1500
+            }
+          },
+          "19": {
+            "concentrations": {
+              "boranium": 67,
+              "germanium": 54,
+              "ironium": 72
+            },
+            "defenses": 0,
+            "estimated_pop": null,
+            "habitability": 9,
+            "has_starbase": false,
+            "last_seen_year": 2520,
+            "owner": null,
+            "planet_id": 19,
+            "surface": {
+              "boranium": 93,
+              "germanium": 42,
+              "ironium": 158
+            }
+          },
+          "3": {
+            "concentrations": {
+              "boranium": 82,
+              "germanium": 26,
+              "ironium": 93
+            },
+            "defenses": 0,
+            "estimated_pop": null,
+            "habitability": 55,
+            "has_starbase": false,
+            "last_seen_year": 2520,
+            "owner": null,
+            "planet_id": 3,
+            "surface": {
+              "boranium": 157,
+              "germanium": 214,
+              "ironium": 178
+            }
+          },
+          "4": {
+            "concentrations": {
+              "boranium": 56,
+              "germanium": 69,
+              "ironium": 59
+            },
+            "defenses": 0,
+            "estimated_pop": null,
+            "habitability": 32,
+            "has_starbase": false,
+            "last_seen_year": 2520,
+            "owner": null,
+            "planet_id": 4,
+            "surface": {
+              "boranium": 201,
+              "germanium": 71,
+              "ironium": 182
+            }
+          },
+          "5": {
+            "concentrations": {
+              "boranium": 65,
+              "germanium": 65,
+              "ironium": 65
+            },
+            "defenses": 30,
+            "estimated_pop": 180000,
+            "habitability": 100,
+            "has_starbase": true,
+            "last_seen_year": 2520,
+            "owner": 2,
+            "planet_id": 5,
+            "surface": {
+              "boranium": 800,
+              "germanium": 700,
+              "ironium": 900
+            }
+          },
+          "6": {
+            "concentrations": {
+              "boranium": 17,
+              "germanium": 39,
+              "ironium": 81
+            },
+            "defenses": 0,
+            "estimated_pop": null,
+            "habitability": 45,
+            "has_starbase": false,
+            "last_seen_year": 2520,
+            "owner": null,
+            "planet_id": 6,
+            "surface": {
+              "boranium": 41,
+              "germanium": 175,
+              "ironium": 57
+            }
+          },
+          "9": {
+            "concentrations": {
+              "boranium": 40,
+              "germanium": 45,
+              "ironium": 37
+            },
+            "defenses": 0,
+            "estimated_pop": null,
+            "habitability": 71,
+            "has_starbase": false,
+            "last_seen_year": 2520,
+            "owner": null,
+            "planet_id": 9,
+            "surface": {
+              "boranium": 170,
+              "germanium": 195,
+              "ironium": 52
+            }
+          }
+        },
+        "research_field": "Weapons",
+        "research_invested": 0,
+        "research_pct": 25,
+        "research_progress": {},
+        "seen_designs": {},
+        "tech": {
+          "biotechnology": 8,
+          "construction": 12,
+          "electronics": 10,
+          "energy": 10,
+          "propulsion": 10,
+          "weapons": 14
+        }
+      }
+    },
+    "fleets": {
+      "1": {
+        "armor_damage": {},
+        "battle_plan": {
+          "allow_mine_sweep": true,
+          "disengage_round": 4,
+          "primary": "ArmedShips",
+          "secondary": "Any",
+          "tactic": "MaximizeDamage"
+        },
+        "cargo_colonists": 0,
+        "cargo_minerals": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "fuel": 50,
+        "id": 1,
+        "name": "Terran Republic Scout #1",
+        "owner": 1,
+        "repeat_orders": false,
+        "ships": {
+          "1": 1
+        },
+        "waypoints": [
+          {
+            "planet_id": 0,
+            "target_fleet_id": null,
+            "task": "None",
+            "warp": 5,
+            "x": 36.0,
+            "y": 234.0
+          }
+        ],
+        "x": 36.0,
+        "y": 234.0
+      },
+      "2": {
+        "armor_damage": {},
+        "battle_plan": {
+          "allow_mine_sweep": true,
+          "disengage_round": 4,
+          "primary": "ArmedShips",
+          "secondary": "Any",
+          "tactic": "MaximizeDamage"
+        },
+        "cargo_colonists": 2500,
+        "cargo_minerals": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "fuel": 200,
+        "id": 2,
+        "name": "Terran Republic Mayflower #1",
+        "owner": 1,
+        "repeat_orders": false,
+        "ships": {
+          "2": 1
+        },
+        "waypoints": [
+          {
+            "planet_id": 0,
+            "target_fleet_id": null,
+            "task": "None",
+            "warp": 5,
+            "x": 36.0,
+            "y": 234.0
+          }
+        ],
+        "x": 36.0,
+        "y": 234.0
+      },
+      "3": {
+        "armor_damage": {},
+        "battle_plan": {
+          "allow_mine_sweep": true,
+          "disengage_round": 4,
+          "primary": "ArmedShips",
+          "secondary": "Any",
+          "tactic": "MaximizeDamage"
+        },
+        "cargo_colonists": 0,
+        "cargo_minerals": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "fuel": 50,
+        "id": 3,
+        "name": "AI Syndicate 1 Scout #1",
+        "owner": 2,
+        "repeat_orders": false,
+        "ships": {
+          "5": 1
+        },
+        "waypoints": [
+          {
+            "planet_id": 5,
+            "target_fleet_id": null,
+            "task": "None",
+            "warp": 5,
+            "x": 366.0,
+            "y": 191.0
+          }
+        ],
+        "x": 366.0,
+        "y": 191.0
+      },
+      "4": {
+        "armor_damage": {},
+        "battle_plan": {
+          "allow_mine_sweep": true,
+          "disengage_round": 4,
+          "primary": "ArmedShips",
+          "secondary": "Any",
+          "tactic": "MaximizeDamage"
+        },
+        "cargo_colonists": 2500,
+        "cargo_minerals": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "fuel": 200,
+        "id": 4,
+        "name": "AI Syndicate 1 Mayflower #1",
+        "owner": 2,
+        "repeat_orders": false,
+        "ships": {
+          "6": 1
+        },
+        "waypoints": [
+          {
+            "planet_id": 5,
+            "target_fleet_id": null,
+            "task": "None",
+            "warp": 5,
+            "x": 366.0,
+            "y": 191.0
+          }
+        ],
+        "x": 366.0,
+        "y": 191.0
+      },
+      "5": {
+        "armor_damage": {},
+        "battle_plan": {
+          "allow_mine_sweep": true,
+          "disengage_round": 4,
+          "primary": "ArmedShips",
+          "secondary": "Any",
+          "tactic": "MaximizeDamage"
+        },
+        "cargo_colonists": 0,
+        "cargo_minerals": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "fuel": 1200,
+        "id": 5,
+        "name": "Defense Armada",
+        "owner": 2,
+        "repeat_orders": false,
+        "ships": {
+          "13": 2
+        },
+        "waypoints": [],
+        "x": 366.0,
+        "y": 191.0
+      },
+      "6": {
+        "armor_damage": {},
+        "battle_plan": {
+          "allow_mine_sweep": true,
+          "disengage_round": 4,
+          "primary": "ArmedShips",
+          "secondary": "Any",
+          "tactic": "MaximizeDamage"
+        },
+        "cargo_colonists": 0,
+        "cargo_minerals": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "fuel": 1200,
+        "id": 6,
+        "name": "Defense Armada",
+        "owner": 2,
+        "repeat_orders": false,
+        "ships": {
+          "13": 2
+        },
+        "waypoints": [],
+        "x": 287.0,
+        "y": 215.0
+      },
+      "7": {
+        "armor_damage": {},
+        "battle_plan": {
+          "allow_mine_sweep": true,
+          "disengage_round": 4,
+          "primary": "ArmedShips",
+          "secondary": "Any",
+          "tactic": "MaximizeDamage"
+        },
+        "cargo_colonists": 0,
+        "cargo_minerals": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "fuel": 1200,
+        "id": 7,
+        "name": "Defense Armada",
+        "owner": 2,
+        "repeat_orders": false,
+        "ships": {
+          "13": 2
+        },
+        "waypoints": [],
+        "x": 244.0,
+        "y": 216.0
+      },
+      "8": {
+        "armor_damage": {},
+        "battle_plan": {
+          "allow_mine_sweep": true,
+          "disengage_round": 4,
+          "primary": "ArmedShips",
+          "secondary": "Any",
+          "tactic": "MaximizeDamage"
+        },
+        "cargo_colonists": 0,
+        "cargo_minerals": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "fuel": 9800,
+        "id": 8,
+        "name": "1st Dreadnought Armada",
+        "owner": 1,
+        "repeat_orders": false,
+        "ships": {
+          "10": 3,
+          "11": 4
+        },
+        "waypoints": [
+          {
+            "planet_id": 5,
+            "target_fleet_id": null,
+            "task": "Bombard",
+            "warp": 9,
+            "x": 366.0,
+            "y": 191.0
+          }
+        ],
+        "x": 36.0,
+        "y": 234.0
+      },
+      "9": {
+        "armor_damage": {},
+        "battle_plan": {
+          "allow_mine_sweep": true,
+          "disengage_round": 4,
+          "primary": "ArmedShips",
+          "secondary": "Any",
+          "tactic": "MaximizeDamage"
+        },
+        "cargo_colonists": 0,
+        "cargo_minerals": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "fuel": 6650,
+        "id": 9,
+        "name": "2nd Siege Group",
+        "owner": 1,
+        "repeat_orders": false,
+        "ships": {
+          "10": 2,
+          "11": 3
+        },
+        "waypoints": [],
+        "x": 62.0,
+        "y": 155.0
+      }
+    },
+    "height": 400.0,
+    "minefields": {},
+    "next_design_id": 14,
+    "next_fleet_id": 10,
+    "next_minefield_id": 1,
+    "next_packet_id": 1,
+    "packets": {},
+    "planets": [
+      {
+        "concentrations": {
+          "boranium": 65,
+          "germanium": 65,
+          "ironium": 65
+        },
+        "defenses": 45,
+        "factories": 150,
+        "habitability": 100,
+        "has_scanner": true,
+        "id": 0,
+        "mines": 120,
+        "mining_depletion_accum": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "name": "Sol",
+        "owner": 1,
+        "packet_dest": null,
+        "packet_warp": 0,
+        "population": 260000,
+        "queue": [],
+        "route_target": null,
+        "starbase": 9,
+        "surface": {
+          "boranium": 1200,
+          "germanium": 1100,
+          "ironium": 1500
+        },
+        "x": 36.0,
+        "y": 234.0
+      },
+      {
+        "concentrations": {
+          "boranium": 69,
+          "germanium": 84,
+          "ironium": 64
+        },
+        "defenses": 0,
+        "factories": 0,
+        "habitability": 30,
+        "has_scanner": false,
+        "id": 1,
+        "mines": 0,
+        "mining_depletion_accum": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "name": "Alpha Centauri",
+        "owner": null,
+        "packet_dest": null,
+        "packet_warp": 0,
+        "population": 0,
+        "queue": [],
+        "route_target": null,
+        "starbase": null,
+        "surface": {
+          "boranium": 193,
+          "germanium": 112,
+          "ironium": 217
+        },
+        "x": 259.0,
+        "y": 325.0
+      },
+      {
+        "concentrations": {
+          "boranium": 72,
+          "germanium": 30,
+          "ironium": 54
+        },
+        "defenses": 0,
+        "factories": 0,
+        "habitability": 52,
+        "has_scanner": false,
+        "id": 2,
+        "mines": 0,
+        "mining_depletion_accum": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "name": "Barnard",
+        "owner": null,
+        "packet_dest": null,
+        "packet_warp": 0,
+        "population": 0,
+        "queue": [],
+        "route_target": null,
+        "starbase": null,
+        "surface": {
+          "boranium": 192,
+          "germanium": 81,
+          "ironium": 67
+        },
+        "x": 254.0,
+        "y": 36.0
+      },
+      {
+        "concentrations": {
+          "boranium": 82,
+          "germanium": 26,
+          "ironium": 93
+        },
+        "defenses": 0,
+        "factories": 0,
+        "habitability": 55,
+        "has_scanner": false,
+        "id": 3,
+        "mines": 0,
+        "mining_depletion_accum": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "name": "Sirius",
+        "owner": null,
+        "packet_dest": null,
+        "packet_warp": 0,
+        "population": 0,
+        "queue": [],
+        "route_target": null,
+        "starbase": null,
+        "surface": {
+          "boranium": 157,
+          "germanium": 214,
+          "ironium": 178
+        },
+        "x": 147.0,
+        "y": 154.0
+      },
+      {
+        "concentrations": {
+          "boranium": 56,
+          "germanium": 69,
+          "ironium": 59
+        },
+        "defenses": 0,
+        "factories": 0,
+        "habitability": 32,
+        "has_scanner": false,
+        "id": 4,
+        "mines": 0,
+        "mining_depletion_accum": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "name": "Vega",
+        "owner": null,
+        "packet_dest": null,
+        "packet_warp": 0,
+        "population": 0,
+        "queue": [],
+        "route_target": null,
+        "starbase": null,
+        "surface": {
+          "boranium": 201,
+          "germanium": 71,
+          "ironium": 182
+        },
+        "x": 224.0,
+        "y": 91.0
+      },
+      {
+        "concentrations": {
+          "boranium": 65,
+          "germanium": 65,
+          "ironium": 65
+        },
+        "defenses": 30,
+        "factories": 90,
+        "habitability": 100,
+        "has_scanner": true,
+        "id": 5,
+        "mines": 80,
+        "mining_depletion_accum": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "name": "Altair",
+        "owner": 2,
+        "packet_dest": null,
+        "packet_warp": 0,
+        "population": 180000,
+        "queue": [],
+        "route_target": null,
+        "starbase": 12,
+        "surface": {
+          "boranium": 800,
+          "germanium": 700,
+          "ironium": 900
+        },
+        "x": 366.0,
+        "y": 191.0
+      },
+      {
+        "concentrations": {
+          "boranium": 17,
+          "germanium": 39,
+          "ironium": 81
+        },
+        "defenses": 0,
+        "factories": 0,
+        "habitability": 45,
+        "has_scanner": false,
+        "id": 6,
+        "mines": 0,
+        "mining_depletion_accum": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "name": "Rigel",
+        "owner": null,
+        "packet_dest": null,
+        "packet_warp": 0,
+        "population": 0,
+        "queue": [],
+        "route_target": null,
+        "starbase": null,
+        "surface": {
+          "boranium": 41,
+          "germanium": 175,
+          "ironium": 57
+        },
+        "x": 244.0,
+        "y": 134.0
+      },
+      {
+        "concentrations": {
+          "boranium": 20,
+          "germanium": 52,
+          "ironium": 20
+        },
+        "defenses": 45,
+        "factories": 150,
+        "habitability": 36,
+        "has_scanner": true,
+        "id": 7,
+        "mines": 120,
+        "mining_depletion_accum": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "name": "Procyon",
+        "owner": 1,
+        "packet_dest": null,
+        "packet_warp": 0,
+        "population": 260000,
+        "queue": [],
+        "route_target": null,
+        "starbase": 9,
+        "surface": {
+          "boranium": 1200,
+          "germanium": 1100,
+          "ironium": 1500
+        },
+        "x": 46.0,
+        "y": 345.0
+      },
+      {
+        "concentrations": {
+          "boranium": 68,
+          "germanium": 74,
+          "ironium": 44
+        },
+        "defenses": 0,
+        "factories": 0,
+        "habitability": 46,
+        "has_scanner": false,
+        "id": 8,
+        "mines": 0,
+        "mining_depletion_accum": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "name": "Deneb",
+        "owner": null,
+        "packet_dest": null,
+        "packet_warp": 0,
+        "population": 0,
+        "queue": [],
+        "route_target": null,
+        "starbase": null,
+        "surface": {
+          "boranium": 95,
+          "germanium": 45,
+          "ironium": 54
+        },
+        "x": 70.0,
+        "y": 368.0
+      },
+      {
+        "concentrations": {
+          "boranium": 40,
+          "germanium": 45,
+          "ironium": 37
+        },
+        "defenses": 0,
+        "factories": 0,
+        "habitability": 71,
+        "has_scanner": false,
+        "id": 9,
+        "mines": 0,
+        "mining_depletion_accum": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "name": "Polaris",
+        "owner": null,
+        "packet_dest": null,
+        "packet_warp": 0,
+        "population": 0,
+        "queue": [],
+        "route_target": null,
+        "starbase": null,
+        "surface": {
+          "boranium": 170,
+          "germanium": 195,
+          "ironium": 52
+        },
+        "x": 200.0,
+        "y": 274.0
+      },
+      {
+        "concentrations": {
+          "boranium": 20,
+          "germanium": 32,
+          "ironium": 77
+        },
+        "defenses": 0,
+        "factories": 0,
+        "habitability": 28,
+        "has_scanner": false,
+        "id": 10,
+        "mines": 0,
+        "mining_depletion_accum": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "name": "Arcturus",
+        "owner": null,
+        "packet_dest": null,
+        "packet_warp": 0,
+        "population": 0,
+        "queue": [],
+        "route_target": null,
+        "starbase": null,
+        "surface": {
+          "boranium": 205,
+          "germanium": 64,
+          "ironium": 140
+        },
+        "x": 143.0,
+        "y": 119.0
+      },
+      {
+        "concentrations": {
+          "boranium": 68,
+          "germanium": 64,
+          "ironium": 66
+        },
+        "defenses": 45,
+        "factories": 150,
+        "habitability": 70,
+        "has_scanner": true,
+        "id": 11,
+        "mines": 120,
+        "mining_depletion_accum": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "name": "Aldebaran",
+        "owner": 1,
+        "packet_dest": null,
+        "packet_warp": 0,
+        "population": 260000,
+        "queue": [],
+        "route_target": null,
+        "starbase": 9,
+        "surface": {
+          "boranium": 1200,
+          "germanium": 1100,
+          "ironium": 1500
+        },
+        "x": 115.0,
+        "y": 177.0
+      },
+      {
+        "concentrations": {
+          "boranium": 85,
+          "germanium": 82,
+          "ironium": 41
+        },
+        "defenses": 0,
+        "factories": 0,
+        "habitability": 12,
+        "has_scanner": false,
+        "id": 12,
+        "mines": 0,
+        "mining_depletion_accum": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "name": "Spica",
+        "owner": null,
+        "packet_dest": null,
+        "packet_warp": 0,
+        "population": 0,
+        "queue": [],
+        "route_target": null,
+        "starbase": null,
+        "surface": {
+          "boranium": 108,
+          "germanium": 154,
+          "ironium": 148
+        },
+        "x": 159.0,
+        "y": 242.0
+      },
+      {
+        "concentrations": {
+          "boranium": 79,
+          "germanium": 59,
+          "ironium": 90
+        },
+        "defenses": 45,
+        "factories": 150,
+        "habitability": 22,
+        "has_scanner": true,
+        "id": 13,
+        "mines": 120,
+        "mining_depletion_accum": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "name": "Antares",
+        "owner": 1,
+        "packet_dest": null,
+        "packet_warp": 0,
+        "population": 260000,
+        "queue": [],
+        "route_target": null,
+        "starbase": 9,
+        "surface": {
+          "boranium": 1200,
+          "germanium": 1100,
+          "ironium": 1500
+        },
+        "x": 62.0,
+        "y": 155.0
+      },
+      {
+        "concentrations": {
+          "boranium": 61,
+          "germanium": 40,
+          "ironium": 40
+        },
+        "defenses": 0,
+        "factories": 0,
+        "habitability": 51,
+        "has_scanner": false,
+        "id": 14,
+        "mines": 0,
+        "mining_depletion_accum": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "name": "Castor",
+        "owner": null,
+        "packet_dest": null,
+        "packet_warp": 0,
+        "population": 0,
+        "queue": [],
+        "route_target": null,
+        "starbase": null,
+        "surface": {
+          "boranium": 55,
+          "germanium": 121,
+          "ironium": 218
+        },
+        "x": 314.0,
+        "y": 351.0
+      },
+      {
+        "concentrations": {
+          "boranium": 71,
+          "germanium": 27,
+          "ironium": 44
+        },
+        "defenses": 0,
+        "factories": 0,
+        "habitability": 14,
+        "has_scanner": false,
+        "id": 15,
+        "mines": 0,
+        "mining_depletion_accum": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "name": "Pollux",
+        "owner": null,
+        "packet_dest": null,
+        "packet_warp": 0,
+        "population": 0,
+        "queue": [],
+        "route_target": null,
+        "starbase": null,
+        "surface": {
+          "boranium": 181,
+          "germanium": 147,
+          "ironium": 119
+        },
+        "x": 89.0,
+        "y": 32.0
+      },
+      {
+        "concentrations": {
+          "boranium": 66,
+          "germanium": 22,
+          "ironium": 80
+        },
+        "defenses": 30,
+        "factories": 90,
+        "habitability": 22,
+        "has_scanner": true,
+        "id": 16,
+        "mines": 80,
+        "mining_depletion_accum": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "name": "Capella",
+        "owner": 2,
+        "packet_dest": null,
+        "packet_warp": 0,
+        "population": 180000,
+        "queue": [],
+        "route_target": null,
+        "starbase": 12,
+        "surface": {
+          "boranium": 800,
+          "germanium": 700,
+          "ironium": 900
+        },
+        "x": 287.0,
+        "y": 215.0
+      },
+      {
+        "concentrations": {
+          "boranium": 91,
+          "germanium": 75,
+          "ironium": 85
+        },
+        "defenses": 30,
+        "factories": 90,
+        "habitability": 18,
+        "has_scanner": true,
+        "id": 17,
+        "mines": 80,
+        "mining_depletion_accum": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "name": "Canopus",
+        "owner": 2,
+        "packet_dest": null,
+        "packet_warp": 0,
+        "population": 180000,
+        "queue": [],
+        "route_target": null,
+        "starbase": 12,
+        "surface": {
+          "boranium": 800,
+          "germanium": 700,
+          "ironium": 900
+        },
+        "x": 244.0,
+        "y": 216.0
+      },
+      {
+        "concentrations": {
+          "boranium": 54,
+          "germanium": 56,
+          "ironium": 26
+        },
+        "defenses": 45,
+        "factories": 150,
+        "habitability": 48,
+        "has_scanner": true,
+        "id": 18,
+        "mines": 120,
+        "mining_depletion_accum": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "name": "Fomalhaut",
+        "owner": 1,
+        "packet_dest": null,
+        "packet_warp": 0,
+        "population": 260000,
+        "queue": [],
+        "route_target": null,
+        "starbase": 9,
+        "surface": {
+          "boranium": 1200,
+          "germanium": 1100,
+          "ironium": 1500
+        },
+        "x": 128.0,
+        "y": 299.0
+      },
+      {
+        "concentrations": {
+          "boranium": 67,
+          "germanium": 54,
+          "ironium": 72
+        },
+        "defenses": 0,
+        "factories": 0,
+        "habitability": 9,
+        "has_scanner": false,
+        "id": 19,
+        "mines": 0,
+        "mining_depletion_accum": {
+          "boranium": 0,
+          "germanium": 0,
+          "ironium": 0
+        },
+        "name": "Achernar",
+        "owner": null,
+        "packet_dest": null,
+        "packet_warp": 0,
+        "population": 0,
+        "queue": [],
+        "route_target": null,
+        "starbase": null,
+        "surface": {
+          "boranium": 93,
+          "germanium": 42,
+          "ironium": 158
+        },
+        "x": 170.0,
+        "y": 101.0
+      }
+    ],
+    "replays": [],
+    "seed": 105,
+    "turn_logs": {},
+    "width": 400.0,
+    "year": 2520
+  }
+}
