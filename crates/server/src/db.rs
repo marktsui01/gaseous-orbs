@@ -59,6 +59,14 @@ pub struct LobbyState {
     pub seats: Vec<SeatInfo>,
 }
 
+pub fn next_free_team_id(used_teams: &std::collections::BTreeSet<u8>, preferred: u8) -> u8 {
+    let pref = preferred.clamp(1, 16);
+    if !used_teams.contains(&pref) {
+        return pref;
+    }
+    (1u8..=16).find(|t| !used_teams.contains(t)).unwrap_or(pref)
+}
+
 #[derive(Debug, Clone)]
 pub enum JoinLobbyOutcome {
     Joined(Box<LobbyState>),
@@ -1315,21 +1323,12 @@ impl Db {
                     return Err("Maximum of 16 seats reached".to_string());
                 }
                 let new_eid = (seats.len() + 1) as EmpireId;
-                let assigned_team = if is_human {
-                    team_id.unwrap_or(new_eid as u8).clamp(1, 16)
+                let assigned_team = if let Some(tid) = team_id {
+                    tid.clamp(1, 16)
                 } else {
-                    if let Some(tid) = team_id {
-                        if seats.iter().any(|s| s.team_id == tid) {
-                            return Err("AI seats must remain on their own solo team".to_string());
-                        }
-                        tid
-                    } else {
-                        let mut cand = 100u8.saturating_add(new_eid as u8);
-                        while seats.iter().any(|s| s.team_id == cand) {
-                            cand = cand.saturating_add(1);
-                        }
-                        cand
-                    }
+                    let used: std::collections::BTreeSet<u8> =
+                        seats.iter().map(|s| s.team_id).collect();
+                    next_free_team_id(&used, new_eid as u8)
                 };
                 tx.execute(
                     "INSERT INTO game_players (game_id, empire_id, user_id, is_human, team_id, ai_difficulty, race_json, ready, submitted_turn_id)
@@ -1438,34 +1437,7 @@ impl Db {
                     }
                 }
                 let next_diff = ai_difficulty.unwrap_or(target.ai_difficulty);
-                let next_team = if next_is_human {
-                    team_id.map(|t| t.clamp(1, 16)).unwrap_or_else(|| {
-                        if target.is_human {
-                            target.team_id
-                        } else {
-                            empire_id as u8
-                        }
-                    })
-                } else {
-                    if let Some(tid) = team_id {
-                        if seats
-                            .iter()
-                            .any(|s| s.empire_id != empire_id && s.team_id == tid)
-                        {
-                            return Err("AI seats must remain on their own solo team".to_string());
-                        }
-                        tid
-                    } else {
-                        let mut cand = 100u8.saturating_add(empire_id as u8);
-                        while seats
-                            .iter()
-                            .any(|s| s.empire_id != empire_id && s.team_id == cand)
-                        {
-                            cand = cand.saturating_add(1);
-                        }
-                        cand
-                    }
-                };
+                let next_team = team_id.map(|t| t.clamp(1, 16)).unwrap_or(target.team_id);
                 tx.execute(
                     "UPDATE game_players
                      SET is_human = ?1, ai_difficulty = ?2, team_id = ?3,
@@ -2971,7 +2943,7 @@ mod tests {
                         empire_id: 3,
                         user_id: None,
                         is_human: false,
-                        team_id: 103,
+                        team_id: 3,
                         ai_difficulty: "Standard".to_string(),
                         race: None,
                         ready: false,

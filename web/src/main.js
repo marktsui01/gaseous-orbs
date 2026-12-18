@@ -249,6 +249,7 @@ const els = {
   lobbyInviteCode: document.getElementById("lobby-invite-code"),
   btnLobbyCopyCode: document.getElementById("btn-lobby-copy-code"),
   lobbyStatusNote: document.getElementById("lobby-status-note"),
+  lobbyTeamsSummary: document.getElementById("lobby-teams-summary"),
   btnLobbyAddSeat: document.getElementById("btn-lobby-add-seat"),
   lobbySeatsList: document.getElementById("lobby-seats-list"),
   lobbyMyRaceLabel: document.getElementById("lobby-my-race-label"),
@@ -2468,8 +2469,29 @@ function renderLobbyModal() {
   const humanSeats = lobby.seats.filter((s) => s.is_human);
   const filledHumans = humanSeats.filter((s) => s.user_id != null).length;
   const readyHumans = humanSeats.filter((s) => s.empire_id === 1 || s.ready).length;
+  const teamGroups = new Map();
+  for (const s of lobby.seats) {
+    const tid = Number(s.team_id);
+    if (!teamGroups.has(tid)) teamGroups.set(tid, []);
+    const label = s.is_human
+      ? `#${s.empire_id} ${s.username || "Open"}`
+      : `#${s.empire_id} AI`;
+    teamGroups.get(tid).push(label);
+  }
+  const sortedTeams = [...teamGroups.entries()].sort((a, b) => a[0] - b[0]);
+  const distinctTeams = sortedTeams.length;
   if (els.lobbyStatusNote) {
-    els.lobbyStatusNote.textContent = `${filledHumans}/${humanSeats.length} humans joined • ${readyHumans}/${humanSeats.length} ready`;
+    els.lobbyStatusNote.textContent = `${filledHumans}/${humanSeats.length} humans joined • ${readyHumans}/${humanSeats.length} ready • ${distinctTeams} team${distinctTeams === 1 ? "" : "s"}`;
+  }
+  if (els.lobbyTeamsSummary) {
+    const groupsTxt = sortedTeams
+      .map(([tid, members]) => `T${tid}: ${members.join(", ")}`)
+      .join("  •  ");
+    els.lobbyTeamsSummary.textContent =
+      distinctTeams < 2
+        ? `Teams (${distinctTeams}): ${groupsTxt} — assign at least 2 distinct teams to start`
+        : `Teams (${distinctTeams}): ${groupsTxt}`;
+    els.lobbyTeamsSummary.classList.toggle("is-warn", distinctTeams < 2);
   }
   if (els.btnLobbyAddSeat) {
     els.btnLobbyAddSeat.classList.toggle("hidden", !lobby.is_host || lobby.seats.length >= 16);
@@ -2495,11 +2517,15 @@ function renderLobbyModal() {
     els.btnLobbyStart.classList.toggle("hidden", !lobby.is_host);
     const allFilled = humanSeats.every((s) => s.user_id != null);
     const othersReady = humanSeats.every((s) => s.empire_id === 1 || s.ready);
-    els.btnLobbyStart.disabled = !allFilled || !othersReady || state.lobbyBusy;
+    els.btnLobbyStart.disabled = !allFilled || !othersReady || distinctTeams < 2 || state.lobbyBusy;
   }
 
   if (els.lobbySeatsList) {
     const diffs = ["Passive", "Easy", "Standard", "Hard", "Expert"];
+    const maxTeamOpt = Math.min(
+      16,
+      Math.max(8, lobby.seats.length, ...lobby.seats.map((seat) => Number(seat.team_id) || 1))
+    );
     els.lobbySeatsList.innerHTML = lobby.seats
       .map((s) => {
         const isSelf = s.empire_id === lobby.viewer_empire_id;
@@ -2520,27 +2546,21 @@ function renderLobbyModal() {
             ? `<span class="badge badge-ok">Ready</span>`
             : `<span class="badge">Not Ready</span>`
           : "";
-        const teamOpts = Array.from({ length: 8 }, (_, idx) => idx + 1)
+        const teamOpts = Array.from({ length: maxTeamOpt }, (_, idx) => idx + 1)
           .map(
             (t) =>
               `<option value="${t}" ${Number(s.team_id) === t ? "selected" : ""}>Team ${t}</option>`
           )
           .join("");
-        const teamBadge = !s.is_human
-          ? `<span class="badge">Solo (AI)</span>`
-          : !lobby.is_host
-            ? `<span class="badge badge-info">Team ${s.team_id}</span>`
-            : "";
+        const teamBadge = !lobby.is_host
+          ? `<span class="badge badge-info">Team ${s.team_id}</span>`
+          : "";
 
         let hostBtns = "";
         if (lobby.is_host) {
-          const teamSel = s.is_human
-            ? `<select class="input-sm" data-seat-team="${s.empire_id}" aria-label="Team for Seat ${s.empire_id}">${teamOpts}</select>`
-            : "";
+          const teamSel = `<select class="input-sm" data-seat-team="${s.empire_id}" aria-label="Team for Seat ${s.empire_id}" title="Empires on the same team share vision, co-defend, and win together">${teamOpts}</select>`;
           if (s.empire_id === 1) {
-            if (teamSel) {
-              hostBtns = `<div class="lobby-seat-actions">${teamSel}</div>`;
-            }
+            hostBtns = `<div class="lobby-seat-actions">${teamSel}</div>`;
           } else {
             const canToggleRole = !s.is_human || s.user_id == null;
             const toggleBtn = canToggleRole

@@ -1642,11 +1642,13 @@ async function main() {
     await cdp.click("#btn-create-mp-lobby", "Create 2-human + 1-AI MP lobby");
     await cdp.waitFor(`Boolean(document.getElementById("modal-lobby")) && !document.getElementById("modal-lobby").classList.contains("hidden")`, "MP Lobby modal opened for host");
     const lobbyTeamDom = await cdp.eval(`({
-      humanTeamSelects: document.querySelectorAll('#lobby-seats-list [data-seat-team]').length,
+      totalTeamSelects: document.querySelectorAll('#lobby-seats-list [data-seat-team]').length,
       hasAiSoloBadge: document.getElementById("lobby-seats-list").textContent.includes("Solo (AI)"),
+      aiSeatTeamVal: document.querySelector('#lobby-seats-list [data-seat-team="3"]')?.value,
     })`);
-    assert.equal(lobbyTeamDom.humanTeamSelects, 2, `Expected Team selector on 2 human seats, got ${JSON.stringify(lobbyTeamDom)}`);
-    assert.equal(lobbyTeamDom.hasAiSoloBadge, true, "Expected Solo (AI) badge on AI seat");
+    assert.equal(lobbyTeamDom.totalTeamSelects, 3, `Expected Team selector on all 3 seats (including AI), got ${JSON.stringify(lobbyTeamDom)}`);
+    assert.equal(lobbyTeamDom.hasAiSoloBadge, false, "AI seats should no longer show Solo (AI) lock badge");
+    assert.equal(lobbyTeamDom.aiSeatTeamVal, "3", `Expected AI Seat 3 to default to Team 3, got ${JSON.stringify(lobbyTeamDom)}`);
     await cdp.eval(`(() => {
       const sel = document.querySelector('#lobby-seats-list [data-seat-team="2"]');
       sel.value = "1";
@@ -1655,6 +1657,24 @@ async function main() {
     await cdp.waitFor(
       `document.querySelector('#lobby-seats-list [data-seat-team="2"]')?.value === "1"`,
       "Guest seat assigned to Team 1 in lobby"
+    );
+    await cdp.eval(`(() => {
+      const sel = document.querySelector('#lobby-seats-list [data-seat-team="3"]');
+      sel.value = "1";
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await cdp.waitFor(
+      `document.querySelector('#lobby-seats-list [data-seat-team="3"]')?.value === "1" && document.getElementById("lobby-teams-summary").textContent.includes("at least 2 distinct teams")`,
+      "Putting all seats (including AI) on Team 1 displays warning"
+    );
+    await cdp.eval(`(() => {
+      const sel = document.querySelector('#lobby-seats-list [data-seat-team="3"]');
+      sel.value = "4";
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await cdp.waitFor(
+      `document.querySelector('#lobby-seats-list [data-seat-team="3"]')?.value === "4" && document.getElementById("lobby-teams-summary").textContent.includes("T4: #3 AI")`,
+      "AI seat assigned to Team 4 and reflected in team summary"
     );
     const mpInviteCode = await cdp.eval(`document.getElementById("lobby-invite-code").textContent.trim()`);
     assert.equal(mpInviteCode.length, 8, `Expected 8-char invite code, got ${mpInviteCode}`);
@@ -1676,6 +1696,8 @@ async function main() {
     await cdp.eval(`document.getElementById("join-invite-code").value = ${JSON.stringify(mpInviteCode)}`);
     await cdp.click("#btn-join-lobby", "Guest joins lobby via invite code");
     await cdp.waitFor(`Boolean(document.getElementById("modal-lobby")) && !document.getElementById("modal-lobby").classList.contains("hidden")`, "MP Lobby opened for guest");
+    const guestAiTeamShown = await cdp.eval(`document.getElementById("lobby-seats-list").textContent.includes("Team 4")`);
+    assert.equal(guestAiTeamShown, true, "Expected guest view to show AI Seat 3's Team 4 badge");
     await cdp.click("#btn-lobby-ready", "Guest marks ready");
     await cdp.waitFor(`document.getElementById("btn-lobby-ready").textContent.includes("Ready")`, "Guest ready state toggled");
     await cdp.click("#btn-lobby-close", "Close guest lobby");
@@ -1700,8 +1722,8 @@ async function main() {
     const mpTeamsCheck = await evalActiveGameState(cdp);
     assert.deepEqual(
       mpTeamsCheck?.view?.teams,
-      { "1": 1, "2": 1, "3": 103 },
-      `Expected view.teams {1:1, 2:1, 3:103}, got ${JSON.stringify(mpTeamsCheck?.view?.teams)}`
+      { "1": 1, "2": 1, "3": 4 },
+      `Expected view.teams {1:1, 2:1, 3:4}, got ${JSON.stringify(mpTeamsCheck?.view?.teams)}`
     );
 
     const mpHudCheck = await cdp.eval(`(() => ({

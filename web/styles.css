@@ -3912,3 +3912,12 @@ html[data-text-scale="130"] .toast-container {
   gap: 6px;
   flex-wrap: wrap;
 }
+
+.lobby-teams-summary {
+  margin-bottom: 8px;
+  line-height: 1.4;
+}
+
+.lobby-teams-summary.is-warn {
+  color: var(--warn-text);
+}

@@ -1,7 +1,8 @@
 use crate::auth::{self, UserInfo};
 use crate::db::{
-    CreateUserError, Db, GameSummary, JoinLobbyOutcome, LobbyConfig, LobbySeatAction, LobbyState,
-    NewLobbySeat, SeatInfo, StoredGame, TimelineState, TurnNodeMeta, TurnStatusResponse,
+    next_free_team_id, CreateUserError, Db, GameSummary, JoinLobbyOutcome, LobbyConfig,
+    LobbySeatAction, LobbyState, NewLobbySeat, SeatInfo, StoredGame, TimelineState, TurnNodeMeta,
+    TurnStatusResponse,
 };
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, State};
@@ -1317,9 +1318,9 @@ async fn create_lobby_handler(
         }
         let mut out = Vec::with_capacity(specs.len());
         let mut used_teams = std::collections::BTreeSet::new();
-        for (i, sp) in specs.iter().enumerate() {
-            if sp.is_human {
-                used_teams.insert(sp.team_id.unwrap_or((i + 1) as u8).clamp(1, 16));
+        for sp in &specs {
+            if let Some(tid) = sp.team_id {
+                used_teams.insert(tid.clamp(1, 16));
             }
         }
         for (i, sp) in specs.into_iter().enumerate() {
@@ -1332,22 +1333,12 @@ async fn create_lobby_handler(
                     parse_ai_difficulty_opt(sp.ai_difficulty.as_deref())?
                 )
             };
-            let team_id = if sp.is_human {
-                sp.team_id.unwrap_or(eid as u8).clamp(1, 16)
-            } else if let Some(tid) = sp.team_id {
-                if !used_teams.insert(tid) {
-                    return Err(ApiError(
-                        StatusCode::BAD_REQUEST,
-                        "AI seats must remain on their own solo team".to_string(),
-                    ));
-                }
-                tid
+            let team_id = if let Some(tid) = sp.team_id {
+                tid.clamp(1, 16)
             } else {
-                let mut cand = 100u8.saturating_add(eid as u8);
-                while !used_teams.insert(cand) {
-                    cand = cand.saturating_add(1);
-                }
-                cand
+                let tid = next_free_team_id(&used_teams, eid as u8);
+                used_teams.insert(tid);
+                tid
             };
             out.push(NewLobbySeat {
                 empire_id: eid,
@@ -1371,11 +1362,7 @@ async fn create_lobby_handler(
                     empire_id: eid,
                     user_id: (eid == 1).then_some(user.id),
                     is_human,
-                    team_id: if is_human {
-                        eid as u8
-                    } else {
-                        100u8.saturating_add(eid as u8)
-                    },
+                    team_id: eid as u8,
                     ai_difficulty: default_diff_str.clone(),
                     race: None,
                     ready: false,
@@ -1593,6 +1580,14 @@ async fn start_lobby_handler(
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
             "All joined players must be Ready before starting".to_string(),
+        ));
+    }
+    let distinct_teams: std::collections::BTreeSet<u8> =
+        lobby.seats.iter().map(|s| s.team_id).collect();
+    if distinct_teams.len() < 2 {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Multiplayer game requires at least 2 distinct teams before starting".to_string(),
         ));
     }
 

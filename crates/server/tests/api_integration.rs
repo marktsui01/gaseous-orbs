@@ -2480,8 +2480,9 @@ async fn multiplayer_fixed_teams_coop_shared_vision_and_shared_victory() {
     assert_eq!(st_t2, StatusCode::OK);
     assert_eq!(lobby_t2["seats"][1]["team_id"], 1);
 
-    // Attempting to put AI Seat 3 on Team 1 must return 400 Bad Request
-    let (st_ai_err, ai_err_body) = json_req(
+    // Assigning AI Seat 3 onto Team 1 (all seats on Team 1) is allowed in the lobby,
+    // but starting with fewer than 2 distinct teams must return 400 Bad Request.
+    let (st_ai_t1, lobby_t1_all) = json_req(
         &tunky,
         "PUT",
         &format!("/api/games/{}/lobby/seat", gid),
@@ -2489,13 +2490,14 @@ async fn multiplayer_fixed_teams_coop_shared_vision_and_shared_victory() {
     )
     .await;
     assert_eq!(
-        st_ai_err,
-        StatusCode::BAD_REQUEST,
-        "AI team assignment should fail: {:?}",
-        ai_err_body
+        st_ai_t1,
+        StatusCode::OK,
+        "AI team assignment should succeed: {:?}",
+        lobby_t1_all
     );
+    assert_eq!(lobby_t1_all["seats"][2]["team_id"], 1);
 
-    // Guest readies and host starts
+    // Guest readies and host attempts to start with only 1 team -> rejected
     let (st_r, _) = json_req(
         &bob,
         "PUT",
@@ -2505,12 +2507,32 @@ async fn multiplayer_fixed_teams_coop_shared_vision_and_shared_victory() {
     .await;
     assert_eq!(st_r, StatusCode::OK);
 
+    let (st_one_team, one_team_body) =
+        json_req(&tunky, "POST", &format!("/api/games/{}/start", gid), None).await;
+    assert_eq!(
+        st_one_team,
+        StatusCode::BAD_REQUEST,
+        "Starting with 1 team should fail: {:?}",
+        one_team_body
+    );
+
+    // Move AI Seat 3 to its own team (Team 3) and start cleanly
+    let (st_ai_t3, lobby_t3) = json_req(
+        &tunky,
+        "PUT",
+        &format!("/api/games/{}/lobby/seat", gid),
+        Some(json!({ "action": "configure", "empire_id": 3, "team_id": 3 })),
+    )
+    .await;
+    assert_eq!(st_ai_t3, StatusCode::OK);
+    assert_eq!(lobby_t3["seats"][2]["team_id"], 3);
+
     let (st_start, gs_tunky) =
         json_req(&tunky, "POST", &format!("/api/games/{}/start", gid), None).await;
     assert_eq!(st_start, StatusCode::OK);
     assert_eq!(gs_tunky["view"]["teams"]["1"], 1);
     assert_eq!(gs_tunky["view"]["teams"]["2"], 1);
-    assert_eq!(gs_tunky["view"]["teams"]["3"], 103);
+    assert_eq!(gs_tunky["view"]["teams"]["3"], 3);
 
     // Turn 2400 shared vision: tunky sees bob's homeworld as live-scanned & bob sees tunky's
     let (_, gs_bob) = json_req(&bob, "GET", &format!("/api/games/{}", gid), None).await;
@@ -2655,4 +2677,172 @@ async fn multiplayer_fixed_teams_coop_shared_vision_and_shared_victory() {
     let emps = bob_sh["empires"].as_array().unwrap();
     assert_eq!(emps.iter().find(|e| e["id"] == 1).unwrap()["team_id"], 1);
     assert_eq!(emps.iter().find(|e| e["id"] == 2).unwrap()["team_id"], 1);
+}
+
+#[tokio::test]
+async fn multiplayer_flexible_ai_teams_human_plus_ai_and_ai_allies() {
+    let (router, db) = test_app_with_db();
+    let p1 = register_client(&router, "p1_flex").await;
+    let p2 = register_client(&router, "p2_flex").await;
+
+    // 1. Create a 4-seat lobby with explicit AI team assignments (Human+AI vs Human+AI)
+    let (st_c, created) = json_req(
+        &p1,
+        "POST",
+        "/api/games/lobby",
+        Some(json!({
+            "name": "Flexible AI Teams",
+            "seed": 4242,
+            "universe_size": "tiny",
+            "num_planets": 28,
+            "seats": [
+                { "is_human": true, "team_id": 1 },
+                { "is_human": true, "team_id": 2 },
+                { "is_human": false, "ai_difficulty": "easy", "team_id": 1 },
+                { "is_human": false, "ai_difficulty": "hard", "team_id": 2 }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st_c, StatusCode::CREATED, "create failed: {:?}", created);
+    let gid = created["game_id"].as_i64().unwrap();
+    assert_eq!(created["seats"][0]["team_id"], 1);
+    assert_eq!(created["seats"][1]["team_id"], 2);
+    assert_eq!(created["seats"][2]["team_id"], 1);
+    assert_eq!(created["seats"][3]["team_id"], 2);
+
+    // 2. Adding an AI seat without team_id prefers its seat number (Team 5 when free),
+    //    and falls back to the lowest unused team (Team 3) if its seat number is already taken.
+    //    Changing difficulty or toggling Human <-> AI preserves its team assignment.
+    let (st_add, lob_added) = json_req(
+        &p1,
+        "PUT",
+        &format!("/api/games/{}/lobby/seat", gid),
+        Some(json!({ "action": "add", "is_human": false, "ai_difficulty": "standard" })),
+    )
+    .await;
+    assert_eq!(st_add, StatusCode::OK);
+    assert_eq!(lob_added["seats"][4]["team_id"], 5);
+
+    let (st_t6, lob_t6) = json_req(
+        &p1,
+        "PUT",
+        &format!("/api/games/{}/lobby/seat", gid),
+        Some(json!({ "action": "configure", "empire_id": 5, "team_id": 6 })),
+    )
+    .await;
+    assert_eq!(st_t6, StatusCode::OK);
+    assert_eq!(lob_t6["seats"][4]["team_id"], 6);
+
+    let (st_add6, lob_added6) = json_req(
+        &p1,
+        "PUT",
+        &format!("/api/games/{}/lobby/seat", gid),
+        Some(json!({ "action": "add", "is_human": false, "ai_difficulty": "standard" })),
+    )
+    .await;
+    assert_eq!(st_add6, StatusCode::OK);
+    assert_eq!(lob_added6["seats"][5]["team_id"], 3);
+
+    let (st_rm6, _) = json_req(
+        &p1,
+        "PUT",
+        &format!("/api/games/{}/lobby/seat", gid),
+        Some(json!({ "action": "remove", "empire_id": 6 })),
+    )
+    .await;
+    assert_eq!(st_rm6, StatusCode::OK);
+
+    let (st_t4, lob_t4) = json_req(
+        &p1,
+        "PUT",
+        &format!("/api/games/{}/lobby/seat", gid),
+        Some(json!({ "action": "configure", "empire_id": 5, "team_id": 4 })),
+    )
+    .await;
+    assert_eq!(st_t4, StatusCode::OK);
+    assert_eq!(lob_t4["seats"][4]["team_id"], 4);
+
+    let (st_diff, lob_diff) = json_req(
+        &p1,
+        "PUT",
+        &format!("/api/games/{}/lobby/seat", gid),
+        Some(json!({ "action": "configure", "empire_id": 5, "ai_difficulty": "expert" })),
+    )
+    .await;
+    assert_eq!(st_diff, StatusCode::OK);
+    assert_eq!(lob_diff["seats"][4]["team_id"], 4);
+
+    let (st_hum, lob_hum) = json_req(
+        &p1,
+        "PUT",
+        &format!("/api/games/{}/lobby/seat", gid),
+        Some(json!({ "action": "configure", "empire_id": 5, "is_human": true })),
+    )
+    .await;
+    assert_eq!(st_hum, StatusCode::OK);
+    assert_eq!(lob_hum["seats"][4]["team_id"], 4);
+
+    let (st_rm, _) = json_req(
+        &p1,
+        "PUT",
+        &format!("/api/games/{}/lobby/seat", gid),
+        Some(json!({ "action": "remove", "empire_id": 5 })),
+    )
+    .await;
+    assert_eq!(st_rm, StatusCode::OK);
+
+    // 3. Join p2, ready, and start the 2v2 (Human+AI vs Human+AI) match
+    let code = created["invite_code"].as_str().unwrap();
+    let (st_j, _) = json_req(
+        &p2,
+        "POST",
+        "/api/games/join",
+        Some(json!({ "invite_code": code })),
+    )
+    .await;
+    assert_eq!(st_j, StatusCode::OK);
+    let (st_r, _) = json_req(
+        &p2,
+        "PUT",
+        &format!("/api/games/{}/lobby/seat", gid),
+        Some(json!({ "action": "self", "ready": true })),
+    )
+    .await;
+    assert_eq!(st_r, StatusCode::OK);
+
+    let (st_start, gs_p1) = json_req(&p1, "POST", &format!("/api/games/{}/start", gid), None).await;
+    assert_eq!(st_start, StatusCode::OK);
+    assert_eq!(gs_p1["view"]["teams"]["1"], 1);
+    assert_eq!(gs_p1["view"]["teams"]["2"], 2);
+    assert_eq!(gs_p1["view"]["teams"]["3"], 1);
+    assert_eq!(gs_p1["view"]["teams"]["4"], 2);
+
+    // 4. Shared vision with AI ally (#3) and fog-of-war against enemy Human (#2) & AI (#4)
+    let me = json_req(&p1, "GET", "/api/auth/me", None).await.1;
+    let p1_uid = me["user"]["id"].as_i64().unwrap();
+    let stored = db.load_game(gid, p1_uid).unwrap().unwrap();
+    let hw_of = |eid: u32| -> u64 {
+        stored
+            .universe
+            .planets
+            .iter()
+            .find(|p| p.owner == Some(eid))
+            .unwrap()
+            .id as u64
+    };
+    let ai_ally_hw = hw_of(3);
+    let enemy_p2_hw = hw_of(2);
+    let enemy_ai_hw = hw_of(4);
+    let reports = gs_p1["view"]["planet_reports"].as_array().unwrap();
+    let rep_of = |pid: u64| {
+        reports
+            .iter()
+            .find(|r| r["id"].as_u64() == Some(pid))
+            .unwrap()
+    };
+    assert_eq!(rep_of(ai_ally_hw)["in_scanner_range"], true);
+    assert_eq!(rep_of(ai_ally_hw)["intel"]["owner"], 3);
+    assert_eq!(rep_of(enemy_p2_hw)["in_scanner_range"], false);
+    assert_eq!(rep_of(enemy_ai_hw)["in_scanner_range"], false);
 }
