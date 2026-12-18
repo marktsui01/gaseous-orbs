@@ -194,6 +194,13 @@ class CdpClient {
     });
   }
 
+  async screenshot(dir, filename) {
+    if (!dir) return;
+    await new Promise((r) => setTimeout(r, 150));
+    const { data } = await this.send("Page.captureScreenshot", { format: "png" });
+    fs.writeFileSync(path.join(dir, filename), Buffer.from(data, "base64"));
+  }
+
   close() {
     try {
       this.ws.close();
@@ -220,6 +227,10 @@ async function setMobileViewport(cdp, width, height) {
 async function main() {
   assert(fs.existsSync(SERVER_BIN), `Missing server binary at ${SERVER_BIN}`);
   assert(fs.existsSync(CHROMIUM_BIN), `Chromium not found at ${CHROMIUM_BIN}`);
+
+  const scArgIdx = process.argv.indexOf("--screenshots");
+  const screenshotDir = scArgIdx >= 0 ? process.argv[scArgIdx + 1] : null;
+  if (screenshotDir) fs.mkdirSync(screenshotDir, { recursive: true });
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "stars-ui-mobile-"));
   const dbPath = path.join(tmpDir, "mobile_test.db");
@@ -619,11 +630,130 @@ async function main() {
       return { cw: c.width, playBottom: play.bottom, winH: window.innerHeight };
     })()`);
     assert(vcrLand.cw <= 190 && vcrLand.playBottom <= vcrLand.winH, `Landscape VCR clipped: ${JSON.stringify(vcrLand)}`);
+    await cdp.click('[data-close="modal-vcr"]', "Close VCR modal");
+
+    // 4. Custom Game / Multiplayer modal across 390x844, 375x667, and 844x390 + Solo 2v2 launch
+    await setMobileViewport(cdp, 390, 844);
+    await cdp.click("#btn-mobile-menu", "Open Menu for Custom Game");
+    await cdp.click("#btn-mob-games", "Open Games modal for Custom Game");
+    await cdp.waitFor(`!document.getElementById("modal-games").classList.contains("hidden") && Boolean(document.getElementById("btn-create-mp-lobby"))`, "Games modal opened for Custom Game");
+    const mobGamesCheck = await cdp.eval(`(() => {
+      const body = document.querySelector("#modal-games .modal-body");
+      const br = body.getBoundingClientRect();
+      const btn = document.getElementById("btn-create-mp-lobby").getBoundingClientRect();
+      return {
+        hasHumansInput: Boolean(document.getElementById("new-mp-humans")),
+        btnRightOk: btn.right <= br.right + 1,
+        btnWidth: btn.width,
+        docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+        bodyOverflow: body.scrollWidth - body.clientWidth,
+      };
+    })()`);
+    assert.equal(mobGamesCheck.hasHumansInput, false, "Mobile #new-mp-humans must be removed");
+    assert(mobGamesCheck.btnRightOk && mobGamesCheck.btnWidth > 0 && mobGamesCheck.bodyOverflow <= 1 && mobGamesCheck.docOverflow === 0, `Mobile Games Custom Game button layout issue: ${JSON.stringify(mobGamesCheck)}`);
+
+    await cdp.eval(`(() => {
+      document.getElementById("new-game-name").value = "Mobile 2v2";
+      document.getElementById("new-game-planets").value = "24";
+      document.getElementById("new-game-empires").value = "4";
+    })()`);
+    await cdp.click("#btn-create-mp-lobby", "Open Custom Game modal on mobile");
+    await cdp.waitFor(
+      `!document.getElementById("modal-lobby").classList.contains("hidden") && document.getElementById("lobby-invite-row").classList.contains("hidden") && document.querySelectorAll('#lobby-seats-list .lobby-seat-row').length === 4`,
+      "Mobile 4-seat Custom Game modal opened"
+    );
+
+    const checkMobileLobbyLayout = async (label) => {
+      const m = await cdp.eval(`(() => {
+        const body = document.querySelector("#modal-lobby .modal-body");
+        const br = body.getBoundingClientRect();
+        const bad = [];
+        for (const el of document.querySelectorAll("#lobby-seats-list select, #lobby-seats-list button, #lobby-invite-row code, #lobby-invite-row button")) {
+          if (el.offsetParent === null) continue;
+          const r = el.getBoundingClientRect();
+          if (r.right > br.right + 1 || r.left < br.left - 1 || r.width <= 0) {
+            bad.push({ tag: el.tagName, cls: el.className, txt: (el.textContent || "").slice(0, 20), l: Math.round(r.left), r: Math.round(r.right), bl: Math.round(br.left), br: Math.round(br.right) });
+          }
+        }
+        return {
+          docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+          bodyOverflow: body.scrollWidth - body.clientWidth,
+          bad,
+        };
+      })()`);
+      assert.equal(m.docOverflow, 0, `${label} document horizontal overflow: ${JSON.stringify(m)}`);
+      assert(m.bodyOverflow <= 1, `${label} #modal-lobby .modal-body overflow: ${JSON.stringify(m)}`);
+      assert.equal(m.bad.length, 0, `${label} clipped controls: ${JSON.stringify(m.bad)}`);
+    };
+
+    const setMobSelect = async (selector, value, waitExpr, label) => {
+      await cdp.eval(`(() => {
+        const sel = document.querySelector(${JSON.stringify(selector)});
+        sel.value = ${JSON.stringify(value)};
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(waitExpr, label);
+    };
+
+    await setMobSelect('#lobby-seats-list [data-seat-team="2"]', "1", `document.querySelector('#lobby-seats-list [data-seat-team="2"]')?.value === "1"`, "Mobile AI#2 Team 1");
+    await setMobSelect('#lobby-seats-list [data-seat-ai-race="2"]', "He", `document.querySelector('#lobby-seats-list [data-seat-ai-race="2"]')?.value === "He"`, "Mobile AI#2 race He");
+    await setMobSelect('#lobby-seats-list [data-seat-diff="2"]', "FrigateRush", `document.querySelector('#lobby-seats-list [data-seat-diff="2"]')?.value === "FrigateRush"`, "Mobile AI#2 FrigateRush");
+    await setMobSelect('#lobby-seats-list [data-seat-team="3"]', "2", `document.querySelector('#lobby-seats-list [data-seat-team="3"]')?.value === "2"`, "Mobile AI#3 Team 2");
+    await setMobSelect('#lobby-seats-list [data-seat-diff="3"]', "PacketSpam", `document.querySelector('#lobby-seats-list [data-seat-diff="3"]')?.value === "PacketSpam" && document.querySelector('#lobby-seats-list [data-seat-ai-race="3"]')?.value === "Pp" && document.querySelector('#lobby-seats-list [data-seat-ai-race="3"]')?.disabled === true`, "Mobile AI#3 PacketSpam locks Pp");
+    await setMobSelect('#lobby-seats-list [data-seat-team="4"]', "2", `document.querySelector('#lobby-seats-list [data-seat-team="4"]')?.value === "2"`, "Mobile AI#4 Team 2");
+    await setMobSelect('#lobby-seats-list [data-seat-diff="4"]', "MineWall", `document.querySelector('#lobby-seats-list [data-seat-diff="4"]')?.value === "MineWall" && document.querySelector('#lobby-seats-list [data-seat-ai-race="4"]')?.value === "Sd" && document.querySelector('#lobby-seats-list [data-seat-ai-race="4"]')?.disabled === true`, "Mobile AI#4 MineWall locks Sd");
+
+    const mobTeamsTxt = await cdp.eval(`document.getElementById("lobby-teams-summary").textContent`);
+    assert(mobTeamsTxt.includes("Teams (2):"), `Expected Teams (2): on mobile, got ${mobTeamsTxt}`);
+    await checkMobileLobbyLayout("390x844 Custom 2v2");
+    await cdp.screenshot(screenshotDir, "01_mobile_390_custom_2v2.png");
+
+    await cdp.click("#btn-lobby-add-human", "Add human seat on mobile");
+    await cdp.waitFor(
+      `document.querySelectorAll('#lobby-seats-list .lobby-seat-row').length === 5 && !document.getElementById("lobby-invite-row").classList.contains("hidden")`,
+      "Mobile invite code bar shown for 2-human lobby"
+    );
+    await checkMobileLobbyLayout("390x844 MP 2-human");
+    await cdp.screenshot(screenshotDir, "02_mobile_390_mp_2h.png");
+
+    await cdp.click('#lobby-seats-list [data-seat-remove="5"]', "Remove extra human seat on mobile");
+    await cdp.waitFor(
+      `document.querySelectorAll('#lobby-seats-list .lobby-seat-row').length === 4 && document.getElementById("lobby-invite-row").classList.contains("hidden")`,
+      "Mobile returned to 1-human solo setup"
+    );
+
+    await setMobileViewport(cdp, 375, 667);
+    await checkMobileLobbyLayout("375x667 Custom 2v2");
+    await cdp.screenshot(screenshotDir, "03_mobile_375_custom_2v2.png");
+
+    await setMobileViewport(cdp, 844, 390);
+    await checkMobileLobbyLayout("844x390 Landscape Custom 2v2");
+    await cdp.screenshot(screenshotDir, "04_mobile_844_landscape_custom.png");
+
+    await setMobileViewport(cdp, 390, 844);
+    await cdp.click("#btn-lobby-start", "Start Solo 2v2 on mobile");
+    await cdp.waitFor(
+      `document.getElementById("modal-lobby").classList.contains("hidden") && document.getElementById("hud-game-name").textContent === "Mobile 2v2" && document.getElementById("hud-year").textContent === "2400"`,
+      "Mobile Solo 2v2 started"
+    );
+    const mobSoloHud = await cdp.eval(`({
+      mpStatHidden: document.getElementById("hud-mp-status").classList.contains("hidden"),
+      forceHidden: document.getElementById("btn-force-turn").classList.contains("hidden"),
+      docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+    })`);
+    assert.equal(mobSoloHud.mpStatHidden, true, "Mobile MP pill hidden in solo mode");
+    assert.equal(mobSoloHud.forceHidden, true, "Mobile Force button hidden in solo mode");
+    assert.equal(mobSoloHud.docOverflow, 0, `Mobile started solo overflow: ${JSON.stringify(mobSoloHud)}`);
+    await cdp.click("#btn-end-turn", "Advance Mobile Solo 2v2 turn");
+    await cdp.waitFor(`document.getElementById("hud-year").textContent === "2401"`, "Mobile Solo 2v2 advanced to 2401", 12000);
+    await cdp.screenshot(screenshotDir, "05_mobile_390_started_solo_2v2.png");
 
     assert.deepEqual(cdp.consoleErrors, [], `Mobile console errors: ${cdp.consoleErrors.join(" | ")}`);
     assert.deepEqual(cdp.pageExceptions, [], `Mobile page exceptions: ${cdp.pageExceptions.join(" | ")}`);
 
-    console.log("UI MOBILE PASS: 390x844, 375x667, and 844x390 mobile flows verified (0 console errors, 0 exceptions).");
+    console.log(
+      `UI MOBILE PASS: 390x844, 375x667, and 844x390 mobile flows + Custom Game 2v2 verified (0 console errors, 0 exceptions${screenshotDir ? `, screenshots -> ${screenshotDir}` : ""}).`
+    );
   } catch (err) {
     if (cdp) {
       if (cdp.consoleErrors.length) console.error("Captured consoleErrors:", cdp.consoleErrors);

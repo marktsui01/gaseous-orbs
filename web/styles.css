@@ -3913,6 +3913,12 @@ html[data-text-scale="130"] .toast-container {
   flex-wrap: wrap;
 }
 
+.lobby-seat-actions select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+  border-style: dashed;
+}
+
 .lobby-teams-summary {
   margin-bottom: 8px;
   line-height: 1.4;
@@ -3920,4 +3926,21 @@ html[data-text-scale="130"] .toast-container {
 
 .lobby-teams-summary.is-warn {
   color: var(--warn-text);
+}
+
+@media (max-width: 600px) {
+  .lobby-seat-meta {
+    flex: 1 1 100%;
+  }
+  .lobby-seat-actions {
+    width: 100%;
+    gap: 6px;
+  }
+  .lobby-seat-actions [data-seat-diff] {
+    flex: 1 1 130px;
+    min-width: 0;
+  }
+  .lobby-seat-actions [data-seat-remove] {
+    margin-left: auto;
+  }
 }

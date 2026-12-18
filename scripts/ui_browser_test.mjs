@@ -1721,6 +1721,7 @@ async function main() {
       `document.querySelector('#lobby-seats-list [data-seat-team="3"]')?.value === "4" && document.getElementById("lobby-teams-summary").textContent.includes("T4: #3 AI")`,
       "AI seat assigned to Team 4 and reflected in team summary"
     );
+    await cdp.screenshot(screenshotDir, "11_mp_lobby_2h_host.png");
     await cdp.click("#btn-lobby-close", "Close lobby modal before switching to guest");
 
     // Switch to bob_ui via Token Sign-In, join via invite code, and Mark Ready
@@ -1741,6 +1742,9 @@ async function main() {
     await cdp.waitFor(`Boolean(document.getElementById("modal-lobby")) && !document.getElementById("modal-lobby").classList.contains("hidden")`, "MP Lobby opened for guest");
     const guestAiTeamShown = await cdp.eval(`document.getElementById("lobby-seats-list").textContent.includes("Team 4")`);
     assert.equal(guestAiTeamShown, true, "Expected guest view to show AI Seat 3's Team 4 badge");
+    const guestAiRaceShown = await cdp.eval(`document.getElementById("lobby-seats-list").textContent.includes("WM") && document.getElementById("lobby-seats-list").textContent.includes("Standard")`);
+    assert.equal(guestAiRaceShown, true, "Expected guest view to show AI Seat 3's WM race badge and Standard strategy");
+    await cdp.screenshot(screenshotDir, "12_mp_lobby_2h_guest.png");
     await cdp.click("#btn-lobby-ready", "Guest marks ready");
     await cdp.waitFor(`document.getElementById("btn-lobby-ready").textContent.includes("Ready")`, "Guest ready state toggled");
     await cdp.click("#btn-lobby-close", "Close guest lobby");
@@ -1824,6 +1828,153 @@ async function main() {
     await cdp.click("#btn-force-turn", "Arm Force Turn");
     await cdp.click("#btn-force-turn", "Confirm Force Turn");
     await cdp.waitFor(`document.getElementById("hud-year").textContent === "2401" && document.getElementById("hud-mp-status").textContent.trim() === "0/2"`, "Host Force Turn resolved year 2401");
+
+    // 7h. Solo 2v2 Custom Game flow: +Add Human / Remove down to 1, Cheese AI locks, bounds check at 1440x900 & 1280x800, Solo mode turn/rewind & Scoreboard ally check
+    await cdp.click("#btn-games-modal", "Open Games modal for Solo 2v2 Custom Game");
+    await cdp.waitFor(`Boolean(document.getElementById("modal-games")) && !document.getElementById("modal-games").classList.contains("hidden")`, "Games modal opened for Custom Game");
+    const createBarCheck = await cdp.eval(`({
+      hasHumansInput: Boolean(document.getElementById("new-mp-humans")),
+      btnText: document.getElementById("btn-create-mp-lobby")?.textContent?.trim() || "",
+    })`);
+    assert.equal(createBarCheck.hasHumansInput, false, "Separate #new-mp-humans spinner must be removed");
+    assert(createBarCheck.btnText.includes("Custom Game"), `Expected Custom Game button text, got ${createBarCheck.btnText}`);
+    await cdp.eval(`(() => {
+      document.getElementById("new-game-name").value = "Solo 2v2 Custom";
+      document.getElementById("new-game-planets").value = "24";
+      document.getElementById("new-game-empires").value = "4";
+    })()`);
+    await cdp.click("#btn-create-mp-lobby", "Create 4-seat Solo Custom Game");
+    await cdp.waitFor(
+      `!document.getElementById("modal-lobby").classList.contains("hidden") && document.getElementById("lobby-title").textContent.includes("Custom Game —") && document.getElementById("lobby-invite-row").classList.contains("hidden") && document.getElementById("lobby-status-note").textContent.includes("Solo Custom Game") && document.querySelectorAll('#lobby-seats-list .lobby-seat-row').length === 4`,
+      "4-seat Solo Custom Game modal opened with hidden invite bar"
+    );
+
+    // Add a Human seat (invite bar appears) -> remove it (back to 1 human, invite bar hides)
+    await cdp.click("#btn-lobby-add-human", "Add extra Human seat");
+    await cdp.waitFor(
+      `document.querySelectorAll('#lobby-seats-list .lobby-seat-row').length === 5 && !document.getElementById("lobby-invite-row").classList.contains("hidden") && Boolean(document.querySelector('#lobby-seats-list [data-seat-remove="5"]'))`,
+      "Added 2nd human seat reveals invite bar and remove button"
+    );
+    await cdp.click('#lobby-seats-list [data-seat-remove="5"]', "Remove extra Human seat down to 1 human");
+    await cdp.waitFor(
+      `document.querySelectorAll('#lobby-seats-list .lobby-seat-row').length === 4 && document.getElementById("lobby-invite-row").classList.contains("hidden")`,
+      "Removing 2nd human seat returns to 1-human solo setup"
+    );
+
+    // Add an AI seat (Seat 5) -> remove it
+    await cdp.click("#btn-lobby-add-seat", "Add extra AI seat");
+    await cdp.waitFor(
+      `document.querySelectorAll('#lobby-seats-list .lobby-seat-row').length === 5 && document.querySelector('#lobby-seats-list [data-seat-team="5"]')?.value === "5"`,
+      "Added AI Seat 5 defaults to Team 5"
+    );
+    await cdp.click('#lobby-seats-list [data-seat-remove="5"]', "Remove extra AI seat");
+    await cdp.waitFor(
+      `document.querySelectorAll('#lobby-seats-list .lobby-seat-row').length === 4`,
+      "Removed AI Seat 5 back to 4 seats"
+    );
+
+    // Configure 2v2: T1 (tunky_ui + AI#2 Wm/Hard) vs T2 (AI#3 PacketSpam/Pp + AI#4 MineWall/Sd)
+    const setSeatSelect = async (selector, value, waitExpr, label) => {
+      await cdp.eval(`(() => {
+        const sel = document.querySelector(${JSON.stringify(selector)});
+        sel.value = ${JSON.stringify(value)};
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(waitExpr, label);
+    };
+    await setSeatSelect('#lobby-seats-list [data-seat-team="2"]', "1", `document.querySelector('#lobby-seats-list [data-seat-team="2"]')?.value === "1"`, "AI#2 on Team 1");
+    await setSeatSelect('#lobby-seats-list [data-seat-ai-race="2"]', "Wm", `document.querySelector('#lobby-seats-list [data-seat-ai-race="2"]')?.value === "Wm"`, "AI#2 race Wm");
+    await setSeatSelect('#lobby-seats-list [data-seat-diff="2"]', "Hard", `document.querySelector('#lobby-seats-list [data-seat-diff="2"]')?.value === "Hard"`, "AI#2 strategy Hard");
+    await setSeatSelect('#lobby-seats-list [data-seat-team="3"]', "2", `document.querySelector('#lobby-seats-list [data-seat-team="3"]')?.value === "2"`, "AI#3 on Team 2");
+    await setSeatSelect('#lobby-seats-list [data-seat-diff="3"]', "PacketSpam", `document.querySelector('#lobby-seats-list [data-seat-diff="3"]')?.value === "PacketSpam" && document.querySelector('#lobby-seats-list [data-seat-ai-race="3"]')?.value === "Pp" && document.querySelector('#lobby-seats-list [data-seat-ai-race="3"]')?.disabled === true`, "AI#3 PacketSpam locks race Pp");
+    await setSeatSelect('#lobby-seats-list [data-seat-team="4"]', "2", `document.querySelector('#lobby-seats-list [data-seat-team="4"]')?.value === "2"`, "AI#4 on Team 2");
+    await setSeatSelect('#lobby-seats-list [data-seat-diff="4"]', "MineWall", `document.querySelector('#lobby-seats-list [data-seat-diff="4"]')?.value === "MineWall" && document.querySelector('#lobby-seats-list [data-seat-ai-race="4"]')?.value === "Sd" && document.querySelector('#lobby-seats-list [data-seat-ai-race="4"]')?.disabled === true`, "AI#4 MineWall locks race Sd");
+
+    const soloSummaryCheck = await cdp.eval(`({
+      summary: document.getElementById("lobby-teams-summary").textContent,
+      startDisabled: document.getElementById("btn-lobby-start").disabled,
+    })`);
+    assert(soloSummaryCheck.summary.includes("Teams (2):"), `Expected Teams (2): summary, got ${soloSummaryCheck.summary}`);
+    assert(soloSummaryCheck.summary.includes("T1: #1 tunky_ui, #2 AI"), `Expected T1 alliance summary, got ${soloSummaryCheck.summary}`);
+    assert(soloSummaryCheck.summary.includes("T2: #3 AI, #4 AI"), `Expected T2 enemy summary, got ${soloSummaryCheck.summary}`);
+    assert.equal(soloSummaryCheck.startDisabled, false, "Start Game button should be enabled for valid 1-human 2v2 setup");
+
+    const checkLobbyBounds = async (label) => {
+      const m = await cdp.eval(`(() => {
+        const body = document.querySelector("#modal-lobby .modal-body");
+        const bodyRect = body.getBoundingClientRect();
+        const bad = [];
+        for (const el of document.querySelectorAll("#lobby-seats-list select, #lobby-seats-list button")) {
+          const r = el.getBoundingClientRect();
+          if (r.right > bodyRect.right + 1 || r.left < bodyRect.left - 1 || r.width <= 0 || r.height < 24) {
+            bad.push({ tag: el.tagName, text: el.textContent.slice(0, 20), l: r.left, r: r.right, bl: bodyRect.left, br: bodyRect.right, w: r.width, h: r.height });
+          }
+        }
+        return {
+          docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+          bodyOverflow: body.scrollWidth - body.clientWidth,
+          bad,
+        };
+      })()`);
+      assert.equal(m.docOverflow, 0, `${label} document horizontal overflow: ${JSON.stringify(m)}`);
+      assert(m.bodyOverflow <= 1, `${label} #modal-lobby .modal-body overflow: ${JSON.stringify(m)}`);
+      assert.equal(m.bad.length, 0, `${label} clipped/undersized controls: ${JSON.stringify(m.bad)}`);
+    };
+
+    await checkLobbyBounds("1440x900");
+    await cdp.screenshot(screenshotDir, "09_custom_game_solo_2v2_1440.png");
+
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 1280,
+      height: 800,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    await checkLobbyBounds("1280x800");
+    await cdp.screenshot(screenshotDir, "10_custom_game_solo_2v2_1280.png");
+
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 1440,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+
+    // Launch Solo 2v2 and verify Solo mode controls, turn resolution, Turn-DAG rewind, and AI ally scoreboard
+    await cdp.click("#btn-lobby-start", "Start Solo 2v2 Custom Game");
+    await cdp.waitFor(
+      `document.getElementById("modal-lobby").classList.contains("hidden") && document.getElementById("hud-game-name").textContent === "Solo 2v2 Custom"`,
+      "Solo 2v2 Custom Game started"
+    );
+    const soloActiveState = await evalActiveGameState(cdp);
+    assert.equal(soloActiveState?.mode, "solo", `Expected solo mode, got ${soloActiveState?.mode}`);
+    assert.deepEqual(soloActiveState?.view?.teams, { "1": 1, "2": 1, "3": 2, "4": 2 });
+    const soloHudCheck = await cdp.eval(`({
+      endTxt: document.getElementById("btn-end-turn").textContent.trim(),
+      mpStatHidden: document.getElementById("hud-mp-status").classList.contains("hidden"),
+      forceHidden: document.getElementById("btn-force-turn").classList.contains("hidden"),
+      prevHidden: document.getElementById("btn-turn-prev").classList.contains("hidden"),
+      nextHidden: document.getElementById("btn-turn-next").classList.contains("hidden"),
+    })`);
+    assert(soloHudCheck.endTxt.includes("End Turn"), `Expected End Turn button, got ${soloHudCheck.endTxt}`);
+    assert.equal(soloHudCheck.mpStatHidden, true, "MP status pill must be hidden in solo mode");
+    assert.equal(soloHudCheck.forceHidden, true, "Force Turn button must be hidden in solo mode");
+    assert.equal(soloHudCheck.prevHidden, false, "Prev turn button must be visible in solo mode");
+    assert.equal(soloHudCheck.nextHidden, false, "Next turn button must be visible in solo mode");
+
+    await cdp.click("#btn-end-turn", "Advance Solo 2v2 turn (runs Hard + PacketSpam + MineWall AIs)");
+    await cdp.waitFor(`document.getElementById("hud-year").textContent === "2401"`, "Solo 2v2 advanced to year 2401", 12000);
+    await cdp.click("#btn-turn-prev", "Rewind Solo 2v2 back to 2400");
+    await cdp.waitFor(`document.getElementById("hud-year").textContent === "2400"`, "Solo 2v2 Turn-DAG rewound to year 2400");
+
+    await cdp.eval(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", bubbles: true }))`);
+    await cdp.waitFor(`!document.getElementById("modal-victory").classList.contains("hidden") && Boolean(document.querySelector('[data-vic-tab="scoreboard"]'))`, "Opened Scores modal for Solo 2v2");
+    await cdp.click('[data-vic-tab="scoreboard"]', "Switch to Scoreboard tab");
+    await cdp.waitFor(`document.getElementById("victory-modal-body").textContent.includes("Ally")`, "AI ally shown in Scoreboard");
+    const sbTxt = await cdp.eval(`document.getElementById("victory-modal-body").textContent`);
+    assert(sbTxt.includes("Wm") && sbTxt.includes("Hard"), `Expected AI ally traits (Wm, Hard) in Scoreboard, got snippet: ${sbTxt.slice(0, 400)}`);
+    await cdp.click('[data-close="modal-victory"]', "Close Scores modal");
 
     // 8. Enforce zero runtime console errors & uncaught page exceptions
     assert.deepEqual(cdp.consoleErrors, [], `Browser console errors: ${cdp.consoleErrors.join(" | ")}`);
