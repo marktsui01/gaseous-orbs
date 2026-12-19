@@ -127,6 +127,14 @@ const state = {
   lobbyState: null,
   lobbyPollTimer: null,
   lobbyRaceOpen: false,
+  lobbyMapOpen: false,
+  lobbyConfigDirty: false,
+  lobbyConfigTimer: null,
+  lobbyMapSaveState: "",
+  lobbyRaceDirty: false,
+  lobbyRaceTimer: null,
+  lobbyRaceSaveState: "",
+  lobbyStarting: false,
   lobbyBusy: false,
   lobbyPendingOps: 0,
   lobbyQueue: Promise.resolve(),
@@ -248,18 +256,34 @@ const els = {
   lobbyInviteRow: document.getElementById("lobby-invite-row"),
   lobbyInviteCode: document.getElementById("lobby-invite-code"),
   btnLobbyCopyCode: document.getElementById("btn-lobby-copy-code"),
+  btnLobbyRegenCode: document.getElementById("btn-lobby-regen-code"),
   lobbyStatusNote: document.getElementById("lobby-status-note"),
+  lobbyMapPanel: document.getElementById("lobby-map-panel"),
+  lobbyMapSaveState: document.getElementById("lobby-map-save-state"),
+  btnLobbyToggleMap: document.getElementById("btn-lobby-toggle-map"),
+  lobbyMapSummary: document.getElementById("lobby-map-summary"),
+  lobbyMapEditor: document.getElementById("lobby-map-editor"),
+  lobbyCfgName: document.getElementById("lobby-cfg-name"),
+  lobbyCfgSize: document.getElementById("lobby-cfg-size"),
+  lobbyCfgDensity: document.getElementById("lobby-cfg-density"),
+  lobbyCfgPlanets: document.getElementById("lobby-cfg-planets"),
+  lobbyCfgNameTheme: document.getElementById("lobby-cfg-name-theme"),
+  lobbyCfgSeed: document.getElementById("lobby-cfg-seed"),
+  lobbyCfgPublicScores: document.getElementById("lobby-cfg-public-scores"),
   lobbyTeamsSummary: document.getElementById("lobby-teams-summary"),
   btnLobbyAddHuman: document.getElementById("btn-lobby-add-human"),
   btnLobbyAddSeat: document.getElementById("btn-lobby-add-seat"),
   lobbySeatsList: document.getElementById("lobby-seats-list"),
   lobbyMyRaceLabel: document.getElementById("lobby-my-race-label"),
+  lobbyRaceSaveState: document.getElementById("lobby-race-save-state"),
   btnLobbyToggleRace: document.getElementById("btn-lobby-toggle-race"),
   btnLobbySaveRace: document.getElementById("btn-lobby-save-race"),
   lobbyRaceWizardBox: document.getElementById("lobby-race-wizard-box"),
   lobbyError: document.getElementById("lobby-error"),
   btnLobbyReady: document.getElementById("btn-lobby-ready"),
   btnLobbyStart: document.getElementById("btn-lobby-start"),
+  btnLobbyLeave: document.getElementById("btn-lobby-leave"),
+  btnLobbyDelete: document.getElementById("btn-lobby-delete"),
   btnLobbyClose: document.getElementById("btn-lobby-close"),
   toastContainer: document.getElementById("toast-container"),
 };
@@ -785,9 +809,28 @@ const raceWizard = new RaceWizardController(document.getElementById("race-wizard
         ? ""
         : `Custom race over 1,650 AP budget (${bd?.remaining ?? 0} AP remaining).`;
     }
+    if (state.lobbyRaceOpen && state.lobbyState) {
+      if (!valid) {
+        setLobbySaveBadge(els.lobbyRaceSaveState, "Over 1,650 AP");
+      } else if (state.lobbyRaceSaveState === "Over 1,650 AP") {
+        setLobbySaveBadge(els.lobbyRaceSaveState, state.lobbyRaceDirty ? "Unsaved" : "Saved");
+      }
+      syncLobbyActionButtons();
+    }
+  },
+  onChange: (race) => {
+    if (!state.lobbyRaceOpen || !state.lobbyState) return;
+    state.lobbyRaceDirty = true;
+    if (els.lobbyMyRaceLabel && race) {
+      els.lobbyMyRaceLabel.textContent = `${race.name || "Custom"} (${race.prt})`;
+    }
+    setLobbySaveBadge(els.lobbyRaceSaveState, "Unsaved");
+    lobbyRaceAutoSave();
   },
   onToast: (msg, isErr) => toast(msg, isErr),
 });
+
+let lobbyRaceAutoSave = () => {};
 
 const techTree = new TechTreeController(document.getElementById("tech-modal-body"), {
   updateOrders,
@@ -897,11 +940,33 @@ function closeModal(id) {
   if (id === "modal-vcr") vcrViewer.stop();
   if (id === "modal-designer") designer?.close?.();
   if (id === "modal-lobby") {
+    const activeLobby = state.lobbyState;
+    const pendingCfg =
+      activeLobby?.is_host && state.lobbyConfigDirty ? readLobbyMapPayloadIfChanged(activeLobby) : null;
+    const pendingRace =
+      activeLobby && state.lobbyRaceOpen && state.lobbyRaceDirty && raceWizard.isRaceValid()
+        ? raceWizard.getRaceConfig()
+        : null;
+    const pendingGameId = activeLobby?.game_id ?? null;
+    clearLobbyTimers();
     stopLobbyPolling();
     state.lobbyRaceOpen = false;
+    state.lobbyRaceDirty = false;
+    state.lobbyConfigDirty = false;
+    state.lobbyMapSaveState = "";
+    state.lobbyRaceSaveState = "";
     els.lobbyRaceWizardBox?.classList.add("hidden");
     els.btnLobbySaveRace?.classList.add("hidden");
+    if (els.btnLobbyToggleRace) els.btnLobbyToggleRace.textContent = "Customize Race";
     mountRaceWizard(els.gamesRaceWizardHost);
+    if (pendingGameId != null) {
+      if (pendingCfg) {
+        api.updateLobbyConfig(pendingGameId, pendingCfg).catch(() => {});
+      }
+      if (pendingRace) {
+        api.updateLobbySeat(pendingGameId, { action: "self", race: pendingRace }).catch(() => {});
+      }
+    }
   }
   const el = document.getElementById(id);
   if (!el || el.classList.contains("hidden")) return;
@@ -2232,7 +2297,9 @@ async function refreshSavedGamesList() {
         const delBtn =
           g.is_host !== false
             ? `<button class="btn btn-sm btn-danger" data-del-gid="${g.id}">Delete</button>`
-            : "";
+            : isLobby
+              ? `<button class="btn btn-sm btn-danger" data-leave-lobby="${g.id}">Leave</button>`
+              : "";
         return `<div class="saved-game-row">
           <div>
             <strong>${escHtml(g.name)}</strong> ${badge}
@@ -2293,6 +2360,34 @@ async function refreshSavedGamesList() {
                 applyLoadedGame(null, false);
               }
             }
+            await refreshSavedGamesList();
+          } catch (err) {
+            toast(err.message, true);
+          }
+        });
+      })
+    );
+    els.savedGamesList.querySelectorAll("[data-leave-lobby]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        if (isServerBusy()) return;
+        if (!armTwoClickConfirm(btn, "Leave?", 3500)) return;
+        const leaveId = Number(btn.dataset.leaveLobby);
+        return runMutation(async () => {
+          try {
+            await api.leaveLobby(leaveId);
+            if (state.authUser) {
+              const key = lastGameStorageKey(state.authUser.id);
+              if (localStorage.getItem(key) === String(leaveId)) {
+                localStorage.removeItem(key);
+              }
+            }
+            if (state.lobbyState?.game_id === leaveId) {
+              clearLobbyTimers();
+              stopLobbyPolling();
+              state.lobbyState = null;
+              closeModal("modal-lobby");
+            }
+            toast("Left lobby.");
             await refreshSavedGamesList();
           } catch (err) {
             toast(err.message, true);
@@ -2422,11 +2517,65 @@ function stopLobbyPolling() {
   }
 }
 
+function clearLobbyTimers() {
+  if (state.lobbyConfigTimer != null) {
+    clearTimeout(state.lobbyConfigTimer);
+    state.lobbyConfigTimer = null;
+  }
+  if (state.lobbyRaceTimer != null) {
+    clearTimeout(state.lobbyRaceTimer);
+    state.lobbyRaceTimer = null;
+  }
+}
+
+function setLobbySaveBadge(el, label) {
+  const isMap = el === els.lobbyMapSaveState;
+  if (isMap) state.lobbyMapSaveState = label || "";
+  else state.lobbyRaceSaveState = label || "";
+  if (!el) return;
+  if (!label) {
+    el.textContent = "";
+    el.className = "badge hidden";
+    return;
+  }
+  let cls = "badge";
+  if (label === "Saved") cls += " badge-ok";
+  else if (label === "Unsaved") cls += " badge-warn";
+  else if (label === "Saving...") cls += " badge-info";
+  else cls += " badge-danger";
+  el.textContent = label;
+  el.className = cls;
+}
+
+function handleLobbyRemoved(lobbyName, gameId) {
+  clearLobbyTimers();
+  stopLobbyPolling();
+  state.lobbyState = null;
+  state.lobbyRaceDirty = false;
+  state.lobbyConfigDirty = false;
+  state.lobbyStarting = false;
+  if (state.authUser && gameId != null) {
+    const key = lastGameStorageKey(state.authUser.id);
+    if (localStorage.getItem(key) === String(gameId)) {
+      localStorage.removeItem(key);
+    }
+  }
+  closeModal("modal-lobby");
+  const gamesModal = document.getElementById("modal-games");
+  if (gamesModal && !gamesModal.classList.contains("hidden")) {
+    refreshSavedGamesList().catch(() => {});
+  }
+  toast(
+    `You were removed from lobby "${lobbyName || "Unknown"}" (kicked by host or lobby cancelled).`,
+    true
+  );
+}
+
 function startLobbyPolling() {
   stopLobbyPolling();
   state.lobbyPollTimer = window.setInterval(() => {
     pollLobbyState().catch(() => {});
-  }, 5000);
+  }, 2500);
 }
 
 async function pollLobbyState() {
@@ -2435,22 +2584,40 @@ async function pollLobbyState() {
   if (document.visibilityState !== "visible") return;
   const modalEl = document.getElementById("modal-lobby");
   if (!modalEl || modalEl.classList.contains("hidden")) return;
-  if (state.lobbyBusy) return;
+  if (
+    state.lobbyBusy ||
+    state.lobbyPendingOps > 0 ||
+    state.lobbyStarting ||
+    document.querySelector('#modal-lobby [data-armed="1"]')
+  ) {
+    return;
+  }
+  const prevSeat = lobby.seats.find((s) => s.empire_id === lobby.viewer_empire_id);
+  const prevViewerReady = !lobby.is_host && Boolean(prevSeat?.ready);
   try {
     const fresh = await api.getLobby(lobby.game_id);
     if (!state.lobbyState || state.lobbyState.game_id !== lobby.game_id) return;
+    if (state.lobbyBusy || state.lobbyPendingOps > 0 || state.lobbyStarting) return;
     state.lobbyState = fresh;
     if (fresh.status !== "lobby") {
+      clearLobbyTimers();
       stopLobbyPolling();
+      state.lobbyState = null;
       closeModal("modal-lobby");
       const gs = await api.getGame(fresh.game_id);
       applyLoadedGame(gs, false);
       toast(`Multiplayer game "${gs.name}" started!`);
       return;
     }
+    const freshViewerSeat = fresh.seats.find((s) => s.empire_id === fresh.viewer_empire_id);
+    if (prevViewerReady && !freshViewerSeat?.ready) {
+      toast("Host updated sector settings — please review and click Mark Ready again.");
+    }
     renderLobbyModal();
-  } catch {
-    // Ignore transient lobby poll errors
+  } catch (err) {
+    if (err?.status === 404 || err?.status === 403) {
+      handleLobbyRemoved(lobby.name, lobby.game_id);
+    }
   }
 }
 
@@ -2501,6 +2668,114 @@ function lockedPrtForAiStrategy(val) {
   return null;
 }
 
+const THEME_DISPLAY_LABELS = {
+  astronomical: "Astronomical",
+  sci_fi_survey: "Sci-Fi Survey",
+  whimsical: "Whimsical",
+};
+
+const DENSITY_DISPLAY_LABELS = {
+  sparse: "Sparse",
+  normal: "Normal",
+  dense: "Dense",
+  packed: "Packed",
+};
+
+function formatLobbyMapSummary(cfg) {
+  if (!cfg) return "";
+  const sz = cfg.universe_size ? cfg.universe_size[0].toUpperCase() + cfg.universe_size.slice(1) : "Small";
+  const dims = `${Math.round(cfg.width || 800)}×${Math.round(cfg.height || 800)} ly`;
+  const den = DENSITY_DISPLAY_LABELS[cfg.universe_density] || cfg.universe_density || "Normal";
+  const theme = THEME_DISPLAY_LABELS[cfg.name_theme] || cfg.name_theme || "Astronomical";
+  const seed = cfg.seed != null ? `Seed ${cfg.seed}` : "Random seed";
+  const scores = cfg.public_scores !== false ? "Public Scores" : "Private Scores";
+  return `${sz} (${dims}) • ${den} • ${cfg.num_planets} planets • ${theme} • ${seed} • ${scores}`;
+}
+
+function syncLobbyMapInputsFromState(lobby, { force = false } = {}) {
+  if (!lobby || !els.lobbyCfgSize) return;
+  if (!force && (state.lobbyConfigDirty || els.lobbyMapEditor?.contains(document.activeElement))) {
+    return;
+  }
+  const cfg = lobby.config || {};
+  if (els.lobbyCfgName) els.lobbyCfgName.value = lobby.name || "";
+  if (els.lobbyCfgSize) els.lobbyCfgSize.value = cfg.universe_size || "small";
+  if (els.lobbyCfgDensity) els.lobbyCfgDensity.value = cfg.universe_density || "normal";
+  if (els.lobbyCfgPlanets) els.lobbyCfgPlanets.value = String(cfg.num_planets ?? 96);
+  if (els.lobbyCfgNameTheme) els.lobbyCfgNameTheme.value = cfg.name_theme || "astronomical";
+  if (els.lobbyCfgSeed) els.lobbyCfgSeed.value = cfg.seed != null ? String(cfg.seed) : "";
+  if (els.lobbyCfgPublicScores) els.lobbyCfgPublicScores.checked = cfg.public_scores !== false;
+}
+
+function readLobbyMapPayloadFromDom() {
+  const nameRaw = els.lobbyCfgName?.value?.trim() || "";
+  const universe_size = els.lobbyCfgSize?.value || "small";
+  const universe_density = els.lobbyCfgDensity?.value || "normal";
+  const name_theme = els.lobbyCfgNameTheme?.value || "astronomical";
+  const rawPlanets = Number(els.lobbyCfgPlanets?.value || 96);
+  const num_planets = Number.isFinite(rawPlanets)
+    ? Math.max(12, Math.min(1000, Math.round(rawPlanets)))
+    : 96;
+  const seedStr = els.lobbyCfgSeed?.value?.trim() || "";
+  const parsedSeed = seedStr ? Number(seedStr) : NaN;
+  const clear_seed = seedStr === "";
+  const seed = !clear_seed && Number.isFinite(parsedSeed) ? Math.max(0, Math.floor(parsedSeed)) : undefined;
+  const public_scores = Boolean(els.lobbyCfgPublicScores?.checked);
+  return {
+    name: nameRaw || undefined,
+    universe_size,
+    universe_density,
+    name_theme,
+    num_planets,
+    clear_seed,
+    seed,
+    public_scores,
+  };
+}
+
+function readLobbyMapPayloadIfChanged(lobby) {
+  if (!lobby) return null;
+  const p = readLobbyMapPayloadFromDom();
+  const cfg = lobby.config || {};
+  const nextName = p.name || lobby.name;
+  const nextSeed = p.clear_seed ? null : p.seed ?? cfg.seed ?? null;
+  const changed =
+    nextName !== lobby.name ||
+    p.universe_size !== cfg.universe_size ||
+    p.universe_density !== cfg.universe_density ||
+    p.name_theme !== cfg.name_theme ||
+    p.num_planets !== cfg.num_planets ||
+    nextSeed !== (cfg.seed ?? null) ||
+    p.public_scores !== (cfg.public_scores !== false);
+  return changed ? p : null;
+}
+
+function syncLobbyActionButtons() {
+  const lobby = state.lobbyState;
+  if (!lobby) return;
+  const humanSeats = lobby.seats.filter((s) => s.is_human);
+  const distinctTeams = new Set(lobby.seats.map((s) => Number(s.team_id))).size;
+  const raceInvalid = state.lobbyRaceOpen && !raceWizard.isRaceValid();
+  if (els.btnLobbyStart) {
+    els.btnLobbyStart.classList.toggle("hidden", !lobby.is_host);
+    const allFilled = humanSeats.every((s) => s.user_id != null);
+    const othersReady = humanSeats.every((s) => s.empire_id === 1 || s.ready);
+    els.btnLobbyStart.disabled =
+      !allFilled || !othersReady || distinctTeams < 2 || state.lobbyStarting || raceInvalid;
+  }
+  if (els.btnLobbyReady) {
+    const viewerSeat = lobby.seats.find((s) => s.empire_id === lobby.viewer_empire_id);
+    const isHostViewer = Boolean(lobby.is_host || viewerSeat?.empire_id === 1);
+    els.btnLobbyReady.classList.toggle("hidden", isHostViewer);
+    if (!isHostViewer) {
+      const isReady = Boolean(viewerSeat?.ready);
+      els.btnLobbyReady.textContent = isReady ? "Ready ✓" : "Mark Ready";
+      els.btnLobbyReady.classList.toggle("btn-primary", isReady);
+      els.btnLobbyReady.disabled = state.lobbyStarting || raceInvalid;
+    }
+  }
+}
+
 function renderLobbyModal() {
   const lobby = state.lobbyState;
   if (!lobby) return;
@@ -2516,6 +2791,22 @@ function renderLobbyModal() {
   }
   if (els.lobbyInviteCode) {
     els.lobbyInviteCode.textContent = lobby.invite_code || "—";
+  }
+  if (els.btnLobbyRegenCode) {
+    els.btnLobbyRegenCode.classList.toggle("hidden", !lobby.is_host || !isMultiHuman);
+  }
+  if (els.lobbyMapSummary) {
+    els.lobbyMapSummary.textContent = formatLobbyMapSummary(lobby.config);
+  }
+  if (els.btnLobbyToggleMap) {
+    els.btnLobbyToggleMap.classList.toggle("hidden", !lobby.is_host);
+    els.btnLobbyToggleMap.textContent = state.lobbyMapOpen ? "Hide Map" : "Edit Map";
+  }
+  if (els.lobbyMapEditor) {
+    els.lobbyMapEditor.classList.toggle("hidden", !lobby.is_host || !state.lobbyMapOpen);
+  }
+  if (lobby.is_host) {
+    syncLobbyMapInputsFromState(lobby);
   }
   const filledHumans = humanSeats.filter((s) => s.user_id != null).length;
   const readyHumans = humanSeats.filter((s) => s.empire_id === 1 || s.ready).length;
@@ -2554,26 +2845,25 @@ function renderLobbyModal() {
 
   const viewerSeat = lobby.seats.find((s) => s.empire_id === lobby.viewer_empire_id);
   if (els.lobbyMyRaceLabel) {
-    const r = viewerSeat?.race;
-    els.lobbyMyRaceLabel.textContent = r
-      ? `${r.name || "Custom"} (${r.prt})`
-      : "Default Human (JOAT)";
-  }
-  if (els.btnLobbyReady) {
-    const isHostViewer = Boolean(lobby.is_host || viewerSeat?.empire_id === 1);
-    els.btnLobbyReady.classList.toggle("hidden", isHostViewer);
-    if (!isHostViewer) {
-      const isReady = Boolean(viewerSeat?.ready);
-      els.btnLobbyReady.textContent = isReady ? "Ready ✓" : "Mark Ready";
-      els.btnLobbyReady.classList.toggle("btn-primary", isReady);
+    if (state.lobbyRaceOpen && raceWizard.race) {
+      els.lobbyMyRaceLabel.textContent = `${raceWizard.race.name || "Custom"} (${raceWizard.race.prt})`;
+    } else {
+      const r = viewerSeat?.race;
+      els.lobbyMyRaceLabel.textContent = r
+        ? `${r.name || "Custom"} (${r.prt})`
+        : "Default Human (JOAT)";
     }
   }
-  if (els.btnLobbyStart) {
-    els.btnLobbyStart.classList.toggle("hidden", !lobby.is_host);
-    const allFilled = humanSeats.every((s) => s.user_id != null);
-    const othersReady = humanSeats.every((s) => s.empire_id === 1 || s.ready);
-    els.btnLobbyStart.disabled = !allFilled || !othersReady || distinctTeams < 2 || state.lobbyBusy;
+  if (els.btnLobbyLeave) {
+    els.btnLobbyLeave.classList.toggle("hidden", Boolean(lobby.is_host));
   }
+  if (els.btnLobbyDelete) {
+    els.btnLobbyDelete.classList.toggle("hidden", !lobby.is_host);
+    if (els.btnLobbyDelete.dataset.armed !== "1") {
+      els.btnLobbyDelete.textContent = isMultiHuman ? "Delete Lobby" : "Delete Setup";
+    }
+  }
+  syncLobbyActionButtons();
 
   if (els.lobbySeatsList) {
     const maxTeamOpt = Math.min(
@@ -2620,11 +2910,11 @@ function renderLobbyModal() {
           const teamSel = `<select class="input-sm" data-seat-team="${s.empire_id}" aria-label="Team for Seat ${s.empire_id}" title="Empires on the same team share vision, co-defend, and win together">${teamOpts}</select>`;
           if (s.empire_id === 1) {
             hostBtns = `<div class="lobby-seat-actions">${teamSel}</div>`;
+          } else if (s.is_human && s.user_id != null) {
+            const kickBtn = `<button type="button" class="btn btn-sm btn-danger" data-seat-kick="${s.empire_id}" title="Kick this player (keeps the human slot open)">Kick</button>`;
+            hostBtns = `<div class="lobby-seat-actions">${teamSel}${kickBtn}</div>`;
           } else {
-            const canToggleRole = !s.is_human || s.user_id == null;
-            const toggleBtn = canToggleRole
-              ? `<button type="button" class="btn btn-sm btn-secondary" data-seat-toggle="${s.empire_id}" data-next-human="${s.is_human ? "0" : "1"}">${s.is_human ? "Make AI" : "Make Human"}</button>`
-              : "";
+            const toggleBtn = `<button type="button" class="btn btn-sm btn-secondary" data-seat-toggle="${s.empire_id}" data-next-human="${s.is_human ? "0" : "1"}">${s.is_human ? "Make AI" : "Make Human"}</button>`;
             const raceTitle = lockedPrt
               ? `Locked to ${lockedPrt.toUpperCase()} for ${formatAiStrategyLabel(s.ai_difficulty)}`
               : "Choose AI race preset or Random (distinct PRTs from seed)";
@@ -2634,15 +2924,11 @@ function renderLobbyModal() {
             const diffSel = !s.is_human
               ? `<select class="input-sm" data-seat-diff="${s.empire_id}" aria-label="AI Strategy for Seat ${s.empire_id}"><optgroup label="Difficulty">${AI_STANDARD_STRATEGIES.map((d) => `<option value="${d.value}" ${s.ai_difficulty === d.value ? "selected" : ""}>${d.label}</option>`).join("")}</optgroup><optgroup label="Cheese Strategies">${AI_CHEESE_STRATEGIES.map((c) => `<option value="${c.value}" ${s.ai_difficulty === c.value ? "selected" : ""}>${c.label}</option>`).join("")}</optgroup></select>`
               : "";
-            const kickBtn =
-              s.is_human && s.user_id != null
-                ? `<button type="button" class="btn btn-sm btn-danger" data-seat-kick="${s.empire_id}">Kick</button>`
-                : "";
             const canRemove = lobby.seats.length > 2;
             const removeBtn = canRemove
               ? `<button type="button" class="btn btn-sm btn-danger" data-seat-remove="${s.empire_id}">Remove</button>`
               : "";
-            hostBtns = `<div class="lobby-seat-actions">${teamSel}${raceSel}${diffSel}${toggleBtn}${kickBtn}${removeBtn}</div>`;
+            hostBtns = `<div class="lobby-seat-actions">${teamSel}${raceSel}${diffSel}${toggleBtn}${removeBtn}</div>`;
           }
         }
 
@@ -2663,19 +2949,34 @@ function renderLobbyModal() {
   }
 }
 
+function initializeLobbyModalState(lobby) {
+  clearLobbyTimers();
+  state.lobbyState = lobby;
+  state.lobbyRaceOpen = false;
+  state.lobbyRaceDirty = false;
+  state.lobbyConfigDirty = false;
+  state.lobbyStarting = false;
+  state.lobbyMapOpen = Boolean(lobby.is_host && !window.matchMedia("(max-width: 600px)").matches);
+  setLobbySaveBadge(els.lobbyMapSaveState, "");
+  setLobbySaveBadge(els.lobbyRaceSaveState, "");
+  setLobbyError("");
+  els.lobbyRaceWizardBox?.classList.add("hidden");
+  els.btnLobbySaveRace?.classList.add("hidden");
+  if (els.btnLobbyToggleRace) els.btnLobbyToggleRace.textContent = "Customize Race";
+  mountRaceWizard(els.gamesRaceWizardHost);
+  syncLobbyMapInputsFromState(lobby, { force: true });
+}
+
 async function openLobbyModal(gameId) {
   setLobbyError("");
   const lobby = await api.getLobby(gameId);
-  state.lobbyState = lobby;
   if (lobby.status !== "lobby") {
+    state.lobbyState = lobby;
     const gs = await api.getGame(gameId);
     applyLoadedGame(gs, false);
     return;
   }
-  state.lobbyRaceOpen = false;
-  els.lobbyRaceWizardBox?.classList.add("hidden");
-  els.btnLobbySaveRace?.classList.add("hidden");
-  mountRaceWizard(els.gamesRaceWizardHost);
+  initializeLobbyModalState(lobby);
   renderLobbyModal();
   openModal("modal-lobby");
   startLobbyPolling();
@@ -3826,8 +4127,13 @@ async function signInWithSavedToken(token, { fromModal = "auth" } = {}) {
 
 async function signOutThisTab() {
   stopMpPolling();
+  clearLobbyTimers();
   stopLobbyPolling();
   state.lobbyState = null;
+  state.lobbyRaceDirty = false;
+  state.lobbyConfigDirty = false;
+  state.lobbyMapOpen = false;
+  state.lobbyStarting = false;
   if (state.gameState && state.authToken) {
     try {
       await flushPendingOrders();
@@ -3861,6 +4167,11 @@ function wireMpControls() {
 
   els.btnCreateMpLobby?.addEventListener("click", () =>
     runMutation(async () => {
+      await raceWizard.ensureFreshPreview();
+      if (!raceWizard.isRaceValid()) {
+        toast("Custom race exceeds 1,650 Advantage Point budget.", true);
+        return;
+      }
       const name = document.getElementById("new-game-name").value.trim() || undefined;
       const seedVal = document.getElementById("new-game-seed").value.trim();
       const parsedSeed = seedVal ? Number(seedVal) : undefined;
@@ -3873,6 +4184,7 @@ function wireMpControls() {
       const rawEmpires = Number(document.getElementById("new-game-empires").value || 2);
       const num_empires = Math.max(2, Math.min(16, rawEmpires));
       const ai_difficulty = document.getElementById("new-game-ai-difficulty")?.value || "standard";
+      const race = raceWizard.getRaceConfig() || undefined;
       try {
         try { await flushPendingOrders(); } catch {}
         const lobby = await api.createLobby({
@@ -3885,9 +4197,10 @@ function wireMpControls() {
           num_humans,
           num_empires,
           ai_difficulty,
+          race,
         });
         closeModal("modal-games");
-        state.lobbyState = lobby;
+        initializeLobbyModalState(lobby);
         renderLobbyModal();
         openModal("modal-lobby");
         startLobbyPolling();
@@ -3918,7 +4231,7 @@ function wireMpControls() {
           if (state.authUser) {
             localStorage.setItem(lastGameStorageKey(state.authUser.id), String(res.lobby.game_id));
           }
-          state.lobbyState = res.lobby;
+          initializeLobbyModalState(res.lobby);
           renderLobbyModal();
           openModal("modal-lobby");
           startLobbyPolling();
@@ -3939,23 +4252,207 @@ function wireMpControls() {
   function enqueueLobbyMutation(fn) {
     state.lobbyPendingOps += 1;
     state.lobbyBusy = true;
-    if (els.btnLobbyStart) els.btnLobbyStart.disabled = true;
     setLobbyError("");
     const run = state.lobbyQueue.then(async () => {
       try {
         await fn();
       } catch (err) {
-        setLobbyError(err.message);
+        if (!state.lobbyState?.is_host && (err?.status === 404 || err?.status === 403)) {
+          handleLobbyRemoved(state.lobbyState?.name, state.lobbyState?.game_id);
+        } else {
+          setLobbyError(err.message);
+        }
       } finally {
         state.lobbyPendingOps = Math.max(0, state.lobbyPendingOps - 1);
         state.lobbyBusy = state.lobbyPendingOps > 0;
-        if (state.lobbyPendingOps === 0) {
+        if (state.lobbyPendingOps === 0 && state.lobbyState) {
           renderLobbyModal();
         }
       }
     });
     state.lobbyQueue = run.catch(() => {});
     return run;
+  }
+
+  els.btnLobbyRegenCode?.addEventListener("click", () => {
+    const gameId = state.lobbyState?.game_id;
+    if (!gameId || !state.lobbyState?.is_host) return;
+    enqueueLobbyMutation(async () => {
+      state.lobbyState = await api.regenerateLobbyCode(gameId);
+      toast("Generated new invite code (old code invalidated).");
+    });
+  });
+
+  els.btnLobbyToggleMap?.addEventListener("click", () => {
+    if (!state.lobbyState?.is_host) return;
+    state.lobbyMapOpen = !state.lobbyMapOpen;
+    if (state.lobbyMapOpen) {
+      syncLobbyMapInputsFromState(state.lobbyState);
+    }
+    renderLobbyModal();
+  });
+
+  function saveLobbyConfigNow() {
+    const lobby = state.lobbyState;
+    if (!lobby?.is_host) return;
+    if (state.lobbyConfigTimer != null) {
+      clearTimeout(state.lobbyConfigTimer);
+      state.lobbyConfigTimer = null;
+    }
+    const payload = readLobbyMapPayloadIfChanged(lobby);
+    if (!payload) {
+      state.lobbyConfigDirty = false;
+      setLobbySaveBadge(els.lobbyMapSaveState, state.lobbyMapSaveState === "Unsaved" ? "Saved" : state.lobbyMapSaveState);
+      return;
+    }
+    setLobbySaveBadge(els.lobbyMapSaveState, "Saving...");
+    enqueueLobbyMutation(async () => {
+      const cur = state.lobbyState;
+      if (!cur?.is_host) return;
+      try {
+        const freshPayload = readLobbyMapPayloadIfChanged(cur);
+        if (!freshPayload) {
+          state.lobbyConfigDirty = false;
+          setLobbySaveBadge(els.lobbyMapSaveState, "Saved");
+          return;
+        }
+        const updated = await api.updateLobbyConfig(cur.game_id, freshPayload);
+        state.lobbyState = updated;
+        state.lobbyConfigDirty = false;
+        setLobbySaveBadge(els.lobbyMapSaveState, "Saved");
+      } catch (err) {
+        setLobbySaveBadge(els.lobbyMapSaveState, "Save failed");
+        throw err;
+      }
+    });
+  }
+
+  function scheduleLobbyConfigSave() {
+    if (state.lobbyConfigTimer != null) clearTimeout(state.lobbyConfigTimer);
+    state.lobbyConfigDirty = true;
+    setLobbySaveBadge(els.lobbyMapSaveState, "Unsaved");
+    state.lobbyConfigTimer = window.setTimeout(() => {
+      state.lobbyConfigTimer = null;
+      saveLobbyConfigNow();
+    }, 450);
+  }
+
+  const syncLobbyPlanetCount = () => {
+    const sz = els.lobbyCfgSize?.value || "small";
+    const den = els.lobbyCfgDensity?.value || "normal";
+    const preset = UNIVERSE_SIZE_PRESETS[sz];
+    if (preset && els.lobbyCfgPlanets) {
+      els.lobbyCfgPlanets.value = String(preset.counts[den] ?? preset.counts.normal);
+    }
+  };
+  els.lobbyCfgSize?.addEventListener("change", () => {
+    syncLobbyPlanetCount();
+    saveLobbyConfigNow();
+  });
+  els.lobbyCfgDensity?.addEventListener("change", () => {
+    syncLobbyPlanetCount();
+    saveLobbyConfigNow();
+  });
+  els.lobbyCfgNameTheme?.addEventListener("change", () => saveLobbyConfigNow());
+  els.lobbyCfgPublicScores?.addEventListener("change", () => saveLobbyConfigNow());
+  els.lobbyCfgName?.addEventListener("input", scheduleLobbyConfigSave);
+  els.lobbyCfgName?.addEventListener("change", saveLobbyConfigNow);
+  els.lobbyCfgPlanets?.addEventListener("input", scheduleLobbyConfigSave);
+  els.lobbyCfgPlanets?.addEventListener("change", saveLobbyConfigNow);
+  els.lobbyCfgSeed?.addEventListener("input", scheduleLobbyConfigSave);
+  els.lobbyCfgSeed?.addEventListener("change", saveLobbyConfigNow);
+
+  async function flushLobbyConfigIfDirty() {
+    if (state.lobbyConfigTimer != null) {
+      clearTimeout(state.lobbyConfigTimer);
+      state.lobbyConfigTimer = null;
+    }
+    await state.lobbyQueue;
+    const lobby = state.lobbyState;
+    if (!lobby?.is_host) return { ok: true };
+    const payload = readLobbyMapPayloadIfChanged(lobby);
+    if (!payload) {
+      state.lobbyConfigDirty = false;
+      return { ok: true };
+    }
+    setLobbySaveBadge(els.lobbyMapSaveState, "Saving...");
+    try {
+      const updated = await api.updateLobbyConfig(lobby.game_id, payload);
+      state.lobbyState = updated;
+      state.lobbyConfigDirty = false;
+      setLobbySaveBadge(els.lobbyMapSaveState, "Saved");
+      return { ok: true };
+    } catch (err) {
+      setLobbySaveBadge(els.lobbyMapSaveState, "Save failed");
+      setLobbyError(err.message);
+      return { ok: false };
+    }
+  }
+
+  function scheduleLobbyRaceAutoSave() {
+    if (state.lobbyRaceTimer != null) clearTimeout(state.lobbyRaceTimer);
+    state.lobbyRaceTimer = window.setTimeout(() => {
+      state.lobbyRaceTimer = null;
+      if (!state.lobbyState || !state.lobbyRaceOpen || !state.lobbyRaceDirty) return;
+      enqueueLobbyMutation(async () => {
+        if (!state.lobbyState || !state.lobbyRaceOpen || !state.lobbyRaceDirty) return;
+        await raceWizard.ensureFreshPreview();
+        if (!raceWizard.isRaceValid()) {
+          setLobbySaveBadge(els.lobbyRaceSaveState, "Over 1,650 AP");
+          return;
+        }
+        const cfg = raceWizard.getRaceConfig();
+        setLobbySaveBadge(els.lobbyRaceSaveState, "Saving...");
+        try {
+          state.lobbyState = await api.updateLobbySeat(state.lobbyState.game_id, {
+            action: "self",
+            race: cfg,
+          });
+          state.lobbyRaceDirty = false;
+          setLobbySaveBadge(els.lobbyRaceSaveState, "Saved");
+        } catch (err) {
+          setLobbySaveBadge(els.lobbyRaceSaveState, "Save failed");
+          throw err;
+        }
+      });
+    }, 500);
+  }
+  lobbyRaceAutoSave = scheduleLobbyRaceAutoSave;
+
+  async function flushLobbyRaceIfDirty({ force = false } = {}) {
+    if (state.lobbyRaceTimer != null) {
+      clearTimeout(state.lobbyRaceTimer);
+      state.lobbyRaceTimer = null;
+    }
+    await state.lobbyQueue;
+    const lobby = state.lobbyState;
+    if (!lobby || (!force && (!state.lobbyRaceOpen || !state.lobbyRaceDirty))) {
+      return { ok: true };
+    }
+    await raceWizard.ensureFreshPreview();
+    if (!raceWizard.isRaceValid()) {
+      setLobbySaveBadge(els.lobbyRaceSaveState, "Over 1,650 AP");
+      setLobbyError("Custom race exceeds 1,650 Advantage Point budget — fix before continuing.");
+      return { ok: false };
+    }
+    setLobbySaveBadge(els.lobbyRaceSaveState, "Saving...");
+    try {
+      state.lobbyState = await api.updateLobbySeat(lobby.game_id, {
+        action: "self",
+        race: raceWizard.getRaceConfig(),
+      });
+      state.lobbyRaceDirty = false;
+      setLobbySaveBadge(els.lobbyRaceSaveState, "Saved");
+      return { ok: true };
+    } catch (err) {
+      if (!lobby.is_host && (err?.status === 404 || err?.status === 403)) {
+        handleLobbyRemoved(lobby.name, lobby.game_id);
+      } else {
+        setLobbySaveBadge(els.lobbyRaceSaveState, "Save failed");
+        setLobbyError(err.message);
+      }
+      return { ok: false };
+    }
   }
 
   els.btnLobbyAddHuman?.addEventListener("click", () => {
@@ -3988,6 +4485,10 @@ function wireMpControls() {
     const kickBtn = e.target.closest("[data-seat-kick]");
     const removeBtn = e.target.closest("[data-seat-remove]");
     if (!toggleBtn && !kickBtn && !removeBtn) return;
+
+    if (kickBtn && !armTwoClickConfirm(kickBtn, "Kick?", 3500)) {
+      return;
+    }
 
     const payload = toggleBtn
       ? {
@@ -4040,91 +4541,178 @@ function wireMpControls() {
     });
   });
 
-  els.btnLobbyToggleRace?.addEventListener("click", () => {
+  els.btnLobbyToggleRace?.addEventListener("click", async () => {
     if (!state.lobbyState) return;
-    state.lobbyRaceOpen = !state.lobbyRaceOpen;
-    if (state.lobbyRaceOpen) {
+    if (!state.lobbyRaceOpen) {
+      state.lobbyRaceOpen = true;
       const seat = state.lobbyState.seats.find(
         (s) => s.empire_id === state.lobbyState.viewer_empire_id
       );
       if (seat?.race) {
-        raceWizard.race = JSON.parse(JSON.stringify(seat.race));
+        raceWizard.setRace(seat.race);
       } else if (raceWizard.presets?.length) {
         const joat = raceWizard.presets.find((p) => p.prt === "Joat") || raceWizard.presets[0];
-        raceWizard.race = JSON.parse(JSON.stringify(joat));
+        raceWizard.setRace(joat);
       }
+      state.lobbyRaceDirty = false;
+      setLobbySaveBadge(els.lobbyRaceSaveState, "");
       mountRaceWizard(els.lobbyRaceWizardBox);
       raceWizard.render();
       raceWizard.refreshPreviewImmediate();
       els.lobbyRaceWizardBox?.classList.remove("hidden");
       els.btnLobbySaveRace?.classList.remove("hidden");
       if (els.btnLobbyToggleRace) els.btnLobbyToggleRace.textContent = "Hide Editor";
+      syncLobbyActionButtons();
     } else {
-      els.lobbyRaceWizardBox?.classList.add("hidden");
-      els.btnLobbySaveRace?.classList.add("hidden");
-      mountRaceWizard(els.gamesRaceWizardHost);
-      if (els.btnLobbyToggleRace) els.btnLobbyToggleRace.textContent = "Customize Race";
-    }
-  });
-
-  els.btnLobbySaveRace?.addEventListener("click", async () => {
-    if (!state.lobbyState || state.lobbyBusy) return;
-    await raceWizard.ensureFreshPreview();
-    if (!raceWizard.isRaceValid()) {
-      setLobbyError("Custom race exceeds 1,650 Advantage Point budget.");
-      return;
-    }
-    state.lobbyBusy = true;
-    setLobbyError("");
-    try {
-      state.lobbyState = await api.updateLobbySeat(state.lobbyState.game_id, {
-        action: "self",
-        race: raceWizard.getRaceConfig(),
-      });
+      const res = await flushLobbyRaceIfDirty();
+      if (!res.ok) return;
       state.lobbyRaceOpen = false;
       els.lobbyRaceWizardBox?.classList.add("hidden");
       els.btnLobbySaveRace?.classList.add("hidden");
       mountRaceWizard(els.gamesRaceWizardHost);
       if (els.btnLobbyToggleRace) els.btnLobbyToggleRace.textContent = "Customize Race";
-      toast("Saved race to lobby.");
-    } catch (err) {
-      setLobbyError(err.message);
-    } finally {
-      state.lobbyBusy = false;
       renderLobbyModal();
     }
   });
 
+  els.btnLobbySaveRace?.addEventListener("click", async () => {
+    if (!state.lobbyState || state.lobbyStarting) return;
+    setLobbyError("");
+    const res = await flushLobbyRaceIfDirty({ force: true });
+    if (!res.ok || !state.lobbyState) return;
+    state.lobbyRaceOpen = false;
+    els.lobbyRaceWizardBox?.classList.add("hidden");
+    els.btnLobbySaveRace?.classList.add("hidden");
+    mountRaceWizard(els.gamesRaceWizardHost);
+    if (els.btnLobbyToggleRace) els.btnLobbyToggleRace.textContent = "Customize Race";
+    toast("Saved race to lobby.");
+    renderLobbyModal();
+  });
+
   els.btnLobbyReady?.addEventListener("click", async () => {
-    if (!state.lobbyState || state.lobbyBusy) return;
-    const seat = state.lobbyState.seats.find(
-      (s) => s.empire_id === state.lobbyState.viewer_empire_id
-    );
-    const nextReady = !(seat?.ready);
+    if (!state.lobbyState || state.lobbyStarting) return;
+    if (state.lobbyRaceTimer != null) {
+      clearTimeout(state.lobbyRaceTimer);
+      state.lobbyRaceTimer = null;
+    }
+    await state.lobbyQueue;
+    const lobby = state.lobbyState;
+    if (!lobby) return;
+    const seat = lobby.seats.find((s) => s.empire_id === lobby.viewer_empire_id);
+    const nextReady = !seat?.ready;
+    const payload = { action: "self", ready: nextReady };
+    if (state.lobbyRaceOpen && state.lobbyRaceDirty) {
+      await raceWizard.ensureFreshPreview();
+      if (!raceWizard.isRaceValid()) {
+        setLobbySaveBadge(els.lobbyRaceSaveState, "Over 1,650 AP");
+        setLobbyError("Custom race exceeds 1,650 Advantage Point budget — fix before marking ready.");
+        return;
+      }
+      payload.race = raceWizard.getRaceConfig();
+    }
     state.lobbyBusy = true;
     setLobbyError("");
     try {
-      state.lobbyState = await api.updateLobbySeat(state.lobbyState.game_id, {
-        action: "self",
-        ready: nextReady,
-      });
+      state.lobbyState = await api.updateLobbySeat(lobby.game_id, payload);
+      if (payload.race) {
+        state.lobbyRaceDirty = false;
+        setLobbySaveBadge(els.lobbyRaceSaveState, "Saved");
+      }
     } catch (err) {
-      setLobbyError(err.message);
+      if (!lobby.is_host && (err?.status === 404 || err?.status === 403)) {
+        handleLobbyRemoved(lobby.name, lobby.game_id);
+      } else {
+        setLobbyError(err.message);
+      }
     } finally {
       state.lobbyBusy = false;
-      renderLobbyModal();
+      if (state.lobbyState) renderLobbyModal();
+    }
+  });
+
+  els.btnLobbyLeave?.addEventListener("click", async () => {
+    const lobby = state.lobbyState;
+    if (!lobby || lobby.is_host || state.lobbyStarting) return;
+    if (!armTwoClickConfirm(els.btnLobbyLeave, "Leave?", 3500)) return;
+    clearLobbyTimers();
+    stopLobbyPolling();
+    const leaveId = lobby.game_id;
+    const leaveName = lobby.name;
+    try {
+      await api.leaveLobby(leaveId);
+      state.lobbyState = null;
+      state.lobbyRaceDirty = false;
+      state.lobbyConfigDirty = false;
+      if (state.authUser) {
+        const key = lastGameStorageKey(state.authUser.id);
+        if (localStorage.getItem(key) === String(leaveId)) {
+          localStorage.removeItem(key);
+        }
+      }
+      closeModal("modal-lobby");
+      const gamesModal = document.getElementById("modal-games");
+      if (gamesModal && !gamesModal.classList.contains("hidden")) {
+        refreshSavedGamesList().catch(() => {});
+      }
+      toast(`Left lobby "${leaveName}".`);
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 403) {
+        handleLobbyRemoved(leaveName, leaveId);
+      } else {
+        setLobbyError(err.message);
+        startLobbyPolling();
+      }
+    }
+  });
+
+  els.btnLobbyDelete?.addEventListener("click", async () => {
+    const lobby = state.lobbyState;
+    if (!lobby || !lobby.is_host || state.lobbyStarting) return;
+    if (!armTwoClickConfirm(els.btnLobbyDelete, "Delete?", 3500)) return;
+    clearLobbyTimers();
+    stopLobbyPolling();
+    const delId = lobby.game_id;
+    const delName = lobby.name;
+    try {
+      await api.deleteGame(delId);
+      state.lobbyState = null;
+      state.lobbyRaceDirty = false;
+      state.lobbyConfigDirty = false;
+      if (state.authUser) {
+        const key = lastGameStorageKey(state.authUser.id);
+        if (localStorage.getItem(key) === String(delId)) {
+          localStorage.removeItem(key);
+        }
+      }
+      closeModal("modal-lobby");
+      const gamesModal = document.getElementById("modal-games");
+      if (gamesModal && !gamesModal.classList.contains("hidden")) {
+        refreshSavedGamesList().catch(() => {});
+      }
+      toast(`Deleted lobby "${delName}".`);
+    } catch (err) {
+      setLobbyError(err.message);
+      startLobbyPolling();
     }
   });
 
   els.btnLobbyStart?.addEventListener("click", async () => {
-    if (!state.lobbyState || state.lobbyBusy) return;
-    state.lobbyBusy = true;
+    if (!state.lobbyState || state.lobbyStarting) return;
+    state.lobbyStarting = true;
     setLobbyError("");
     renderLobbyModal();
     try {
+      await state.lobbyQueue;
+      const cfgRes = await flushLobbyConfigIfDirty();
+      if (!cfgRes.ok) return;
+      const raceRes = await flushLobbyRaceIfDirty();
+      if (!raceRes.ok) return;
       const gs = await api.startLobby(state.lobbyState.game_id);
+      clearLobbyTimers();
       stopLobbyPolling();
       state.lobbyState = null;
+      state.lobbyRaceDirty = false;
+      state.lobbyConfigDirty = false;
       closeModal("modal-lobby");
       applyLoadedGame(gs, false);
       toast(
@@ -4135,8 +4723,8 @@ function wireMpControls() {
     } catch (err) {
       setLobbyError(err.message);
     } finally {
-      state.lobbyBusy = false;
-      renderLobbyModal();
+      state.lobbyStarting = false;
+      if (state.lobbyState) renderLobbyModal();
     }
   });
 }

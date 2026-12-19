@@ -173,8 +173,13 @@ export const api = {
   joinLobby: (inviteCode) =>
     requestJson("/api/games/join", { method: "POST", body: { invite_code: inviteCode } }),
   getLobby: (id) => requestJson(`/api/games/${id}/lobby`),
+  updateLobbyConfig: (id, payload) =>
+    requestJson(`/api/games/${id}/lobby/config`, { method: "PUT", body: payload }),
   updateLobbySeat: (id, payload) =>
     requestJson(`/api/games/${id}/lobby/seat`, { method: "PUT", body: payload }),
+  leaveLobby: (id) => requestJson(`/api/games/${id}/lobby/leave`, { method: "POST" }),
+  regenerateLobbyCode: (id) =>
+    requestJson(`/api/games/${id}/lobby/invite-code`, { method: "POST" }),
   startLobby: (id) => requestJson(`/api/games/${id}/start`, { method: "POST" }),
   submitTurn: (id, payload = {}) =>
     requestJson(`/api/games/${id}/submit-turn`, { method: "POST", body: payload }),

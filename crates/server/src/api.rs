@@ -313,7 +313,33 @@ pub struct CreateLobbyRequest {
     #[serde(default)]
     pub ai_difficulty: Option<String>,
     #[serde(default)]
+    pub race: Option<RaceConfig>,
+    #[serde(default)]
     pub seats: Option<Vec<CreateLobbySeatSpec>>,
+}
+
+#[derive(Deserialize)]
+pub struct UpdateLobbyConfigRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub seed: Option<u64>,
+    #[serde(default)]
+    pub clear_seed: Option<bool>,
+    #[serde(default)]
+    pub universe_size: Option<String>,
+    #[serde(default)]
+    pub universe_density: Option<String>,
+    #[serde(default)]
+    pub name_theme: Option<String>,
+    #[serde(default)]
+    pub num_planets: Option<usize>,
+    #[serde(default)]
+    pub width: Option<f32>,
+    #[serde(default)]
+    pub height: Option<f32>,
+    #[serde(default)]
+    pub public_scores: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -540,7 +566,13 @@ pub fn build_router(db: Arc<Db>, web_dir: impl Into<PathBuf>) -> Router {
         )
         .route("/api/games/:id", get(get_game).delete(delete_game))
         .route("/api/games/:id/lobby", get(get_lobby_handler))
+        .route("/api/games/:id/lobby/config", put(update_lobby_config_handler))
         .route("/api/games/:id/lobby/seat", put(update_lobby_seat_handler))
+        .route("/api/games/:id/lobby/leave", post(leave_lobby_handler))
+        .route(
+            "/api/games/:id/lobby/invite-code",
+            post(regenerate_lobby_code_handler),
+        )
         .route("/api/games/:id/start", post(start_lobby_handler))
         .route("/api/games/:id/orders", put(put_orders))
         .route("/api/games/:id/submit-turn", post(submit_turn_handler))
@@ -1365,6 +1397,26 @@ async fn create_lobby_handler(
     let config = parse_lobby_map_params(&req)?;
     let default_diff = parse_ai_difficulty_opt(req.ai_difficulty.as_deref())?;
     let default_diff_str = format!("{:?}", default_diff);
+    let host_race = if let Some(mut r) = req.race {
+        let pts = evaluate_race_points(&r);
+        if !pts.is_valid {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "Custom race exceeds 1,650 Advantage Point budget (remaining: {})",
+                    pts.remaining
+                ),
+            ));
+        }
+        if r.name.trim().is_empty() {
+            r.name = race_preset(r.prt).name;
+        } else {
+            r.name = r.name.trim().to_string();
+        }
+        Some(r)
+    } else {
+        None
+    };
 
     let seats: Vec<NewLobbySeat> = if let Some(specs) = req.seats {
         if !(2..=16).contains(&specs.len()) {
@@ -1396,7 +1448,10 @@ async fn create_lobby_handler(
         for (i, sp) in specs.into_iter().enumerate() {
             let eid = (i + 1) as EmpireId;
             let (diff, race) = if sp.is_human {
-                (default_diff_str.clone(), None)
+                (
+                    default_diff_str.clone(),
+                    if eid == 1 { host_race.clone() } else { None },
+                )
             } else {
                 let (_, cheese, label) =
                     parse_lobby_ai_strategy_opt(sp.ai_difficulty.as_deref())?;
@@ -1443,7 +1498,7 @@ async fn create_lobby_handler(
                     is_human,
                     team_id: eid as u8,
                     ai_difficulty: default_diff_str.clone(),
-                    race: None,
+                    race: if eid == 1 { host_race.clone() } else { None },
                     ready: false,
                 }
             })
@@ -1612,6 +1667,210 @@ async fn update_lobby_seat_handler(
     let updated = state
         .db
         .update_lobby_seat(game_id, user.id, action)
+        .map_err(map_db_error)?
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::NOT_FOUND,
+                format!("Lobby {} not found", game_id),
+            )
+        })?;
+    Ok(Json(updated))
+}
+
+async fn update_lobby_config_handler(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(game_id): Path<i64>,
+    Json(req): Json<UpdateLobbyConfigRequest>,
+) -> Result<Json<LobbyState>, ApiError> {
+    let _guard = state.lock_game(game_id).await;
+    let lobby = state
+        .db
+        .load_lobby(game_id, user.id)
+        .map_err(map_db_error)?
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::NOT_FOUND,
+                format!("Lobby {} not found", game_id),
+            )
+        })?;
+    if !lobby.is_host {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Only the host can edit sector settings".to_string(),
+        ));
+    }
+    if lobby.mode != "multi" || lobby.status != "lobby" {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Lobby can only be edited before the game starts".to_string(),
+        ));
+    }
+
+    let size_raw = req
+        .universe_size
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&lobby.config.universe_size);
+    let size_preset = UniverseSize::from_str_opt(size_raw).ok_or_else(|| {
+        ApiError(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "Unknown universe_size '{}'; expected tiny, small, medium, large, or huge",
+                size_raw
+            ),
+        )
+    })?;
+    let size_str = match size_preset {
+        UniverseSize::Tiny => "tiny",
+        UniverseSize::Small => "small",
+        UniverseSize::Medium => "medium",
+        UniverseSize::Large => "large",
+        UniverseSize::Huge => "huge",
+    };
+
+    let density_raw = req
+        .universe_density
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&lobby.config.universe_density);
+    let density_preset = UniverseDensity::from_str_opt(density_raw).ok_or_else(|| {
+        ApiError(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "Unknown universe_density '{}'; expected sparse, normal, dense, or packed",
+                density_raw
+            ),
+        )
+    })?;
+    let density_str = match density_preset {
+        UniverseDensity::Sparse => "sparse",
+        UniverseDensity::Normal => "normal",
+        UniverseDensity::Dense => "dense",
+        UniverseDensity::Packed => "packed",
+    };
+
+    let theme_raw = req
+        .name_theme
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&lobby.config.name_theme);
+    let theme = PlanetNameTheme::from_str_opt(theme_raw).ok_or_else(|| {
+        ApiError(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "Unknown name_theme '{}'; expected astronomical, sci_fi_survey, or whimsical",
+                theme_raw
+            ),
+        )
+    })?;
+    let theme_str = match theme {
+        PlanetNameTheme::Astronomical => "astronomical",
+        PlanetNameTheme::SciFiSurvey => "sci_fi_survey",
+        PlanetNameTheme::Whimsical => "whimsical",
+    };
+
+    let size_changed = size_str != lobby.config.universe_size;
+    let density_changed = density_str != lobby.config.universe_density;
+    let (preset_w, preset_h) = size_preset.dimensions();
+    let width = match req.width {
+        Some(v) if v.is_finite() => v.clamp(200.0, 2000.0),
+        Some(_) => return Err(ApiError(StatusCode::BAD_REQUEST, "Invalid width".into())),
+        None if size_changed => preset_w,
+        None => lobby.config.width,
+    };
+    let height = match req.height {
+        Some(v) if v.is_finite() => v.clamp(200.0, 2000.0),
+        Some(_) => return Err(ApiError(StatusCode::BAD_REQUEST, "Invalid height".into())),
+        None if size_changed => preset_h,
+        None => lobby.config.height,
+    };
+    let num_planets = match req.num_planets {
+        Some(n) => n.clamp(12, 1000),
+        None if size_changed || density_changed => {
+            planet_count_for(size_preset, density_preset).clamp(12, 1000)
+        }
+        None => lobby.config.num_planets,
+    };
+    let seed = if req.clear_seed == Some(true) {
+        None
+    } else if req.seed.is_some() {
+        req.seed
+    } else {
+        lobby.config.seed
+    };
+    let public_scores = req.public_scores.unwrap_or(lobby.config.public_scores);
+
+    let next_name = match req.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(trimmed) => trimmed.chars().take(60).collect::<String>(),
+        None => lobby.name.clone(),
+    };
+    let next_config = LobbyConfig {
+        seed,
+        universe_size: size_str.to_string(),
+        universe_density: density_str.to_string(),
+        name_theme: theme_str.to_string(),
+        num_planets,
+        width,
+        height,
+        public_scores,
+    };
+    let gameplay_changed = next_config.universe_size != lobby.config.universe_size
+        || next_config.universe_density != lobby.config.universe_density
+        || next_config.num_planets != lobby.config.num_planets
+        || (next_config.width - lobby.config.width).abs() > f32::EPSILON
+        || (next_config.height - lobby.config.height).abs() > f32::EPSILON
+        || next_config.seed != lobby.config.seed
+        || next_config.public_scores != lobby.config.public_scores;
+
+    let updated = state
+        .db
+        .update_lobby_config(game_id, user.id, &next_name, &next_config, gameplay_changed)
+        .map_err(map_db_error)?
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::NOT_FOUND,
+                format!("Lobby {} not found", game_id),
+            )
+        })?;
+    Ok(Json(updated))
+}
+
+async fn leave_lobby_handler(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(game_id): Path<i64>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let _guard = state.lock_game(game_id).await;
+    let left = state
+        .db
+        .leave_lobby(game_id, user.id)
+        .map_err(map_db_error)?;
+    if !left {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            format!("Lobby {} not found", game_id),
+        ));
+    }
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "game_id": game_id,
+    })))
+}
+
+async fn regenerate_lobby_code_handler(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(game_id): Path<i64>,
+) -> Result<Json<LobbyState>, ApiError> {
+    let _guard = state.lock_game(game_id).await;
+    let code = generate_invite_code();
+    let updated = state
+        .db
+        .regenerate_lobby_invite_code(game_id, user.id, &code)
         .map_err(map_db_error)?
         .ok_or_else(|| {
             ApiError(

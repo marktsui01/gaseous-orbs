@@ -1445,6 +1445,9 @@ impl Db {
                 let Some(target) = seats.iter().find(|s| s.empire_id == empire_id) else {
                     return Err(format!("Seat #{} not found", empire_id));
                 };
+                if target.user_id.is_some() {
+                    return Err("Kick the seated player before removing this seat".to_string());
+                }
                 let remaining_humans = seats
                     .iter()
                     .filter(|s| s.empire_id != empire_id && s.is_human)
@@ -1452,7 +1455,6 @@ impl Db {
                 if remaining_humans < 1 {
                     return Err("Custom game requires at least 1 human seat".to_string());
                 }
-                let _ = target;
                 tx.execute(
                     "DELETE FROM game_players WHERE game_id = ?1 AND empire_id = ?2",
                     params![game_id, empire_id as i64],
@@ -1571,6 +1573,155 @@ impl Db {
         let updated = load_lobby_tx(&tx, game_id, viewer_user_id)?;
         tx.commit()
             .map_err(|e| format!("Commit lobby error: {}", e))?;
+        Ok(updated)
+    }
+
+    pub fn update_lobby_config(
+        &self,
+        game_id: i64,
+        viewer_user_id: UserId,
+        name: &str,
+        config: &LobbyConfig,
+        reset_guest_ready: bool,
+    ) -> Result<Option<LobbyState>, String> {
+        let cfg_json =
+            serde_json::to_string(config).map_err(|e| format!("Serialize lobby config: {}", e))?;
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| "DB lock poisoned".to_string())?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("Update lobby config tx error: {}", e))?;
+
+        let game_row: Option<(UserId, String, String)> = tx
+            .query_row(
+                "SELECT owner_user_id, mode, status FROM games WHERE id = ?1",
+                params![game_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| format!("Lobby game lookup error: {}", e))?;
+        let Some((owner_user_id, mode, status)) = game_row else {
+            return Ok(None);
+        };
+        if owner_user_id != viewer_user_id {
+            return Err("Forbidden: only host can edit sector settings".to_string());
+        }
+        if mode != "multi" || status != "lobby" {
+            return Err("Lobby can only be edited before the game starts".to_string());
+        }
+
+        tx.execute(
+            "UPDATE games SET name = ?1, seed = ?2, lobby_config_json = ?3, updated_at = datetime('now') WHERE id = ?4",
+            params![name, config.seed.unwrap_or(0) as i64, cfg_json, game_id],
+        )
+        .map_err(|e| format!("Update lobby config error: {}", e))?;
+
+        if reset_guest_ready {
+            tx.execute(
+                "UPDATE game_players SET ready = 0 WHERE game_id = ?1 AND empire_id != 1",
+                params![game_id],
+            )
+            .map_err(|e| format!("Reset guest ready error: {}", e))?;
+        }
+
+        let updated = load_lobby_tx(&tx, game_id, viewer_user_id)?;
+        tx.commit()
+            .map_err(|e| format!("Commit lobby config error: {}", e))?;
+        Ok(updated)
+    }
+
+    pub fn leave_lobby(&self, game_id: i64, user_id: UserId) -> Result<bool, String> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| "DB lock poisoned".to_string())?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("Leave lobby tx error: {}", e))?;
+
+        let game_row: Option<(UserId, String, String)> = tx
+            .query_row(
+                "SELECT owner_user_id, mode, status FROM games WHERE id = ?1",
+                params![game_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| format!("Lobby game lookup error: {}", e))?;
+        let Some((owner_user_id, mode, status)) = game_row else {
+            return Ok(false);
+        };
+        if mode != "multi" || status != "lobby" {
+            return Err("Cannot leave a game that has already started".to_string());
+        }
+        if owner_user_id == user_id {
+            return Err("Cannot leave a lobby you host; delete it instead".to_string());
+        }
+
+        let changed = tx
+            .execute(
+                "UPDATE game_players SET user_id = NULL, race_json = NULL, ready = 0
+                 WHERE game_id = ?1 AND user_id = ?2",
+                params![game_id, user_id],
+            )
+            .map_err(|e| format!("Leave lobby seat update error: {}", e))?;
+        if changed == 0 {
+            return Ok(false);
+        }
+
+        tx.execute(
+            "UPDATE games SET updated_at = datetime('now') WHERE id = ?1",
+            params![game_id],
+        )
+        .map_err(|e| format!("Touch lobby after leave error: {}", e))?;
+
+        tx.commit()
+            .map_err(|e| format!("Commit leave lobby error: {}", e))?;
+        Ok(true)
+    }
+
+    pub fn regenerate_lobby_invite_code(
+        &self,
+        game_id: i64,
+        owner_user_id: UserId,
+        new_code: &str,
+    ) -> Result<Option<LobbyState>, String> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| "DB lock poisoned".to_string())?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("Regenerate lobby code tx error: {}", e))?;
+
+        let game_row: Option<(UserId, String, String)> = tx
+            .query_row(
+                "SELECT owner_user_id, mode, status FROM games WHERE id = ?1",
+                params![game_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| format!("Lobby game lookup error: {}", e))?;
+        let Some((game_owner, mode, status)) = game_row else {
+            return Ok(None);
+        };
+        if game_owner != owner_user_id {
+            return Err("Forbidden: only host can regenerate invite code".to_string());
+        }
+        if mode != "multi" || status != "lobby" {
+            return Err("Lobby can only be edited before the game starts".to_string());
+        }
+
+        tx.execute(
+            "UPDATE games SET invite_code = ?1, updated_at = datetime('now') WHERE id = ?2",
+            params![new_code, game_id],
+        )
+        .map_err(|e| format!("Update lobby invite code error: {}", e))?;
+
+        let updated = load_lobby_tx(&tx, game_id, owner_user_id)?;
+        tx.commit()
+            .map_err(|e| format!("Commit regenerate lobby code error: {}", e))?;
         Ok(updated)
     }
 

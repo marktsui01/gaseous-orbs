@@ -3065,3 +3065,239 @@ async fn custom_game_solo_2v2_with_ai_partner_races_and_cheese_strategies() {
     assert_eq!(st_chk, StatusCode::OK);
     assert_eq!(chk_body["view"]["year"], 2400);
 }
+
+#[tokio::test]
+async fn custom_game_config_edit_host_race_kick_remove_leave_and_regen_code() {
+    let (router, db) = test_app_with_db();
+    let p1 = register_client(&router, "p1_ux").await;
+    let p2 = register_client(&router, "p2_ux").await;
+
+    let (_, catalog) = json_req(&p1, "GET", "/api/catalog", None).await;
+    let mut wm_race = catalog["race_presets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["prt"] == "Wm")
+        .unwrap()
+        .clone();
+    wm_race["name"] = json!("Host Vanguard");
+
+    // 1. Create lobby with initial host race carried over into Seat #1
+    let (st_c, created) = json_req(
+        &p1,
+        "POST",
+        "/api/games/lobby",
+        Some(json!({
+            "name": "Initial Sector",
+            "seed": 1234,
+            "universe_size": "small",
+            "universe_density": "normal",
+            "num_planets": 30,
+            "num_humans": 2,
+            "num_empires": 3,
+            "race": wm_race,
+        })),
+    )
+    .await;
+    assert_eq!(st_c, StatusCode::CREATED, "create failed: {:?}", created);
+    let gid = created["game_id"].as_i64().unwrap();
+    let orig_code = created["invite_code"].as_str().unwrap().to_string();
+    assert_eq!(created["seats"][0]["race"]["prt"], "Wm");
+    assert_eq!(created["seats"][0]["race"]["name"], "Host Vanguard");
+
+    // 2. Guest joins and marks Ready
+    let (st_j, _) = json_req(
+        &p2,
+        "POST",
+        "/api/games/join",
+        Some(json!({ "invite_code": orig_code })),
+    )
+    .await;
+    assert_eq!(st_j, StatusCode::OK);
+    let (st_r, _) = json_req(
+        &p2,
+        "PUT",
+        &format!("/api/games/{}/lobby/seat", gid),
+        Some(json!({ "action": "self", "ready": true })),
+    )
+    .await;
+    assert_eq!(st_r, StatusCode::OK);
+
+    // 3. Non-host cannot edit config or regenerate code
+    let (st_forb_cfg, _) = json_req(
+        &p2,
+        "PUT",
+        &format!("/api/games/{}/lobby/config", gid),
+        Some(json!({ "name": "Hacked" })),
+    )
+    .await;
+    assert_eq!(st_forb_cfg, StatusCode::FORBIDDEN);
+    let (st_forb_code, _) = json_req(
+        &p2,
+        "POST",
+        &format!("/api/games/{}/lobby/invite-code", gid),
+        None,
+    )
+    .await;
+    assert_eq!(st_forb_code, StatusCode::FORBIDDEN);
+
+    // 4. Host edits config -> resets ready guest & updates all fields
+    let (st_cfg, updated_cfg) = json_req(
+        &p1,
+        "PUT",
+        &format!("/api/games/{}/lobby/config", gid),
+        Some(json!({
+            "name": "Renamed Frontier",
+            "universe_size": "large",
+            "universe_density": "dense",
+            "num_planets": 44,
+            "seed": 5678,
+            "name_theme": "whimsical",
+            "public_scores": false,
+        })),
+    )
+    .await;
+    assert_eq!(st_cfg, StatusCode::OK, "config edit failed: {:?}", updated_cfg);
+    assert_eq!(updated_cfg["name"], "Renamed Frontier");
+    assert_eq!(updated_cfg["config"]["universe_size"], "large");
+    assert_eq!(updated_cfg["config"]["width"], 1600.0);
+    assert_eq!(updated_cfg["config"]["height"], 1600.0);
+    assert_eq!(updated_cfg["config"]["universe_density"], "dense");
+    assert_eq!(updated_cfg["config"]["num_planets"], 44);
+    assert_eq!(updated_cfg["config"]["seed"], 5678);
+    assert_eq!(updated_cfg["config"]["name_theme"], "whimsical");
+    assert_eq!(updated_cfg["config"]["public_scores"], false);
+    assert_eq!(updated_cfg["seats"][1]["ready"], false, "gameplay config change must unready guests");
+
+    // 5. Clear seed works cleanly
+    let (st_clr, clr_cfg) = json_req(
+        &p1,
+        "PUT",
+        &format!("/api/games/{}/lobby/config", gid),
+        Some(json!({ "clear_seed": true })),
+    )
+    .await;
+    assert_eq!(st_clr, StatusCode::OK);
+    assert!(clr_cfg["config"]["seed"].is_null());
+
+    // Restore explicit seed for deterministic start verification
+    let (st_seed, _) = json_req(
+        &p1,
+        "PUT",
+        &format!("/api/games/{}/lobby/config", gid),
+        Some(json!({ "seed": 7777 })),
+    )
+    .await;
+    assert_eq!(st_seed, StatusCode::OK);
+
+    // 6. RemoveSeat on occupied human seat is rejected until kicked
+    let (st_rm_occ, rm_occ_body) = json_req(
+        &p1,
+        "PUT",
+        &format!("/api/games/{}/lobby/seat", gid),
+        Some(json!({ "action": "remove", "empire_id": 2 })),
+    )
+    .await;
+    assert_eq!(st_rm_occ, StatusCode::BAD_REQUEST);
+    assert!(
+        rm_occ_body["error"]
+            .as_str()
+            .unwrap()
+            .contains("Kick the seated player before removing"),
+        "unexpected error: {:?}",
+        rm_occ_body
+    );
+
+    // 7. Host cannot leave; guest leaves voluntarily and seat is vacated
+    let (st_host_leave, _) =
+        json_req(&p1, "POST", &format!("/api/games/{}/lobby/leave", gid), None).await;
+    assert_eq!(st_host_leave, StatusCode::BAD_REQUEST);
+    let (st_guest_leave, _) =
+        json_req(&p2, "POST", &format!("/api/games/{}/lobby/leave", gid), None).await;
+    assert_eq!(st_guest_leave, StatusCode::OK);
+    let (st_lob_after_leave, lob_after_leave) =
+        json_req(&p1, "GET", &format!("/api/games/{}/lobby", gid), None).await;
+    assert_eq!(st_lob_after_leave, StatusCode::OK);
+    assert!(lob_after_leave["seats"][1]["user_id"].is_null());
+    assert_eq!(lob_after_leave["seats"][1]["ready"], false);
+    assert!(lob_after_leave["seats"][1]["race"].is_null());
+
+    // 8. Regenerate invite code invalidates old code and allows rejoin with new code
+    let (st_regen, regen_body) = json_req(
+        &p1,
+        "POST",
+        &format!("/api/games/{}/lobby/invite-code", gid),
+        None,
+    )
+    .await;
+    assert_eq!(st_regen, StatusCode::OK);
+    let new_code = regen_body["invite_code"].as_str().unwrap().to_string();
+    assert_ne!(new_code, orig_code);
+    let (st_old_join, _) = json_req(
+        &p2,
+        "POST",
+        "/api/games/join",
+        Some(json!({ "invite_code": orig_code })),
+    )
+    .await;
+    assert_eq!(st_old_join, StatusCode::NOT_FOUND);
+    let (st_new_join, _) = json_req(
+        &p2,
+        "POST",
+        "/api/games/join",
+        Some(json!({ "invite_code": new_code })),
+    )
+    .await;
+    assert_eq!(st_new_join, StatusCode::OK);
+
+    // 9. Kick guest then verify RemoveSeat succeeds
+    let (st_kick, kicked_lob) = json_req(
+        &p1,
+        "PUT",
+        &format!("/api/games/{}/lobby/seat", gid),
+        Some(json!({ "action": "configure", "empire_id": 2, "kick": true })),
+    )
+    .await;
+    assert_eq!(st_kick, StatusCode::OK);
+    assert!(kicked_lob["seats"][1]["user_id"].is_null());
+    let (st_p2_404, _) = json_req(&p2, "GET", &format!("/api/games/{}/lobby", gid), None).await;
+    assert_eq!(st_p2_404, StatusCode::NOT_FOUND);
+
+    // Add a temporary human seat #4 so removing seat #2 still keeps >= 2 seats if needed;
+    // here we already have seats #1 (host), #2 (empty human), #3 (AI), so removing #2 leaves 2 seats.
+    let (st_rm_ok, rm_ok_lob) = json_req(
+        &p1,
+        "PUT",
+        &format!("/api/games/{}/lobby/seat", gid),
+        Some(json!({ "action": "remove", "empire_id": 2 })),
+    )
+    .await;
+    assert_eq!(st_rm_ok, StatusCode::OK);
+    assert_eq!(rm_ok_lob["seats"].as_array().unwrap().len(), 2);
+
+    // 10. Start game -> verify updated map settings and host race applied; post-start edits rejected
+    let (st_start, gs) = json_req(&p1, "POST", &format!("/api/games/{}/start", gid), None).await;
+    assert_eq!(st_start, StatusCode::OK, "start failed: {:?}", gs);
+    assert_eq!(gs["name"], "Renamed Frontier");
+    assert_eq!(gs["seed"], 7777);
+    assert_eq!(gs["view"]["width"], 1600.0);
+    assert_eq!(gs["view"]["height"], 1600.0);
+    assert_eq!(gs["view"]["planet_reports"].as_array().unwrap().len(), 44);
+    let me = json_req(&p1, "GET", "/api/auth/me", None).await.1;
+    let stored = db.load_game(gid, me["user"]["id"].as_i64().unwrap()).unwrap().unwrap();
+    assert_eq!(stored.universe.public_scores, false);
+    assert_eq!(stored.universe.empires[&1].race.prt, Prt::Wm);
+    assert_eq!(stored.universe.empires[&1].race.name, "Host Vanguard");
+
+    let (st_post_cfg, _) = json_req(
+        &p1,
+        "PUT",
+        &format!("/api/games/{}/lobby/config", gid),
+        Some(json!({ "name": "Too Late" })),
+    )
+    .await;
+    assert_eq!(st_post_cfg, StatusCode::BAD_REQUEST);
+    let (st_post_leave, _) =
+        json_req(&p1, "POST", &format!("/api/games/{}/lobby/leave", gid), None).await;
+    assert_eq!(st_post_leave, StatusCode::BAD_REQUEST);
+}

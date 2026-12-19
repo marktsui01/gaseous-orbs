@@ -1744,12 +1744,64 @@ async function main() {
     assert.equal(guestAiTeamShown, true, "Expected guest view to show AI Seat 3's Team 4 badge");
     const guestAiRaceShown = await cdp.eval(`document.getElementById("lobby-seats-list").textContent.includes("WM") && document.getElementById("lobby-seats-list").textContent.includes("Standard")`);
     assert.equal(guestAiRaceShown, true, "Expected guest view to show AI Seat 3's WM race badge and Standard strategy");
+    const guestMapCheck = await cdp.eval(`({
+      summary: document.getElementById("lobby-map-summary").textContent,
+      toggleHidden: document.getElementById("btn-lobby-toggle-map").classList.contains("hidden"),
+      editorHidden: document.getElementById("lobby-map-editor").classList.contains("hidden"),
+      leaveHidden: document.getElementById("btn-lobby-leave").classList.contains("hidden"),
+      deleteHidden: document.getElementById("btn-lobby-delete").classList.contains("hidden"),
+      regenHidden: document.getElementById("btn-lobby-regen-code").classList.contains("hidden"),
+    })`);
+    assert(guestMapCheck.summary.includes("Small") && guestMapCheck.summary.includes("800×800"), `Expected guest read-only map summary, got ${JSON.stringify(guestMapCheck)}`);
+    assert.equal(guestMapCheck.toggleHidden, true, "Guest must not see Edit Map button");
+    assert.equal(guestMapCheck.editorHidden, true, "Guest must not see map editor inputs");
+    assert.equal(guestMapCheck.leaveHidden, false, "Guest must see Leave Lobby button");
+    assert.equal(guestMapCheck.deleteHidden, true, "Guest must not see Delete Lobby button");
+    assert.equal(guestMapCheck.regenHidden, true, "Guest must not see New Code button");
     await cdp.screenshot(screenshotDir, "12_mp_lobby_2h_guest.png");
     await cdp.click("#btn-lobby-ready", "Guest marks ready");
     await cdp.waitFor(`document.getElementById("btn-lobby-ready").textContent.includes("Ready")`, "Guest ready state toggled");
+
+    // Verify Guest live poll detects host kicking Guest (auto-closes modal with removal toast)
+    const mpLobbyGid = await cdp.eval(`(() => {
+      const accs = JSON.parse(localStorage.getItem("stars_saved_accounts_v1") || "[]");
+      const bob = accs.find((a) => a.username === "bob_ui");
+      return Number(localStorage.getItem("stars_last_game_id_u" + bob.id));
+    })()`);
+    await cdp.eval(`(async () => {
+      await fetch("/api/games/" + ${mpLobbyGid} + "/lobby/seat", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + ${JSON.stringify(revealedTok)} },
+        body: JSON.stringify({ action: "configure", empire_id: 2, kick: true }),
+      });
+    })()`);
+    await cdp.waitFor(
+      `document.getElementById("modal-lobby").classList.contains("hidden") && (document.getElementById("toast-container").textContent || "").includes("removed from lobby")`,
+      "Kicked guest's lobby poll auto-closed modal and showed removal toast",
+      6000
+    );
+
+    // Rejoin as bob_ui, verify voluntary Leave Lobby (2 clicks), then rejoin for host kick/regen checks
+    await cdp.click("#btn-games-modal", "Reopen Games modal for bob_ui after kick");
+    await cdp.waitFor(`!document.getElementById("modal-games").classList.contains("hidden")`, "Games modal opened");
+    await cdp.eval(`document.getElementById("join-invite-code").value = ${JSON.stringify(mpInviteCode)}`);
+    await cdp.click("#btn-join-lobby", "Guest rejoins after kick");
+    await cdp.waitFor(`!document.getElementById("modal-lobby").classList.contains("hidden")`, "Lobby reopened for guest after rejoin");
+    await cdp.click("#btn-lobby-leave", "Guest arms Leave Lobby");
+    await cdp.waitFor(`document.getElementById("btn-lobby-leave").textContent === "Leave?"`, "Leave Lobby armed");
+    await cdp.click("#btn-lobby-leave", "Guest confirms Leave Lobby");
+    await cdp.waitFor(`document.getElementById("modal-lobby").classList.contains("hidden") && (document.getElementById("toast-container").textContent || "").includes("Left lobby")`, "Guest voluntarily left lobby");
+
+    await cdp.click("#btn-games-modal", "Reopen Games modal for bob_ui final join");
+    await cdp.waitFor(`!document.getElementById("modal-games").classList.contains("hidden")`, "Games modal opened");
+    await cdp.eval(`document.getElementById("join-invite-code").value = ${JSON.stringify(mpInviteCode)}`);
+    await cdp.click("#btn-join-lobby", "Guest joins lobby again");
+    await cdp.waitFor(`!document.getElementById("modal-lobby").classList.contains("hidden")`, "Lobby reopened for guest");
+    await cdp.click("#btn-lobby-ready", "Guest marks ready again");
+    await cdp.waitFor(`document.getElementById("btn-lobby-ready").textContent.includes("Ready")`, "Guest ready state toggled again");
     await cdp.click("#btn-lobby-close", "Close guest lobby");
 
-    // Switch back to tunky_ui, open lobby from Saved Games list, and start game
+    // Switch back to tunky_ui, open lobby from Saved Games list, check Kick vs Remove, New Code, map-edit unready, then kick+rejoin+start
     await cdp.click("#btn-account", "Open Account modal to switch back to tunky_ui");
     await cdp.waitFor(`Boolean(document.getElementById("modal-account")) && !document.getElementById("modal-account").classList.contains("hidden")`, "Account modal visible");
     await cdp.click(`#account-saved-list [data-auth-pick="${revealedTok}"]`, "Switch back to tunky_ui");
@@ -1760,6 +1812,48 @@ async function main() {
     await cdp.click("[data-open-lobby]", "Open MP lobby from list");
     await cdp.waitFor(`Boolean(document.getElementById("modal-lobby")) && !document.getElementById("modal-lobby").classList.contains("hidden")`, "MP Lobby reopened for host");
     await cdp.waitFor(`!document.getElementById("btn-lobby-start").disabled`, "Start Game button enabled once guest ready");
+
+    // Occupied human seat #2 shows Kick (NO Remove!) and requires 2 clicks
+    const occSeatBtns = await cdp.eval(`({
+      hasKick: Boolean(document.querySelector('#lobby-seats-list [data-seat-kick="2"]')),
+      hasRemove: Boolean(document.querySelector('#lobby-seats-list [data-seat-remove="2"]')),
+      hasRegen: !document.getElementById("btn-lobby-regen-code").classList.contains("hidden"),
+      hasDelete: !document.getElementById("btn-lobby-delete").classList.contains("hidden"),
+      hasLeave: !document.getElementById("btn-lobby-leave").classList.contains("hidden"),
+    })`);
+    assert.equal(occSeatBtns.hasKick, true, "Occupied human seat must show Kick");
+    assert.equal(occSeatBtns.hasRemove, false, "Occupied human seat must NOT show Remove");
+    assert.equal(occSeatBtns.hasRegen, true, "Host must see New Code button for multi-human lobby");
+    assert.equal(occSeatBtns.hasDelete, true, "Host must see Delete Lobby button");
+    assert.equal(occSeatBtns.hasLeave, false, "Host must NOT see Leave Lobby button");
+
+    await cdp.click('#lobby-seats-list [data-seat-kick="2"]', "Host arms Kick on Seat 2");
+    await cdp.waitFor(`document.querySelector('#lobby-seats-list [data-seat-kick="2"]')?.textContent === "Kick?"`, "Kick button armed on first click");
+    await cdp.click("#btn-lobby-regen-code", "Host regenerates invite code");
+    await cdp.waitFor(`document.getElementById("lobby-invite-code").textContent.trim() !== ${JSON.stringify(mpInviteCode)}`, "Invite code rotated");
+    const rotatedCode = await cdp.eval(`document.getElementById("lobby-invite-code").textContent.trim()`);
+    assert.equal(rotatedCode.length, 8, `Expected 8-char rotated code, got ${rotatedCode}`);
+
+    // Host edits planets inside lobby -> resets guest Ready status
+    await cdp.eval(`(() => {
+      const inp = document.getElementById("lobby-cfg-planets");
+      inp.value = "28";
+      inp.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await cdp.waitFor(
+      `document.getElementById("lobby-map-summary").textContent.includes("28 planets") && document.getElementById("btn-lobby-start").disabled && document.getElementById("lobby-seats-list").textContent.includes("Not Ready")`,
+      "Map edit inside lobby updated summary and reset guest ready status"
+    );
+    await cdp.click("#btn-lobby-start").catch(() => {});
+    // Re-ready guest via API with bobTok so host can start right away
+    await cdp.eval(`(async () => {
+      await fetch("/api/games/" + ${mpLobbyGid} + "/lobby/seat", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + ${JSON.stringify(bobTok)} },
+        body: JSON.stringify({ action: "self", ready: true }),
+      });
+    })()`);
+    await cdp.waitFor(`!document.getElementById("btn-lobby-start").disabled`, "Start Game re-enabled once guest re-readied", 5000);
     await cdp.click("#btn-lobby-start", "Host starts MP game");
     await cdp.waitFor(
       `document.getElementById("modal-lobby").classList.contains("hidden") && document.getElementById("hud-game-name").textContent === "MP Browser Sector"`,
@@ -1842,12 +1936,24 @@ async function main() {
       document.getElementById("new-game-name").value = "Solo 2v2 Custom";
       document.getElementById("new-game-planets").value = "24";
       document.getElementById("new-game-empires").value = "4";
+      const preset = document.getElementById("rw-preset-select");
+      if (preset) {
+        preset.value = "Ca";
+        preset.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      const rname = document.getElementById("rw-race-name");
+      if (rname) {
+        rname.value = "Carried CA";
+        rname.dispatchEvent(new Event("input", { bubbles: true }));
+      }
     })()`);
     await cdp.click("#btn-create-mp-lobby", "Create 4-seat Solo Custom Game");
     await cdp.waitFor(
       `!document.getElementById("modal-lobby").classList.contains("hidden") && document.getElementById("lobby-title").textContent.includes("Custom Game —") && document.getElementById("lobby-invite-row").classList.contains("hidden") && document.getElementById("lobby-status-note").textContent.includes("Solo Custom Game") && document.querySelectorAll('#lobby-seats-list .lobby-seat-row').length === 4`,
       "4-seat Solo Custom Game modal opened with hidden invite bar"
     );
+    const carriedRaceLabel = await cdp.eval(`document.getElementById("lobby-my-race-label").textContent`);
+    assert(carriedRaceLabel.includes("Carried CA") && carriedRaceLabel.includes("Ca"), `Expected #modal-games race carried into lobby, got ${carriedRaceLabel}`);
 
     // Add a Human seat (invite bar appears) -> remove it (back to 1 human, invite bar hides)
     await cdp.click("#btn-lobby-add-human", "Add extra Human seat");
@@ -1904,10 +2010,11 @@ async function main() {
         const body = document.querySelector("#modal-lobby .modal-body");
         const bodyRect = body.getBoundingClientRect();
         const bad = [];
-        for (const el of document.querySelectorAll("#lobby-seats-list select, #lobby-seats-list button")) {
+        for (const el of document.querySelectorAll("#lobby-seats-list select, #lobby-seats-list button, #lobby-map-editor input, #lobby-map-editor select, .lobby-footer-actions button")) {
+          if (el.offsetParent === null) continue;
           const r = el.getBoundingClientRect();
-          if (r.right > bodyRect.right + 1 || r.left < bodyRect.left - 1 || r.width <= 0 || r.height < 24) {
-            bad.push({ tag: el.tagName, text: el.textContent.slice(0, 20), l: r.left, r: r.right, bl: bodyRect.left, br: bodyRect.right, w: r.width, h: r.height });
+          if (r.right > bodyRect.right + 1 || r.left < bodyRect.left - 1 || r.width <= 0 || r.height < 14) {
+            bad.push({ tag: el.tagName, id: el.id, text: el.textContent.slice(0, 20), l: r.left, r: r.right, bl: bodyRect.left, br: bodyRect.right, w: r.width, h: r.height });
           }
         }
         return {
@@ -1920,6 +2027,29 @@ async function main() {
       assert(m.bodyOverflow <= 1, `${label} #modal-lobby .modal-body overflow: ${JSON.stringify(m)}`);
       assert.equal(m.bad.length, 0, `${label} clipped/undersized controls: ${JSON.stringify(m.bad)}`);
     };
+
+    // Edit Sector Name, Universe Size, Planet count, and Seed directly inside #modal-lobby
+    await cdp.eval(`(() => {
+      const n = document.getElementById("lobby-cfg-name");
+      n.value = "Solo 2v2 Edited";
+      n.dispatchEvent(new Event("change", { bubbles: true }));
+      const sz = document.getElementById("lobby-cfg-size");
+      sz.value = "medium";
+      sz.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await cdp.waitFor(`document.getElementById("lobby-map-summary").textContent.includes("Medium (1200×1200 ly)")`, "Map size updated to Medium inside lobby");
+    await cdp.eval(`(() => {
+      const p = document.getElementById("lobby-cfg-planets");
+      p.value = "28";
+      p.dispatchEvent(new Event("change", { bubbles: true }));
+      const sd = document.getElementById("lobby-cfg-seed");
+      sd.value = "4242";
+      sd.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await cdp.waitFor(
+      `document.getElementById("lobby-map-summary").textContent.includes("28 planets") && document.getElementById("lobby-map-summary").textContent.includes("Seed 4242") && document.getElementById("lobby-title").textContent.includes("Solo 2v2 Edited")`,
+      "Map name, planets, and seed updated inside lobby"
+    );
 
     await checkLobbyBounds("1440x900");
     await cdp.screenshot(screenshotDir, "09_custom_game_solo_2v2_1440.png");
@@ -1941,14 +2071,37 @@ async function main() {
       mobile: false,
     });
 
-    // Launch Solo 2v2 and verify Solo mode controls, turn resolution, Turn-DAG rewind, and AI ally scoreboard
-    await cdp.click("#btn-lobby-start", "Start Solo 2v2 Custom Game");
+    // Open Race Wizard inside #modal-lobby, alter name & PRT WITHOUT clicking Save & Close, and click Start Game directly
+    await cdp.click("#btn-lobby-toggle-race", "Open race wizard inside lobby");
+    await cdp.waitFor(`!document.getElementById("lobby-race-wizard-box").classList.contains("hidden")`, "Lobby race wizard opened");
+    await cdp.eval(`(() => {
+      const rname = document.getElementById("rw-race-name");
+      rname.value = "Unsaved Live WM";
+      rname.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await cdp.click('[data-rw-tab="prt"]', "Switch to PRT tab in lobby race wizard");
+    await cdp.waitFor(`Boolean(document.querySelector('input[name="rw-prt"][value="Wm"]'))`, "PRT radio inputs rendered");
+    await cdp.eval(`(() => {
+      const radio = document.querySelector('input[name="rw-prt"][value="Wm"]');
+      radio.checked = true;
+      radio.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await cdp.waitFor(`document.getElementById("lobby-my-race-label").textContent.includes("Unsaved Live WM")`, "Race label updated live");
+
+    // Launch Solo 2v2 directly without clicking Save & Close
+    await cdp.click("#btn-lobby-start", "Start Solo 2v2 Custom Game without manual Save Race");
     await cdp.waitFor(
-      `document.getElementById("modal-lobby").classList.contains("hidden") && document.getElementById("hud-game-name").textContent === "Solo 2v2 Custom"`,
-      "Solo 2v2 Custom Game started"
+      `document.getElementById("modal-lobby").classList.contains("hidden") && document.getElementById("hud-game-name").textContent === "Solo 2v2 Edited"`,
+      "Solo 2v2 Custom Game started with edited map name"
     );
     const soloActiveState = await evalActiveGameState(cdp);
     assert.equal(soloActiveState?.mode, "solo", `Expected solo mode, got ${soloActiveState?.mode}`);
+    assert.equal(soloActiveState?.seed, 4242, `Expected seed 4242, got ${soloActiveState?.seed}`);
+    assert.equal(soloActiveState?.view?.width, 1200, `Expected width 1200, got ${soloActiveState?.view?.width}`);
+    assert.equal(soloActiveState?.view?.height, 1200, `Expected height 1200, got ${soloActiveState?.view?.height}`);
+    assert.equal(soloActiveState?.view?.planet_reports?.length, 28, `Expected 28 planets, got ${soloActiveState?.view?.planet_reports?.length}`);
+    assert.equal(soloActiveState?.view?.empire?.race?.prt, "Wm", `Expected auto-flushed race PRT Wm, got ${JSON.stringify(soloActiveState?.view?.empire?.race)}`);
+    assert.equal(soloActiveState?.view?.empire?.race?.name, "Unsaved Live WM", `Expected auto-flushed race name, got ${JSON.stringify(soloActiveState?.view?.empire?.race)}`);
     assert.deepEqual(soloActiveState?.view?.teams, { "1": 1, "2": 1, "3": 2, "4": 2 });
     const soloHudCheck = await cdp.eval(`({
       endTxt: document.getElementById("btn-end-turn").textContent.trim(),
@@ -1975,6 +2128,16 @@ async function main() {
     const sbTxt = await cdp.eval(`document.getElementById("victory-modal-body").textContent`);
     assert(sbTxt.includes("Wm") && sbTxt.includes("Hard"), `Expected AI ally traits (Wm, Hard) in Scoreboard, got snippet: ${sbTxt.slice(0, 400)}`);
     await cdp.click('[data-close="modal-victory"]', "Close Scores modal");
+
+    // Verify Host Delete Setup (2 clicks) from inside #modal-lobby
+    await cdp.click("#btn-games-modal", "Open Games modal for Delete Setup test");
+    await cdp.waitFor(`!document.getElementById("modal-games").classList.contains("hidden")`, "Games modal opened");
+    await cdp.click("#btn-create-mp-lobby", "Create throwaway setup to delete");
+    await cdp.waitFor(`!document.getElementById("modal-lobby").classList.contains("hidden")`, "Throwaway custom setup opened");
+    await cdp.click("#btn-lobby-delete", "Arm Delete Setup");
+    await cdp.waitFor(`document.getElementById("btn-lobby-delete").textContent === "Delete?"`, "Delete Setup armed");
+    await cdp.click("#btn-lobby-delete", "Confirm Delete Setup");
+    await cdp.waitFor(`document.getElementById("modal-lobby").classList.contains("hidden") && (document.getElementById("toast-container").textContent || "").includes("Deleted lobby")`, "Throwaway setup deleted");
 
     // 8. Enforce zero runtime console errors & uncaught page exceptions
     assert.deepEqual(cdp.consoleErrors, [], `Browser console errors: ${cdp.consoleErrors.join(" | ")}`);

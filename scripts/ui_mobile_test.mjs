@@ -668,11 +668,11 @@ async function main() {
         const body = document.querySelector("#modal-lobby .modal-body");
         const br = body.getBoundingClientRect();
         const bad = [];
-        for (const el of document.querySelectorAll("#lobby-seats-list select, #lobby-seats-list button, #lobby-invite-row code, #lobby-invite-row button")) {
+        for (const el of document.querySelectorAll("#lobby-seats-list select, #lobby-seats-list button, #lobby-invite-row code, #lobby-invite-row button, #lobby-map-editor input, #lobby-map-editor select, .lobby-footer-actions button")) {
           if (el.offsetParent === null) continue;
           const r = el.getBoundingClientRect();
           if (r.right > br.right + 1 || r.left < br.left - 1 || r.width <= 0) {
-            bad.push({ tag: el.tagName, cls: el.className, txt: (el.textContent || "").slice(0, 20), l: Math.round(r.left), r: Math.round(r.right), bl: Math.round(br.left), br: Math.round(br.right) });
+            bad.push({ tag: el.tagName, id: el.id, cls: el.className, txt: (el.textContent || "").slice(0, 20), l: Math.round(r.left), r: Math.round(r.right), bl: Math.round(br.left), br: Math.round(br.right) });
           }
         }
         return {
@@ -685,6 +685,16 @@ async function main() {
       assert(m.bodyOverflow <= 1, `${label} #modal-lobby .modal-body overflow: ${JSON.stringify(m)}`);
       assert.equal(m.bad.length, 0, `${label} clipped controls: ${JSON.stringify(m.bad)}`);
     };
+
+    // Map editor starts collapsed on narrow mobile viewports with summary visible
+    const mobMapInit = await cdp.eval(`({
+      summary: document.getElementById("lobby-map-summary").textContent,
+      editorHidden: document.getElementById("lobby-map-editor").classList.contains("hidden"),
+      toggleTxt: document.getElementById("btn-lobby-toggle-map").textContent.trim(),
+    })`);
+    assert(mobMapInit.summary.includes("24 planets"), `Expected mobile map summary, got ${JSON.stringify(mobMapInit)}`);
+    assert.equal(mobMapInit.editorHidden, true, "Mobile map editor should start collapsed");
+    assert.equal(mobMapInit.toggleTxt, "Edit Map", "Mobile toggle button should say Edit Map");
 
     const setMobSelect = async (selector, value, waitExpr, label) => {
       await cdp.eval(`(() => {
@@ -731,11 +741,60 @@ async function main() {
     await cdp.screenshot(screenshotDir, "04_mobile_844_landscape_custom.png");
 
     await setMobileViewport(cdp, 390, 844);
-    await cdp.click("#btn-lobby-start", "Start Solo 2v2 on mobile");
+    await cdp.click("#btn-lobby-toggle-map", "Expand mobile map editor");
+    await cdp.waitFor(`!document.getElementById("lobby-map-editor").classList.contains("hidden")`, "Mobile map editor expanded");
+    await cdp.eval(`(() => {
+      const sz = document.getElementById("lobby-cfg-size");
+      sz.value = "medium";
+      sz.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await cdp.waitFor(`document.getElementById("lobby-map-summary").textContent.includes("Medium (1200×1200 ly)")`, "Mobile map size updated to Medium");
+    await cdp.eval(`(() => {
+      const pl = document.getElementById("lobby-cfg-planets");
+      pl.value = "26";
+      pl.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await cdp.waitFor(`document.getElementById("lobby-map-summary").textContent.includes("26 planets")`, "Mobile planets updated to 26");
+    await checkMobileLobbyLayout("390x844 Custom 2v2 Map Open");
+    await setMobileViewport(cdp, 375, 667);
+    await checkMobileLobbyLayout("375x667 Custom 2v2 Map Open");
+    await setMobileViewport(cdp, 844, 390);
+    await checkMobileLobbyLayout("844x390 Landscape Map Open");
+    await setMobileViewport(cdp, 390, 844);
+    await cdp.screenshot(screenshotDir, "06_mobile_390_map_editor.png");
+
+    // Edit race inside mobile lobby without clicking Save & Close, then start directly
+    await cdp.click("#btn-lobby-toggle-race", "Open race wizard on mobile");
+    await cdp.waitFor(`!document.getElementById("lobby-race-wizard-box").classList.contains("hidden")`, "Mobile race wizard expanded");
+    await cdp.eval(`(() => {
+      const rname = document.getElementById("rw-race-name");
+      rname.value = "Mob Unsaved HE";
+      rname.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await cdp.click('[data-rw-tab="prt"]', "Mobile PRT tab");
+    await cdp.waitFor(`Boolean(document.querySelector('input[name="rw-prt"][value="He"]'))`, "Mobile PRT radios visible");
+    await cdp.eval(`(() => {
+      const radio = document.querySelector('input[name="rw-prt"][value="He"]');
+      radio.checked = true;
+      radio.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await cdp.click("#btn-lobby-start", "Start Solo 2v2 on mobile without manual Save Race");
     await cdp.waitFor(
       `document.getElementById("modal-lobby").classList.contains("hidden") && document.getElementById("hud-game-name").textContent === "Mobile 2v2" && document.getElementById("hud-year").textContent === "2400"`,
       "Mobile Solo 2v2 started"
     );
+    const mobStartedState = await cdp.eval(`(async () => {
+      const tok = sessionStorage.getItem("stars_active_token_v1");
+      const accs = JSON.parse(localStorage.getItem("stars_saved_accounts_v1") || "[]");
+      const me = accs.find((a) => a.token === tok);
+      const gid = Number(localStorage.getItem(me?.id != null ? "stars_last_game_id_u" + me.id : "stars_last_game_id"));
+      const res = await fetch("/api/games/" + gid, { headers: tok ? { Authorization: "Bearer " + tok } : {} });
+      return await res.json();
+    })()`);
+    assert.equal(mobStartedState?.view?.width, 1200, `Expected mobile width 1200, got ${mobStartedState?.view?.width}`);
+    assert.equal(mobStartedState?.view?.planet_reports?.length, 26, `Expected mobile 26 planets, got ${mobStartedState?.view?.planet_reports?.length}`);
+    assert.equal(mobStartedState?.view?.empire?.race?.prt, "He", `Expected mobile auto-saved race He, got ${JSON.stringify(mobStartedState?.view?.empire?.race)}`);
+    assert.equal(mobStartedState?.view?.empire?.race?.name, "Mob Unsaved HE", `Expected mobile auto-saved race name, got ${JSON.stringify(mobStartedState?.view?.empire?.race)}`);
     const mobSoloHud = await cdp.eval(`({
       mpStatHidden: document.getElementById("hud-mp-status").classList.contains("hidden"),
       forceHidden: document.getElementById("btn-force-turn").classList.contains("hidden"),

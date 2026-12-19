@@ -546,8 +546,61 @@
             <span class="muted">Invite Code:</span>
             <code id="lobby-invite-code" class="mono lobby-code-pill">--------</code>
             <button id="btn-lobby-copy-code" class="btn btn-secondary btn-sm" type="button">Copy Code</button>
+            <button id="btn-lobby-regen-code" class="btn btn-secondary btn-sm hidden" type="button" title="Generate a new invite code and invalidate the old one">New Code</button>
           </div>
           <div id="lobby-status-note" class="muted small-note">Waiting for players...</div>
+        </div>
+
+        <div id="lobby-map-panel" class="panel-box">
+          <div class="row-between" style="gap:8px;flex-wrap:wrap;">
+            <div class="row-actions" style="gap:8px;flex-wrap:wrap;">
+              <h3 style="margin:0;">Sector &amp; Map</h3>
+              <span id="lobby-map-save-state" class="badge hidden"></span>
+            </div>
+            <button id="btn-lobby-toggle-map" class="btn btn-secondary btn-sm hidden" type="button">Edit Map</button>
+          </div>
+          <div id="lobby-map-summary" class="lobby-map-summary muted small-note"></div>
+          <div id="lobby-map-editor" class="lobby-map-editor hidden">
+            <div class="lobby-map-grid">
+              <label>Sector Name
+                <input id="lobby-cfg-name" type="text" maxlength="60" placeholder="Sector Name" />
+              </label>
+              <label>Universe Size
+                <select id="lobby-cfg-size">
+                  <option value="tiny">Tiny (400 &times; 400 ly)</option>
+                  <option value="small">Small (800 &times; 800 ly)</option>
+                  <option value="medium">Medium (1200 &times; 1200 ly)</option>
+                  <option value="large">Large (1600 &times; 1600 ly)</option>
+                  <option value="huge">Huge (2000 &times; 2000 ly)</option>
+                </select>
+              </label>
+              <label>Density
+                <select id="lobby-cfg-density">
+                  <option value="sparse">Sparse</option>
+                  <option value="normal">Normal</option>
+                  <option value="dense">Dense</option>
+                  <option value="packed">Packed (up to 960)</option>
+                </select>
+              </label>
+              <label>Planets
+                <input id="lobby-cfg-planets" type="number" min="12" max="1000" />
+              </label>
+              <label>Planet Names
+                <select id="lobby-cfg-name-theme">
+                  <option value="astronomical">Astronomical</option>
+                  <option value="sci_fi_survey">Sci-Fi Survey</option>
+                  <option value="whimsical">Whimsical</option>
+                </select>
+              </label>
+              <label>Seed (blank = random)
+                <input id="lobby-cfg-seed" type="number" placeholder="Random" />
+              </label>
+            </div>
+            <label class="rw-inline-check lobby-map-check">
+              <input id="lobby-cfg-public-scores" type="checkbox" />
+              Public Scores (Galactic Graphs)
+            </label>
+          </div>
         </div>
 
         <div class="panel-box">
@@ -564,12 +617,15 @@
 
         <div class="panel-box">
           <div class="row-between" style="gap:8px;flex-wrap:wrap;">
-            <div>
-              <strong>Your Race:</strong> <span id="lobby-my-race-label" class="muted">Default Human (JOAT)</span>
+            <div class="row-actions" style="gap:8px;flex-wrap:wrap;">
+              <div>
+                <strong>Your Race:</strong> <span id="lobby-my-race-label" class="muted">Default Human (JOAT)</span>
+              </div>
+              <span id="lobby-race-save-state" class="badge hidden"></span>
             </div>
             <div class="row-actions" style="gap:6px;">
               <button id="btn-lobby-toggle-race" class="btn btn-secondary btn-sm" type="button">Customize Race</button>
-              <button id="btn-lobby-save-race" class="btn btn-primary btn-sm hidden" type="button">Save Race</button>
+              <button id="btn-lobby-save-race" class="btn btn-primary btn-sm hidden" type="button">Save &amp; Close</button>
             </div>
           </div>
           <div id="lobby-race-wizard-box" class="hidden" style="margin-top:10px;"></div>
@@ -577,12 +633,16 @@
 
         <div id="lobby-error" class="auth-error-banner hidden" role="alert"></div>
 
-        <div class="row-between" style="gap:8px;flex-wrap:wrap;">
-          <div class="row-actions" style="gap:8px;">
+        <div class="row-between lobby-footer-actions">
+          <div class="row-actions" style="gap:8px;flex-wrap:wrap;">
             <button id="btn-lobby-ready" class="btn btn-secondary" type="button">Mark Ready</button>
             <button id="btn-lobby-start" class="btn btn-primary hidden" type="button">Start Game</button>
           </div>
-          <button id="btn-lobby-close" class="btn btn-secondary btn-sm" type="button">Close</button>
+          <div class="row-actions" style="gap:6px;flex-wrap:wrap;">
+            <button id="btn-lobby-leave" class="btn btn-danger btn-sm hidden" type="button">Leave Lobby</button>
+            <button id="btn-lobby-delete" class="btn btn-danger btn-sm hidden" type="button">Delete Setup</button>
+            <button id="btn-lobby-close" class="btn btn-secondary btn-sm" type="button">Close</button>
+          </div>
         </div>
       </div>
     </div>

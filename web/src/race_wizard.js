@@ -97,10 +97,11 @@ export function normalizeImportedRace(raw, fallbackPreset) {
 }
 
 export class RaceWizardController {
-  constructor(rootEl, { onValidityChange, onToast } = {}) {
+  constructor(rootEl, { onValidityChange, onToast, onChange } = {}) {
     this.rootEl = rootEl;
     this.onValidityChange = onValidityChange || (() => {});
     this.onToast = onToast || (() => {});
+    this.onChange = onChange || (() => {});
     this.presets = [];
     this.race = null;
     this.breakdown = null;
@@ -121,6 +122,14 @@ export class RaceWizardController {
 
   getRaceConfig() {
     return this.race ? cloneRaceConfig(this.race) : null;
+  }
+
+  setRace(nextRace) {
+    this.race = nextRace ? cloneRaceConfig(nextRace) : null;
+  }
+
+  notifyChange() {
+    this.onChange(this.race);
   }
 
   isRaceValid() {
@@ -386,6 +395,7 @@ export class RaceWizardController {
 
     this.rootEl.querySelector("#rw-race-name")?.addEventListener("input", (e) => {
       r.name = e.target.value;
+      this.notifyChange();
     });
     this.rootEl.querySelector("#rw-preset-select")?.addEventListener("change", (e) => {
       const preset = this.presets.find((p) => p.prt === e.target.value);
@@ -393,11 +403,13 @@ export class RaceWizardController {
         this.race = cloneRaceConfig(preset);
         this.render();
         this.refreshPreviewImmediate();
+        this.notifyChange();
       }
     });
     this.rootEl.querySelector("#rw-leftover-spend")?.addEventListener("change", (e) => {
       r.leftover_spend = e.target.value;
       this.updateApBanner();
+      this.notifyChange();
     });
     this.rootEl.querySelector("#rw-export-race")?.addEventListener("click", () => {
       const blob = new Blob([JSON.stringify(this.race, null, 2)], { type: "application/json" });
@@ -417,6 +429,7 @@ export class RaceWizardController {
         this.race = normalizeImportedRace(raw, fallback);
         this.render();
         this.refreshPreviewImmediate();
+        this.notifyChange();
         this.onToast(`Imported race "${this.race.name}".`, false);
       } catch (err) {
         this.onToast(`Race import failed: ${err.message}`, true);
@@ -429,6 +442,7 @@ export class RaceWizardController {
         r.prt = e.target.value;
         this.render();
         this.refreshPreviewImmediate();
+        this.notifyChange();
       });
     });
 
@@ -441,6 +455,7 @@ export class RaceWizardController {
         r.lrts = [...set];
         inp.closest(".rw-check-card")?.classList.toggle("selected", e.target.checked);
         this.refreshPreviewImmediate();
+        this.notifyChange();
       });
     });
 
@@ -454,6 +469,7 @@ export class RaceWizardController {
         }
         this.render();
         this.refreshPreviewImmediate();
+        this.notifyChange();
       });
     });
 
@@ -478,6 +494,7 @@ export class RaceWizardController {
         fill.style.width = `${Math.max(2, ax.max - ax.min)}%`;
       }
       this.schedulePreview();
+      this.notifyChange();
     };
     this.rootEl.querySelectorAll("[data-rw-hab-min]").forEach((inp) => {
       inp.addEventListener("input", (e) => syncHabSlider(inp.dataset.rwHabMin, true, e.target.value));
@@ -493,6 +510,7 @@ export class RaceWizardController {
         gv.textContent = r.prt === "He" ? `${r.growth_rate}% (effective ${r.growth_rate * 2}% with HE!)` : `${r.growth_rate}%`;
       }
       this.schedulePreview();
+      this.notifyChange();
     });
 
     this.rootEl.querySelectorAll("[data-rw-num]").forEach((inp) => {
@@ -512,12 +530,14 @@ export class RaceWizardController {
                   : `${v}`;
         }
         this.schedulePreview();
+        this.notifyChange();
       });
     });
 
     this.rootEl.querySelector("#rw-less-germ")?.addEventListener("change", (e) => {
       r.factory_less_germ = e.target.checked;
       this.refreshPreviewImmediate();
+      this.notifyChange();
     });
 
     this.rootEl.querySelectorAll("[data-rw-tech-field]").forEach((btn) => {
@@ -527,12 +547,14 @@ export class RaceWizardController {
         r.tech_costs = { ...(r.tech_costs || {}), [field]: mod };
         this.render();
         this.refreshPreviewImmediate();
+        this.notifyChange();
       });
     });
 
     this.rootEl.querySelector("#rw-exp-start3")?.addEventListener("change", (e) => {
       r.expensive_starts_at_3 = e.target.checked;
       this.refreshPreviewImmediate();
+      this.notifyChange();
     });
   }
 }
