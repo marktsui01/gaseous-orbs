@@ -1180,6 +1180,8 @@ pub struct Planet {
     pub defenses: u32,
     #[serde(default)]
     pub has_scanner: bool,
+    /// Accumulated mine-years toward the next `-1%` concentration drop (`12,500 / conc`,
+    /// floor `30%` on Homeworlds, `1%` on colonies).
     #[serde(default)]
     pub mining_depletion_accum: Minerals,
     pub starbase: Option<DesignId>,

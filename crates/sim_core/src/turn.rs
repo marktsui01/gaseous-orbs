@@ -3623,6 +3623,44 @@ fn resolve_waypoint0_tasks(
     }
 }
 
+const MINE_YEARS_DECAY_CONST: u32 = 12_500;
+
+/// Extracts one mineral for a single turn and depletes underground concentration
+/// by classic mine-years (`12,500 / conc` per -1%, independent of `mine_output`).
+fn extract_and_deplete_mineral(
+    conc: &mut u32,
+    accum_mine_years: &mut u32,
+    mine_years: u32,
+    output_per_10: u32,
+    is_homeworld: bool,
+) -> u32 {
+    let floor = if is_homeworld { 30 } else { 1 };
+    let eff_conc = if is_homeworld { (*conc).max(30) } else { *conc };
+    if eff_conc == 0 || mine_years == 0 {
+        return 0;
+    }
+    let amt = ((mine_years as u64 * output_per_10 as u64 * eff_conc as u64) / 1000) as u32;
+    if *conc <= floor {
+        *accum_mine_years = 0;
+        return amt;
+    }
+    if amt > 0 {
+        *accum_mine_years = accum_mine_years.saturating_add(mine_years);
+        while *conc > floor {
+            let threshold = (MINE_YEARS_DECAY_CONST / *conc).max(1);
+            if *accum_mine_years < threshold {
+                break;
+            }
+            *accum_mine_years -= threshold;
+            *conc -= 1;
+        }
+        if *conc <= floor {
+            *accum_mine_years = 0;
+        }
+    }
+    amt
+}
+
 fn resolve_remote_mining(universe: &mut UniverseState, moved_fleets: &BTreeSet<FleetId>) {
     let fids: Vec<FleetId> = universe.fleets.keys().copied().collect();
     let mut planet_miners: BTreeMap<usize, Vec<(FleetId, EmpireId, String, u32)>> = BTreeMap::new();
@@ -3728,30 +3766,26 @@ fn resolve_remote_mining(universe: &mut UniverseState, moved_fleets: &BTreeSet<F
         let (ei, eb, eg, pname) = {
             let p = &mut universe.planets[pi];
             let is_hw = p.is_homeworld;
-            let ext = |conc: &mut u32, accum: &mut u32| -> u32 {
-                let eff_conc = if is_hw { (*conc).max(30) } else { *conc };
-                if eff_conc == 0 {
-                    return 0;
-                }
-                let amt = (total_rate * eff_conc) / 100;
-                *accum += amt;
-                while *accum >= 125 && *conc > 1 {
-                    *accum -= 125;
-                    *conc -= 1;
-                }
-                amt
-            };
-            let ei = ext(
+            let ei = extract_and_deplete_mineral(
                 &mut p.concentrations.ironium,
                 &mut p.mining_depletion_accum.ironium,
+                total_rate,
+                10,
+                is_hw,
             );
-            let eb = ext(
+            let eb = extract_and_deplete_mineral(
                 &mut p.concentrations.boranium,
                 &mut p.mining_depletion_accum.boranium,
+                total_rate,
+                10,
+                is_hw,
             );
-            let eg = ext(
+            let eg = extract_and_deplete_mineral(
                 &mut p.concentrations.germanium,
                 &mut p.mining_depletion_accum.germanium,
+                total_rate,
+                10,
+                is_hw,
             );
             p.surface = p.surface.add(Minerals::new(ei, eb, eg));
             (ei, eb, eg, p.name.clone())
@@ -4796,39 +4830,32 @@ fn resolve_planet_economies_and_research(
         // 5a. Mining & Resources (AR uses sqrt(pop/100) innate mines & Energy formula; non-AR uses surface mines & factories)
         let is_ar = emp.race.prt == Prt::Ar && p.is_orbital_colony;
         let is_hw = p.is_homeworld;
-        let extract = |conc: &mut u32, accum: &mut u32, op_mines: u32, mine_out: u32| -> u32 {
-            let eff_conc = if is_hw { (*conc).max(30) } else { *conc };
-            let amt = (op_mines * mine_out * eff_conc) / 1000;
-            *accum += amt;
-            while *accum >= 125 && *conc > 1 {
-                *accum -= 125;
-                *conc -= 1;
-            }
-            amt
-        };
         let (op_mines, mine_out) = if is_ar {
             (((p.population as f64) / 100.0).sqrt().floor() as u32, 10)
         } else {
             let max_mine_ops = ((p.population * emp.race.mine_operable) / 10_000).max(1);
             (p.mines.min(max_mine_ops), emp.race.mine_output)
         };
-        let di = extract(
+        let di = extract_and_deplete_mineral(
             &mut p.concentrations.ironium,
             &mut p.mining_depletion_accum.ironium,
             op_mines,
             mine_out,
+            is_hw,
         );
-        let db = extract(
+        let db = extract_and_deplete_mineral(
             &mut p.concentrations.boranium,
             &mut p.mining_depletion_accum.boranium,
             op_mines,
             mine_out,
+            is_hw,
         );
-        let dg = extract(
+        let dg = extract_and_deplete_mineral(
             &mut p.concentrations.germanium,
             &mut p.mining_depletion_accum.germanium,
             op_mines,
             mine_out,
+            is_hw,
         );
         p.surface = p.surface.add(Minerals::new(di, db, dg));
 
@@ -6373,14 +6400,133 @@ mod tests {
         let pid = p.id;
         p.population = 20_000;
         p.mines = 10;
-        p.concentrations = Minerals::new(50, 50, 50); // 5 kT/yr
-        p.mining_depletion_accum = Minerals::new(123, 0, 0); // +5 => 128 -> depletes Ironium by 1% (125 threshold)!
+        p.concentrations = Minerals::new(50, 50, 50); // 12,500 / 50 = 250 mine-years per -1%
+        p.mining_depletion_accum = Minerals::new(245, 0, 0); // +10 => 255 -> depletes Ironium by 1%, remainder 5
         p.queue.clear();
 
         resolve_turn(&mut g, &BTreeMap::new());
         let p_after = g.planets.iter().find(|p| p.id == pid).unwrap();
         assert_eq!(p_after.concentrations.ironium, 49);
-        assert_eq!(p_after.mining_depletion_accum.ironium, 3);
+        assert_eq!(p_after.mining_depletion_accum.ironium, 5);
+    }
+
+    #[test]
+    fn mining_depletion_defects_fixed_mine_years_hw_floor_and_multidrop() {
+        // 1. mine_output independence: 10 vs 25 output with 250 mines at conc=50 both drop 50->49 (accum=0),
+        //    while output=25 extracts 312 kT vs 125 kT (2.5x).
+        let (mut c10, mut a10) = (50, 0);
+        let (mut c25, mut a25) = (50, 0);
+        let amt10 = extract_and_deplete_mineral(&mut c10, &mut a10, 250, 10, false);
+        let amt25 = extract_and_deplete_mineral(&mut c25, &mut a25, 250, 25, false);
+        assert_eq!(amt10, 125);
+        assert_eq!(amt25, 312);
+        assert_eq!((c10, a10), (49, 0));
+        assert_eq!((c25, a25), (49, 0));
+
+        // 2. Homeworld floor stops stored conc at 30 and resets accum to 0; non-HW resets accum to 0 at 1.
+        let (mut hw_c, mut hw_a) = (31, 400);
+        let hw_amt = extract_and_deplete_mineral(&mut hw_c, &mut hw_a, 5_000, 10, true);
+        assert_eq!(hw_amt, 1550);
+        assert_eq!((hw_c, hw_a), (30, 0));
+        let hw_amt2 = extract_and_deplete_mineral(&mut hw_c, &mut hw_a, 5_000, 10, true);
+        assert_eq!(hw_amt2, 1500);
+        assert_eq!((hw_c, hw_a), (30, 0));
+
+        let (mut col_c, mut col_a) = (2, 100);
+        let col_amt = extract_and_deplete_mineral(&mut col_c, &mut col_a, 10_000, 10, false);
+        assert_eq!(col_amt, 200);
+        assert_eq!((col_c, col_a), (1, 0));
+        let col_amt2 = extract_and_deplete_mineral(&mut col_c, &mut col_a, 10_000, 10, false);
+        assert_eq!(col_amt2, 100);
+        assert_eq!((col_c, col_a), (1, 0));
+
+        // 3. Multi-drop step-by-step recalculation: 2,000 mines at conc=10 drops 10->9 with accum=750
+        //    (threshold@10 = 1,250, threshold@9 = 1,388; 1,250 + 1,388 = 2,638 > 2,000).
+        let (mut mc, mut ma) = (10, 0);
+        let m_amt = extract_and_deplete_mineral(&mut mc, &mut ma, 2_000, 10, false);
+        assert_eq!(m_amt, 200);
+        assert_eq!((mc, ma), (9, 750));
+
+        // 4. Remote mining via resolve_turn accumulates total_rate mine-years, stops HW at 30, zeroes accum.
+        let mut g = generate_galaxy(58, 16, 2);
+        let hw_idx = g.planets.iter().position(|p| p.owner == Some(1)).unwrap();
+        let (hw_id, hwx, hwy) = {
+            let hw = &mut g.planets[hw_idx];
+            hw.concentrations = Minerals::new(31, 30, 50);
+            hw.mining_depletion_accum = Minerals::new(0, 99, 0);
+            hw.surface = Minerals::zero();
+            hw.population = 0;
+            hw.mines = 0;
+            hw.owner = None;
+            (hw.id, hw.x, hw.y)
+        };
+        let miner_design = add_design_to_empire(
+            &mut g,
+            1,
+            ShipDesign {
+                id: 0,
+                name: "TestMiner".into(),
+                hull: HullId::MiniMiner,
+                slots: vec![
+                    SlotAssignment {
+                        slot_index: 0,
+                        component: ComponentId::QuickJump5,
+                        count: 1,
+                    },
+                    SlotAssignment {
+                        slot_index: 2,
+                        component: ComponentId::RoboMiniMiner,
+                        count: 1,
+                    },
+                    SlotAssignment {
+                        slot_index: 3,
+                        component: ComponentId::RoboMiniMiner,
+                        count: 1,
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        let rate_per_ship = compute_design_stats_for_race(
+            &miner_design,
+            &g.empires[&1].tech,
+            &g.empires[&1].race,
+        )
+        .mining_rate;
+        assert!(rate_per_ship > 0);
+        let ship_count = (500 / rate_per_ship).max(1);
+        g.fleets.insert(
+            9901,
+            Fleet {
+                id: 9901,
+                name: "HWTestMiner".into(),
+                owner: 1,
+                x: hwx,
+                y: hwy,
+                ships: [(miner_design.id, ship_count)].into_iter().collect(),
+                armor_damage: BTreeMap::new(),
+                cargo_colonists: 0,
+                cargo_minerals: Minerals::zero(),
+                fuel: 500,
+                repeat_orders: false,
+                battle_plan: BattlePlan::default(),
+                waypoints: vec![Waypoint {
+                    x: hwx,
+                    y: hwy,
+                    planet_id: Some(hw_id),
+                    target_fleet_id: None,
+                    warp: 1,
+                    task: WaypointTask::RemoteMine,
+                }],
+            },
+        );
+        resolve_turn(&mut g, &BTreeMap::new());
+        let hw_after = g.planets.iter().find(|p| p.id == hw_id).unwrap();
+        assert_eq!(hw_after.concentrations.ironium, 30, "HW ironium must stop at 30");
+        assert_eq!(hw_after.mining_depletion_accum.ironium, 0, "HW accum must reset at floor 30");
+        assert_eq!(hw_after.concentrations.boranium, 30, "HW boranium must stay at 30");
+        assert_eq!(hw_after.mining_depletion_accum.boranium, 0, "HW accum must reset when already at floor");
+        assert_eq!(hw_after.concentrations.germanium, 49, "500+ mine-years at conc=50 drops 50->49");
     }
 
     #[test]

@@ -374,13 +374,11 @@ function renderPlanetTab(container, ctx, selection) {
   const mining = planetMiningRate(gameState, owned);
   const hwFloorActive =
     Boolean(owned.is_homeworld) &&
-    ((owned.concentrations?.ironium ?? 100) < 30 ||
-      (owned.concentrations?.boranium ?? 100) < 30 ||
-      (owned.concentrations?.germanium ?? 100) < 30);
+    ((owned.concentrations?.ironium ?? 100) <= 30 ||
+      (owned.concentrations?.boranium ?? 100) <= 30 ||
+      (owned.concentrations?.germanium ?? 100) <= 30);
   const miningSummaryTitle = isArOrbital
-    ? mining.remote.fleetCount > 0
-      ? `AR Orbital Remote Mining (${mining.remote.fleetCount} fleet${mining.remote.fleetCount > 1 ? "s" : ""}, ${mining.remote.rawRate} kT/yr rating)`
-      : "AR Orbital Colony: station a Robo-Miner fleet in orbit with RemoteMine orders to extract minerals"
+    ? `AR Orbital Mining (+I:${mining.ironium} +B:${mining.boranium} +G:${mining.germanium} kT/yr; innate orbital mines${mining.remote.fleetCount > 0 ? ` + ${mining.remote.fleetCount} remote fleet${mining.remote.fleetCount > 1 ? "s" : ""}` : " — station Robo-Miners for extra yield"})${hwFloorActive ? " • Homeworld 30% conc floor active" : ""}`
     : `Annual extraction (+I:${mining.ironium} +B:${mining.boranium} +G:${mining.germanium} kT/yr)${hwFloorActive ? " • Homeworld 30% conc floor active" : ""}`;
   const resPct =
     gameState.staged_orders?.research_pct ?? view.empire.research_pct;
@@ -704,9 +702,9 @@ function renderPlanetTab(container, ctx, selection) {
         <span class="mono muted" style="font-size:12.5px;" title="${escHtml(miningSummaryTitle)}">+${mining.total} kT/yr${mining.remote.fleetCount > 0 ? ` (${mining.remote.fleetCount} remote)` : ""}</span>
       </div>
       <div class="mineral-grid">
-        ${mineralBar("Ironium", owned.surface.ironium, mining.ironium, owned.concentrations.ironium, "var(--ironium)", "iron-color", Boolean(owned.is_homeworld) && owned.concentrations.ironium < 30)}
-        ${mineralBar("Boranium", owned.surface.boranium, mining.boranium, owned.concentrations.boranium, "var(--boranium)", "bor-color", Boolean(owned.is_homeworld) && owned.concentrations.boranium < 30)}
-        ${mineralBar("Germanium", owned.surface.germanium, mining.germanium, owned.concentrations.germanium, "var(--germanium)", "germ-color", Boolean(owned.is_homeworld) && owned.concentrations.germanium < 30)}
+        ${mineralBar("Ironium", owned.surface.ironium, mining.ironium, owned.concentrations.ironium, "var(--ironium)", "iron-color", Boolean(owned.is_homeworld) && owned.concentrations.ironium <= 30)}
+        ${mineralBar("Boranium", owned.surface.boranium, mining.boranium, owned.concentrations.boranium, "var(--boranium)", "bor-color", Boolean(owned.is_homeworld) && owned.concentrations.boranium <= 30)}
+        ${mineralBar("Germanium", owned.surface.germanium, mining.germanium, owned.concentrations.germanium, "var(--germanium)", "germ-color", Boolean(owned.is_homeworld) && owned.concentrations.germanium <= 30)}
       </div>
       ${
         isArOrbital && mining.remote.fleetCount === 0

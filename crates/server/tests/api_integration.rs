@@ -3285,7 +3285,7 @@ async fn custom_game_config_edit_host_race_kick_remove_leave_and_regen_code() {
     assert_eq!(gs["view"]["planet_reports"].as_array().unwrap().len(), 44);
     let me = json_req(&p1, "GET", "/api/auth/me", None).await.1;
     let stored = db.load_game(gid, me["user"]["id"].as_i64().unwrap()).unwrap().unwrap();
-    assert_eq!(stored.universe.public_scores, false);
+    assert!(!stored.universe.public_scores);
     assert_eq!(stored.universe.empires[&1].race.prt, Prt::Wm);
     assert_eq!(stored.universe.empires[&1].race.name, "Host Vanguard");
 
