@@ -141,12 +141,12 @@ pub fn apply_leftover_points(planet: &mut Planet, race: &RaceConfig, leftover_pt
             if planet.concentrations.ironium <= planet.concentrations.boranium
                 && planet.concentrations.ironium <= planet.concentrations.germanium
             {
-                planet.concentrations.ironium = (planet.concentrations.ironium + bonus).min(100);
+                planet.concentrations.ironium = (planet.concentrations.ironium + bonus).min(120);
             } else if planet.concentrations.boranium <= planet.concentrations.germanium {
-                planet.concentrations.boranium = (planet.concentrations.boranium + bonus).min(100);
+                planet.concentrations.boranium = (planet.concentrations.boranium + bonus).min(120);
             } else {
                 planet.concentrations.germanium =
-                    (planet.concentrations.germanium + bonus).min(100);
+                    (planet.concentrations.germanium + bonus).min(120);
             }
         }
     }
@@ -335,9 +335,9 @@ fn generate_galaxy_internal(
             x,
             y,
             concentrations: Minerals::new(
-                rng.gen_range(15..=95),
-                rng.gen_range(15..=95),
-                rng.gen_range(15..=95),
+                rng.gen_range(15..=120),
+                rng.gen_range(15..=120),
+                rng.gen_range(15..=120),
             ),
             surface: Minerals::new(
                 rng.gen_range(40..=220),
@@ -479,7 +479,7 @@ fn generate_galaxy_internal(
             p.original_env = ideal_env;
             p.is_homeworld = true;
             p.is_orbital_colony = is_ar;
-            p.concentrations = Minerals::new(65, 65, 65);
+            p.concentrations = Minerals::new(85, 85, 85);
             p.surface = Minerals::new(350, 280, 260);
             p.population = hw_pop;
             p.mines = if is_ar { 0 } else { 10 };
@@ -518,7 +518,7 @@ fn generate_galaxy_internal(
                 sp.original_env = sec_env;
                 sp.is_homeworld = false;
                 sp.is_orbital_colony = is_ar;
-                sp.concentrations = Minerals::new(50, 50, 50);
+                sp.concentrations = Minerals::new(65, 65, 65);
                 sp.surface = Minerals::new(150, 120, 100);
                 sp.population = second_pop;
                 sp.mines = 10;

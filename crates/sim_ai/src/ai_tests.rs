@@ -1497,6 +1497,8 @@ fn wave4_tanker_50_scout_dedup_freight_spread_packet_clear_and_slot_headroom() {
         } else if p.id == sp1 || p.id == sp2 {
             p.owner = Some(2);
             p.starbase = None;
+            p.env = sim_core::state::Environment::new(50, 50, 50);
+            p.original_env = p.env;
             p.population = 30_000;
             p.surface = Minerals::new(500, 400, 400);
             p.x = hw_xy.0 + if p.id == sp1 { 80.0 } else { -80.0 };
@@ -8825,7 +8827,7 @@ fn ar_wave13_packet_head_launch_miner_and_sb_anti_lockup() {
         (200.0, 120.0),
         Some(2),
         Some(fort_id),
-        20_000,
+        100_000,
         Minerals::new(50, 0, 0),
     );
     let starved_xy = (180.0, 100.0);
@@ -8939,7 +8941,7 @@ fn ar_wave13_packet_head_launch_miner_and_sb_anti_lockup() {
         (300.0, 100.0),
         Some(2),
         Some(fort_id),
-        20_000,
+        100_000,
         Minerals::zero(),
     );
 

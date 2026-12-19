@@ -1157,7 +1157,7 @@ pub struct Planet {
     pub name: String,
     pub x: f32,
     pub y: f32,
-    /// Underground concentrations (`1..=100`).
+    /// Underground concentrations (`1..=120`).
     pub concentrations: Minerals,
     pub surface: Minerals,
     /// Current (possibly terraformed) 3-axis environment (`0..=100` per axis).
