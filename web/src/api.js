@@ -208,6 +208,8 @@ export const api = {
     requestJson(`/api/games/${id}/fleets/split`, { method: "POST", body: payload }),
   transferCargo: (id, payload) =>
     requestJson(`/api/games/${id}/fleets/cargo`, { method: "POST", body: payload }),
+  transferSalvage: (id, payload) =>
+    requestJson(`/api/games/${id}/fleets/salvage`, { method: "POST", body: payload }),
   transferFuel: (id, payload) =>
     requestJson(`/api/games/${id}/fleets/fuel`, { method: "POST", body: payload }),
   renameFleet: (id, fleetId, name) =>

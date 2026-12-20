@@ -1750,6 +1750,38 @@ function renderFleetTab(container, ctx, scannedFleet) {
       </div>`
     : "";
 
+  const colocatedSalvage =
+    !orbitCargoPlanet && cargoCap > 0
+      ? (gameState.view.visible_salvage || []).find(
+          (s) => Math.hypot((s.x || 0) - fleet.x, (s.y || 0) - fleet.y) < 0.5
+        )
+      : null;
+  const freeHoldKt = Math.max(0, cargoCap - usedCargo);
+  const salvageTransferHtml = colocatedSalvage
+    ? (() => {
+        const m = colocatedSalvage.minerals || {};
+        const si = m.ironium || 0;
+        const sb = m.boranium || 0;
+        const sg = m.germanium || 0;
+        const canLoad = freeHoldKt > 0 && si + sb + sg > 0;
+        return `<div class="panel-box" id="deep-space-salvage-panel">
+          <div class="row-between" style="margin-bottom:4px;gap:6px;">
+            <h3>Deep-Space Salvage (#${colocatedSalvage.id})</h3>
+            <span class="mono muted">${freeHoldKt} kT free</span>
+          </div>
+          <div class="mono" style="margin-bottom:6px;font-size:12.5px;">
+            <span class="iron-color">I:${si}</span> • <span class="bor-color">B:${sb}</span> • <span class="germ-color">G:${sg}</span> kT
+          </div>
+          <div class="row-actions" style="flex-wrap:wrap;">
+            <button id="btn-salvage-load-all" type="button" class="btn btn-sm btn-primary" ${canLoad ? "" : "disabled"}>Load All Salvage</button>
+            <button id="btn-salvage-load-i" type="button" class="btn btn-sm" ${canLoad && si > 0 ? "" : "disabled"}>Load I</button>
+            <button id="btn-salvage-load-b" type="button" class="btn btn-sm" ${canLoad && sb > 0 ? "" : "disabled"}>Load B</button>
+            <button id="btn-salvage-load-g" type="button" class="btn btn-sm" ${canLoad && sg > 0 ? "" : "disabled"}>Load G</button>
+          </div>
+        </div>`;
+      })()
+    : "";
+
   const fleetStatusBadges = [
     armorBadge,
     radBadge,
@@ -1785,6 +1817,7 @@ function renderFleetTab(container, ctx, scannedFleet) {
     </div>
 
     ${cargoTransferHtml}
+    ${salvageTransferHtml}
 
     <div class="panel-box">
       <div class="row-between" style="margin-bottom:6px;gap:6px;flex-wrap:wrap;">
@@ -2176,6 +2209,39 @@ function renderFleetTab(container, ctx, scannedFleet) {
         germanium: -(fleet.cargo_minerals?.germanium || 0),
         colonists: noColCargo ? 0 : -(fleet.cargo_colonists || 0),
       });
+    });
+  }
+
+  if (colocatedSalvage) {
+    const m = colocatedSalvage.minerals || {};
+    const sendSalvageLoad = (i, b, g) =>
+      ctx.onTransferSalvage?.({
+        fleet_id: fleet.id,
+        salvage_id: colocatedSalvage.id,
+        ironium: i,
+        boranium: b,
+        germanium: g,
+      });
+    container.querySelector("#btn-salvage-load-all")?.addEventListener("click", () => {
+      let rem = freeHoldKt;
+      const takeI = Math.min(m.ironium || 0, rem);
+      rem -= takeI;
+      const takeB = Math.min(m.boranium || 0, rem);
+      rem -= takeB;
+      const takeG = Math.min(m.germanium || 0, rem);
+      if (takeI + takeB + takeG > 0) sendSalvageLoad(takeI, takeB, takeG);
+    });
+    container.querySelector("#btn-salvage-load-i")?.addEventListener("click", () => {
+      const take = Math.min(m.ironium || 0, freeHoldKt);
+      if (take > 0) sendSalvageLoad(take, 0, 0);
+    });
+    container.querySelector("#btn-salvage-load-b")?.addEventListener("click", () => {
+      const take = Math.min(m.boranium || 0, freeHoldKt);
+      if (take > 0) sendSalvageLoad(0, take, 0);
+    });
+    container.querySelector("#btn-salvage-load-g")?.addEventListener("click", () => {
+      const take = Math.min(m.germanium || 0, freeHoldKt);
+      if (take > 0) sendSalvageLoad(0, 0, take);
     });
   }
 

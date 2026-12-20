@@ -762,6 +762,39 @@ pub fn build_player_view(universe: &UniverseState, empire_id: EmpireId) -> Optio
         .cloned()
         .collect();
 
+    let colocated_coords: BTreeSet<(i32, i32)> = universe
+        .planets
+        .iter()
+        .filter(|p| p.owner.is_some_and(|o| same_team(universe, empire_id, o)))
+        .map(|p| coord_key(p.x, p.y))
+        .chain(
+            universe
+                .fleets
+                .values()
+                .filter(|f| f.total_ships() > 0 && same_team(universe, empire_id, f.owner))
+                .map(|f| coord_key(f.x, f.y)),
+        )
+        .collect();
+    let visible_salvage = universe
+        .salvage
+        .values()
+        .filter(|s| {
+            s.minerals.total() > 0
+                && (colocated_coords.contains(&coord_key(s.x, s.y))
+                    || idx
+                        .grid
+                        .any_within(s.x, s.y, idx.max_reach, |_, _, src| {
+                            if src.from_minefield {
+                                return false;
+                            }
+                            let d2 = (s.x - src.x).powi(2) + (s.y - src.y).powi(2);
+                            (src.normal_range > 0.0 && d2 <= src.normal_range * src.normal_range)
+                                || (src.pen_range > 0.0 && d2 <= src.pen_range * src.pen_range)
+                        }))
+        })
+        .cloned()
+        .collect();
+
     let mut replay_index_map: BTreeMap<usize, usize> = BTreeMap::new();
     let mut recent_replays = Vec::new();
     for (global_idx, r) in universe.replays.iter().enumerate() {
@@ -844,6 +877,7 @@ pub fn build_player_view(universe: &UniverseState, empire_id: EmpireId) -> Optio
         scanned_fleets,
         visible_minefields,
         visible_packets,
+        visible_salvage,
         recent_replays,
         turn_log,
         log_history,
@@ -1724,5 +1758,37 @@ mod tests {
         );
         assert!(view.visible_minefields.iter().any(|m| m.id == 8801));
         assert!(view.visible_packets.iter().any(|p| p.id == 8802));
+    }
+
+    #[test]
+    fn visible_salvage_respects_scanner_range_and_colocation() {
+        use crate::state::{Minerals, Salvage};
+        let mut g = generate_galaxy(55, 18, 2);
+        let home = g.planets.iter().find(|p| p.owner == Some(1)).unwrap().clone();
+        // Close salvage (within scanner range of homeworld)
+        g.salvage.insert(
+            701,
+            Salvage {
+                id: 701,
+                x: home.x + 15.0,
+                y: home.y,
+                minerals: Minerals::new(40, 10, 10),
+            },
+        );
+        // Far salvage (outside scanner range)
+        let far_x = if home.x > g.width * 0.5 { 2.0 } else { g.width - 2.0 };
+        let far_y = if home.y > g.height * 0.5 { 2.0 } else { g.height - 2.0 };
+        g.salvage.insert(
+            702,
+            Salvage {
+                id: 702,
+                x: far_x,
+                y: far_y,
+                minerals: Minerals::new(40, 10, 10),
+            },
+        );
+        let v1 = build_player_view(&g, 1).unwrap();
+        assert!(v1.visible_salvage.iter().any(|s| s.id == 701));
+        assert!(!v1.visible_salvage.iter().any(|s| s.id == 702));
     }
 }

@@ -14,8 +14,8 @@ use crate::state::{
     EmpireId, EmpireOrders, Fleet, FleetId, FleetMotion, FleetOp, HullId, Lrt,
     MineLayFailureReason, MineType, Minefield, MineralPacket, Minerals, NextResearchPolicy,
     PacketId, Planet, PlanetId, PlanetIntel, Prt, QueueItemKind, RaceConfig,
-    RemoteMineFailureReason, StargateFailureReason, TeamId, TechField, TransportOrder, TurnEvent,
-    TurnLogEntry, UniverseState, Waypoint, WaypointTask,
+    RemoteMineFailureReason, Salvage, SalvageId, StargateFailureReason, TeamId, TechField,
+    TransportOrder, TurnEvent, TurnLogEntry, UniverseState, Waypoint, WaypointTask,
 };
 use crate::visibility::{
     fleet_visible_to_empire, pp_packet_scan_range, refresh_all_intel, starbase_cloak_pct,
@@ -40,6 +40,8 @@ pub fn resolve_turn(
     universe.fleet_motion.clear();
 
     let mut scrap_bonus_res: BTreeMap<PlanetId, u32> = BTreeMap::new();
+
+    let prior_salvage_ids: BTreeSet<SalvageId> = universe.salvage.keys().copied().collect();
 
     // 1. Validate & apply empire orders + Waypoint-0 pre-move transfers (allows packet dodging).
     // Clear turn_mine_contacts *after* apply_orders so fleets revealed by mines last turn remain targetable by Intercept orders.
@@ -75,11 +77,12 @@ pub fn resolve_turn(
     // 7. Waypoint-1 Arrival Cargo Transport, Route Chaining, and Repeat-Order Rotation.
     resolve_waypoint1_transport_and_routes(universe);
 
-    // 8. Minefield lifecycle: Mine Laying (stationary + SD moving) -> SD Remote Detonation -> Decay -> Beam Sweeping.
+    // 8. Minefield & Salvage lifecycle: Mine Laying -> SD Remote Detonation -> Decay -> Beam Sweeping.
     resolve_mine_laying(universe, &moved_fleets);
     resolve_mine_detonation(universe, orders);
     resolve_mine_decay(universe);
     resolve_mine_sweeping(universe);
+    resolve_salvage_decay(universe, Some(&prior_salvage_ids));
 
     // 9. Orbital/Space Hull Repair, Fog-of-War Visibility & Year Advance.
     repair_fleets(universe, &moved_fleets, &no_repair_fleets);
@@ -168,6 +171,53 @@ fn retire_fleet(universe: &mut UniverseState, fid: FleetId) {
             }
         }
     }
+}
+
+fn spawn_or_merge_salvage(universe: &mut UniverseState, x: f32, y: f32, minerals: Minerals) {
+    if minerals.total() == 0 {
+        return;
+    }
+    let key = coord_key(x, y);
+    if let Some(p) = universe
+        .planets
+        .iter_mut()
+        .find(|p| coord_key(p.x, p.y) == key)
+    {
+        p.surface = p.surface.add(minerals);
+        return;
+    }
+    if let Some(existing) = universe
+        .salvage
+        .values_mut()
+        .find(|s| coord_key(s.x, s.y) == key)
+    {
+        existing.minerals = existing.minerals.add(minerals);
+        return;
+    }
+    let id = universe.next_salvage_id.max(1);
+    universe.next_salvage_id = id.saturating_add(1);
+    universe.salvage.insert(
+        id,
+        Salvage {
+            id,
+            x,
+            y,
+            minerals,
+        },
+    );
+}
+
+fn resolve_salvage_decay(universe: &mut UniverseState, only_ids: Option<&BTreeSet<SalvageId>>) {
+    for (&id, s) in universe.salvage.iter_mut() {
+        if only_ids.is_some_and(|ids| !ids.contains(&id)) {
+            continue;
+        }
+        let decay = |amt: u32| -> u32 { amt.saturating_sub((amt / 10).max(10)) };
+        s.minerals.ironium = decay(s.minerals.ironium);
+        s.minerals.boranium = decay(s.minerals.boranium);
+        s.minerals.germanium = decay(s.minerals.germanium);
+    }
+    universe.salvage.retain(|_, s| s.minerals.total() > 0);
 }
 
 fn push_log(universe: &mut UniverseState, empire_id: EmpireId, event: TurnEvent) {
@@ -1218,6 +1268,85 @@ pub fn apply_fleet_op(
             }
             if let Some(t) = universe.fleets.get_mut(target_fleet_id) {
                 t.fuel += moved;
+            }
+            Ok(None)
+        }
+        FleetOp::TransferSalvage {
+            fleet_id,
+            salvage_id,
+            ironium,
+            boranium,
+            germanium,
+        } => {
+            let emp = universe
+                .empires
+                .get(&empire_id)
+                .cloned()
+                .ok_or_else(|| "Empire not found".to_string())?;
+            let f_snap = universe
+                .fleets
+                .get(fleet_id)
+                .cloned()
+                .ok_or_else(|| format!("Fleet {} not found", fleet_id))?;
+            if f_snap.owner != empire_id {
+                return Err("Cannot transfer salvage for another empire's fleet".to_string());
+            }
+            let s_snap = universe
+                .salvage
+                .get(salvage_id)
+                .cloned()
+                .ok_or_else(|| format!("Salvage {} not found", salvage_id))?;
+            if coord_key(f_snap.x, f_snap.y) != coord_key(s_snap.x, s_snap.y) {
+                return Err("Fleet must share the same location as the salvage pile".to_string());
+            }
+            let cap = fleet_cargo_capacity(&f_snap, &emp);
+            let mut f_mins = f_snap.cargo_minerals;
+            let mut s_mins = s_snap.minerals;
+
+            if *ironium < 0 {
+                let take = ironium.unsigned_abs().min(f_mins.ironium);
+                f_mins.ironium -= take;
+                s_mins.ironium = s_mins.ironium.saturating_add(take);
+            }
+            if *boranium < 0 {
+                let take = boranium.unsigned_abs().min(f_mins.boranium);
+                f_mins.boranium -= take;
+                s_mins.boranium = s_mins.boranium.saturating_add(take);
+            }
+            if *germanium < 0 {
+                let take = germanium.unsigned_abs().min(f_mins.germanium);
+                f_mins.germanium -= take;
+                s_mins.germanium = s_mins.germanium.saturating_add(take);
+            }
+
+            let used = f_mins.total() + f_snap.cargo_colonists.div_ceil(100);
+            let mut free_kt = cap.saturating_sub(used);
+
+            if *ironium > 0 {
+                let take = (*ironium as u32).min(s_mins.ironium).min(free_kt);
+                s_mins.ironium -= take;
+                f_mins.ironium = f_mins.ironium.saturating_add(take);
+                free_kt -= take;
+            }
+            if *boranium > 0 {
+                let take = (*boranium as u32).min(s_mins.boranium).min(free_kt);
+                s_mins.boranium -= take;
+                f_mins.boranium = f_mins.boranium.saturating_add(take);
+                free_kt -= take;
+            }
+            if *germanium > 0 {
+                let take = (*germanium as u32).min(s_mins.germanium).min(free_kt);
+                s_mins.germanium -= take;
+                f_mins.germanium = f_mins.germanium.saturating_add(take);
+            }
+
+            if let Some(f_mut) = universe.fleets.get_mut(fleet_id) {
+                f_mut.cargo_minerals = f_mins;
+            }
+            if s_mins.total() == 0 {
+                universe.salvage.remove(salvage_id);
+            } else if let Some(s_mut) = universe.salvage.get_mut(salvage_id) {
+                s_mut.minerals = s_mins;
             }
             Ok(None)
         }
@@ -2771,6 +2900,8 @@ fn resolve_all_combats(
                 }
             }
             universe.planets[pi].surface = universe.planets[pi].surface.add(replay.salvage);
+        } else if replay.salvage.total() > 0 {
+            spawn_or_merge_salvage(universe, bx, by, replay.salvage);
         }
 
         let mut kills_by_stack: BTreeMap<u32, u32> = BTreeMap::new();
@@ -3033,7 +3164,22 @@ fn scrap_fleet_at_opt_planet(
                 bonus_resources: rec_res,
             },
         );
+    } else if let Some(pi) = target_planet_idx {
+        let p = &mut universe.planets[pi];
+        p.surface = p.surface.add(recycled);
+        let pid = p.id;
+        push_log(
+            universe,
+            f.owner,
+            TurnEvent::FleetScrappedAtPlanet {
+                fleet_id: fid,
+                planet_id: pid,
+                recycled,
+                bonus_resources: 0,
+            },
+        );
     } else {
+        spawn_or_merge_salvage(universe, f.x, f.y, recycled);
         push_log(
             universe,
             f.owner,
@@ -3041,7 +3187,7 @@ fn scrap_fleet_at_opt_planet(
                 fleet_id: fid,
                 x: f.x,
                 y: f.y,
-                salvaged: Minerals::zero(),
+                salvaged: recycled,
             },
         );
     }
@@ -3411,6 +3557,116 @@ fn clear_first_waypoint_task(universe: &mut UniverseState, fid: FleetId) {
     }
 }
 
+fn find_colocated_salvage_id(
+    universe: &UniverseState,
+    x: f32,
+    y: f32,
+) -> Option<crate::state::SalvageId> {
+    let key = coord_key(x, y);
+    universe
+        .salvage
+        .iter()
+        .find(|(_, s)| s.minerals.total() > 0 && coord_key(s.x, s.y) == key)
+        .map(|(&id, _)| id)
+}
+
+fn execute_salvage_transport_order(
+    universe: &mut UniverseState,
+    fid: FleetId,
+    sid: crate::state::SalvageId,
+    order: TransportOrder,
+) -> Minerals {
+    let Some(f_snap) = universe.fleets.get(&fid).cloned() else {
+        return Minerals::zero();
+    };
+    let Some(emp) = universe.empires.get(&f_snap.owner).cloned() else {
+        return Minerals::zero();
+    };
+    let Some(s_snap) = universe.salvage.get(&sid).cloned() else {
+        return Minerals::zero();
+    };
+    let cap = fleet_cargo_capacity(&f_snap, &emp);
+    let mut f_mins = f_snap.cargo_minerals;
+    let mut s_mins = s_snap.minerals;
+    let orig_f = f_mins;
+    let col_kt = f_snap.cargo_colonists.div_ceil(100);
+
+    let actions = [
+        (order.ironium, 0u8),
+        (order.boranium, 1u8),
+        (order.germanium, 2u8),
+    ];
+    let ch_get = |m: &Minerals, idx: u8| match idx {
+        0 => m.ironium,
+        1 => m.boranium,
+        _ => m.germanium,
+    };
+    let ch_set = |m: &mut Minerals, idx: u8, val: u32| match idx {
+        0 => m.ironium = val,
+        1 => m.boranium = val,
+        _ => m.germanium = val,
+    };
+
+    for (act, idx) in actions {
+        let cur = ch_get(&f_mins, idx);
+        let drop = match act {
+            CargoAction::UnloadAll => cur,
+            CargoAction::UnloadAmount(n) => n.min(cur),
+            CargoAction::SetAmountTo(n) if cur > n => cur - n,
+            CargoAction::FillPct(pct) => {
+                let target = (cap * (pct as u32).min(100)) / 100;
+                cur.saturating_sub(target)
+            }
+            _ => 0,
+        };
+        if drop > 0 {
+            ch_set(&mut f_mins, idx, cur - drop);
+            let next_s = ch_get(&s_mins, idx).saturating_add(drop);
+            ch_set(&mut s_mins, idx, next_s);
+        }
+    }
+
+    let mut free_kt = cap.saturating_sub(f_mins.total() + col_kt);
+    for (act, idx) in actions {
+        if free_kt == 0 {
+            break;
+        }
+        let cur = ch_get(&f_mins, idx);
+        let avail = ch_get(&s_mins, idx);
+        let want = match act {
+            CargoAction::LoadAll | CargoAction::LoadDunnage => avail,
+            CargoAction::LoadAmount(n) => n.min(avail),
+            CargoAction::SetAmountTo(n) if n > cur => (n - cur).min(avail),
+            CargoAction::FillPct(pct) => {
+                let target = (cap * (pct as u32).min(100)) / 100;
+                target.saturating_sub(cur).min(avail)
+            }
+            _ => 0,
+        };
+        let take = want.min(free_kt);
+        if take > 0 {
+            ch_set(&mut f_mins, idx, cur.saturating_add(take));
+            ch_set(&mut s_mins, idx, avail - take);
+            free_kt -= take;
+        }
+    }
+
+    let loaded = Minerals::new(
+        f_mins.ironium.saturating_sub(orig_f.ironium),
+        f_mins.boranium.saturating_sub(orig_f.boranium),
+        f_mins.germanium.saturating_sub(orig_f.germanium),
+    );
+    if let Some(f_mut) = universe.fleets.get_mut(&fid) {
+        f_mut.cargo_minerals = f_mins;
+    }
+    if s_mins.total() == 0 {
+        universe.salvage.remove(&sid);
+    } else if let Some(s_mut) = universe.salvage.get_mut(&sid) {
+        s_mut.minerals = s_mins;
+    }
+    loaded
+}
+
 fn run_transport_task_for_fleet(
     universe: &mut UniverseState,
     fid: FleetId,
@@ -3451,6 +3707,41 @@ fn run_transport_task_for_fleet(
                             failure: map_cargo_err(&err),
                         },
                     );
+                }
+                if let Some(f_mut) = universe.fleets.get_mut(&fid) {
+                    advance_or_rotate_waypoint(f_mut);
+                }
+            } else if let Some(sid) = find_colocated_salvage_id(universe, f.x, f.y) {
+                let before = f.cargo_minerals;
+                let _ = apply_fleet_op(
+                    universe,
+                    f.owner,
+                    &FleetOp::TransferSalvage {
+                        fleet_id: fid,
+                        salvage_id: sid,
+                        ironium: mins.ironium.min(i32::MAX as u32) as i32,
+                        boranium: mins.boranium.min(i32::MAX as u32) as i32,
+                        germanium: mins.germanium.min(i32::MAX as u32) as i32,
+                    },
+                );
+                if let Some(after) = universe.fleets.get(&fid).map(|fm| fm.cargo_minerals) {
+                    let loaded = Minerals::new(
+                        after.ironium.saturating_sub(before.ironium),
+                        after.boranium.saturating_sub(before.boranium),
+                        after.germanium.saturating_sub(before.germanium),
+                    );
+                    if loaded.total() > 0 {
+                        push_log(
+                            universe,
+                            f.owner,
+                            TurnEvent::SalvageLoaded {
+                                fleet_id: fid,
+                                x: f.x,
+                                y: f.y,
+                                minerals: loaded,
+                            },
+                        );
+                    }
                 }
                 if let Some(f_mut) = universe.fleets.get_mut(&fid) {
                     advance_or_rotate_waypoint(f_mut);
@@ -3519,6 +3810,21 @@ fn run_transport_task_for_fleet(
                 if let Some(f_mut) = universe.fleets.get_mut(&fid) {
                     advance_or_rotate_waypoint(f_mut);
                 }
+            } else if let Some(sid) = find_colocated_salvage_id(universe, f.x, f.y) {
+                let _ = apply_fleet_op(
+                    universe,
+                    f.owner,
+                    &FleetOp::TransferSalvage {
+                        fleet_id: fid,
+                        salvage_id: sid,
+                        ironium: -(f.cargo_minerals.ironium.min(i32::MAX as u32) as i32),
+                        boranium: -(f.cargo_minerals.boranium.min(i32::MAX as u32) as i32),
+                        germanium: -(f.cargo_minerals.germanium.min(i32::MAX as u32) as i32),
+                    },
+                );
+                if let Some(f_mut) = universe.fleets.get_mut(&fid) {
+                    advance_or_rotate_waypoint(f_mut);
+                }
             } else {
                 push_log(
                     universe,
@@ -3569,6 +3875,41 @@ fn run_transport_task_for_fleet(
                 if let Some(f_mut) = universe.fleets.get_mut(&fid) {
                     advance_or_rotate_waypoint(f_mut);
                 }
+            } else if let Some(sid) = find_colocated_salvage_id(universe, f.x, f.y) {
+                let before = f.cargo_minerals;
+                let _ = apply_fleet_op(
+                    universe,
+                    f.owner,
+                    &FleetOp::TransferSalvage {
+                        fleet_id: fid,
+                        salvage_id: sid,
+                        ironium,
+                        boranium,
+                        germanium,
+                    },
+                );
+                if let Some(after) = universe.fleets.get(&fid).map(|fm| fm.cargo_minerals) {
+                    let loaded = Minerals::new(
+                        after.ironium.saturating_sub(before.ironium),
+                        after.boranium.saturating_sub(before.boranium),
+                        after.germanium.saturating_sub(before.germanium),
+                    );
+                    if loaded.total() > 0 {
+                        push_log(
+                            universe,
+                            f.owner,
+                            TurnEvent::SalvageLoaded {
+                                fleet_id: fid,
+                                x: f.x,
+                                y: f.y,
+                                minerals: loaded,
+                            },
+                        );
+                    }
+                }
+                if let Some(f_mut) = universe.fleets.get_mut(&fid) {
+                    advance_or_rotate_waypoint(f_mut);
+                }
             } else {
                 push_log(
                     universe,
@@ -3593,6 +3934,23 @@ fn run_transport_task_for_fleet(
                     if let Some(f_mut) = universe.fleets.get_mut(&fid) {
                         advance_or_rotate_waypoint(f_mut);
                     }
+                }
+            } else if let Some(sid) = find_colocated_salvage_id(universe, f.x, f.y) {
+                let loaded = execute_salvage_transport_order(universe, fid, sid, order);
+                if loaded.total() > 0 {
+                    push_log(
+                        universe,
+                        f.owner,
+                        TurnEvent::SalvageLoaded {
+                            fleet_id: fid,
+                            x: f.x,
+                            y: f.y,
+                            minerals: loaded,
+                        },
+                    );
+                }
+                if let Some(f_mut) = universe.fleets.get_mut(&fid) {
+                    advance_or_rotate_waypoint(f_mut);
                 }
             } else {
                 push_log(
@@ -13230,6 +13588,194 @@ mod tests {
         assert_eq!(
             g.planets[p2_idx].env, p2_env_shift,
             "CA Orbital Adjuster must not deterraform ally planet"
+        );
+    }
+
+    #[test]
+    fn deep_space_salvage_spawn_merge_transfer_waypoint_and_decay() {
+        use crate::state::ComponentId;
+        let mut g = generate_galaxy(313, 18, 2);
+        let ds_x = 123.0_f32;
+        let ds_y = 456.0_f32;
+        // Make sure no planet sits at (ds_x, ds_y)
+        assert!(!g
+            .planets
+            .iter()
+            .any(|p| coord_key(p.x, p.y) == coord_key(ds_x, ds_y)));
+
+        // Add a simple scout design and freighter design for empire 1
+        let scout_did = g.empires[&1].designs[0].id;
+        let freighter_did = {
+            let d_id = g.next_design_id;
+            g.next_design_id += 1;
+            g.empires.get_mut(&1).unwrap().designs.push(
+                crate::state::ShipDesign {
+                    id: d_id,
+                    name: "Salvager".to_string(),
+                    hull: HullId::SmallFreighter,
+                    slots: vec![crate::state::SlotAssignment {
+                        slot_index: 0,
+                        component: ComponentId::QuickJump5,
+                        count: 1,
+                    }],
+                },
+            );
+            d_id
+        };
+        let scout_cost = {
+            let e1 = &g.empires[&1];
+            let sd = e1.designs.iter().find(|d| d.id == scout_did).unwrap();
+            compute_design_stats_for_race(sd, &e1.tech, &e1.race).cost
+        };
+
+        // 1. Two fleets scrapped in deep space merge into ONE salvage pile (33% hull + carried cargo)
+        let f1 = 9101;
+        let f2 = 9102;
+        let mut ships1 = BTreeMap::new();
+        ships1.insert(scout_did, 2u32);
+        let mut ships2 = BTreeMap::new();
+        ships2.insert(scout_did, 1u32);
+        g.fleets.insert(
+            f1,
+            Fleet {
+                id: f1,
+                name: "Alpha Scrap".to_string(),
+                owner: 1,
+                x: ds_x,
+                y: ds_y,
+                ships: ships1,
+                armor_damage: BTreeMap::new(),
+                cargo_colonists: 0,
+                cargo_minerals: Minerals::new(20, 10, 5),
+                fuel: 50,
+                repeat_orders: false,
+                battle_plan: BattlePlan::default(),
+                waypoints: vec![Waypoint {
+                    x: ds_x,
+                    y: ds_y,
+                    planet_id: None,
+                    target_fleet_id: None,
+                    warp: 1,
+                    task: WaypointTask::Scrap,
+                }],
+            },
+        );
+        g.fleets.insert(
+            f2,
+            Fleet {
+                id: f2,
+                name: "Beta Scrap".to_string(),
+                owner: 1,
+                x: ds_x,
+                y: ds_y,
+                ships: ships2,
+                armor_damage: BTreeMap::new(),
+                cargo_colonists: 0,
+                cargo_minerals: Minerals::new(30, 0, 15),
+                fuel: 50,
+                repeat_orders: false,
+                battle_plan: BattlePlan::default(),
+                waypoints: vec![Waypoint {
+                    x: ds_x,
+                    y: ds_y,
+                    planet_id: None,
+                    target_fleet_id: None,
+                    warp: 1,
+                    task: WaypointTask::Scrap,
+                }],
+            },
+        );
+        resolve_turn(&mut g, &BTreeMap::new());
+        assert_eq!(g.salvage.len(), 1, "co-located scraps must merge into one pile");
+        let (&sid, sal) = g.salvage.iter().next().unwrap();
+        let exp_i = (scout_cost.minerals.ironium * 2 * 33) / 100
+            + 20
+            + (scout_cost.minerals.ironium * 33) / 100
+            + 30;
+        let exp_b = (scout_cost.minerals.boranium * 2 * 33) / 100
+            + 10
+            + (scout_cost.minerals.boranium * 33) / 100;
+        let exp_g = (scout_cost.minerals.germanium * 2 * 33) / 100
+            + 5
+            + (scout_cost.minerals.germanium * 33) / 100
+            + 15;
+        assert_eq!(sal.minerals, Minerals::new(exp_i, exp_b, exp_g));
+        // Retired fleet names preserved for TurnEvent rendering
+        assert_eq!(g.retired_fleets.get(&f1).map(String::as_str), Some("Alpha Scrap"));
+        assert!(g.turn_logs[&1].iter().any(|ev| {
+            crate::turn_log::format_turn_event(&g, 1, ev).contains("Alpha Scrap")
+        }));
+
+        // 2. FleetOp::TransferSalvage loads up to free hold & removes empty salvage
+        let hauler = 9103;
+        let mut hships = BTreeMap::new();
+        hships.insert(freighter_did, 1u32);
+        g.fleets.insert(
+            hauler,
+            Fleet {
+                id: hauler,
+                name: "Hauler".to_string(),
+                owner: 1,
+                x: ds_x,
+                y: ds_y,
+                ships: hships,
+                armor_damage: BTreeMap::new(),
+                cargo_colonists: 0,
+                cargo_minerals: Minerals::zero(),
+                fuel: 50,
+                repeat_orders: false,
+                battle_plan: BattlePlan::default(),
+                waypoints: vec![],
+            },
+        );
+        apply_fleet_op(
+            &mut g,
+            1,
+            &FleetOp::TransferSalvage {
+                fleet_id: hauler,
+                salvage_id: sid,
+                ironium: 10,
+                boranium: 5,
+                germanium: 5,
+            },
+        )
+        .unwrap();
+        assert_eq!(g.fleets[&hauler].cargo_minerals, Minerals::new(10, 5, 5));
+
+        // 3. Waypoint LoadMinerals picks up remaining salvage and emits SalvageLoaded
+        g.salvage.get_mut(&sid).unwrap().minerals = Minerals::new(7, 0, 0);
+        g.fleets.get_mut(&hauler).unwrap().waypoints = vec![Waypoint {
+            x: ds_x,
+            y: ds_y,
+            planet_id: None,
+            target_fleet_id: None,
+            warp: 1,
+            task: WaypointTask::LoadMinerals(Minerals::new(20, 0, 0)),
+        }];
+        resolve_turn(&mut g, &BTreeMap::new());
+        // 7 ironium decayed to 0 at turn step 4 BEFORE waypoint-1? No! Waypoint-0 ran at step 1!
+        assert!(!g.salvage.contains_key(&sid), "emptied salvage must be removed");
+        assert_eq!(g.fleets[&hauler].cargo_minerals, Minerals::new(17, 5, 5));
+        assert!(g.turn_logs[&1]
+            .iter()
+            .any(|ev| matches!(ev, TurnEvent::SalvageLoaded { fleet_id, .. } if *fleet_id == hauler)));
+
+        // 4. Annual decay reduces each mineral by max(10, 10%) and removes depleted piles
+        spawn_or_merge_salvage(&mut g, 200.0, 200.0, Minerals::new(200, 50, 9));
+        resolve_salvage_decay(&mut g, None);
+        let decayed = g.salvage.values().next().unwrap();
+        assert_eq!(decayed.minerals, Minerals::new(180, 40, 0));
+        spawn_or_merge_salvage(&mut g, 300.0, 300.0, Minerals::new(5, 8, 10));
+        let small_id = *g
+            .salvage
+            .iter()
+            .find(|(_, s)| s.minerals.ironium == 5)
+            .unwrap()
+            .0;
+        resolve_salvage_decay(&mut g, None);
+        assert!(
+            !g.salvage.contains_key(&small_id),
+            "pile reduced to 0 across all channels must be deleted"
         );
     }
 }

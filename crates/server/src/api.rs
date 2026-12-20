@@ -35,7 +35,8 @@ use sim_core::scenarios::{all_scenario_metas, build_scenario, ScenarioMeta};
 use sim_core::state::{
     AiCheeseStrategy, AiDifficulty, BattleEvent, ComponentId, ComputedShipStats, Cost, DesignId,
     EmpireId, EmpireOrders, EmpireTurnStats, Fleet, FleetId, FleetOp, HullId, Minerals, PlanetId,
-    PlayerView, Prt, QueueItemKind, RaceConfig, ShipDesign, TechField, TechLevels, UniverseState,
+    PlayerView, Prt, QueueItemKind, RaceConfig, SalvageId, ShipDesign, TechField, TechLevels,
+    UniverseState,
 };
 use sim_core::turn::{
     apply_fleet_op, fleet_cargo_capacity, proportional_cargo_split, rename_fleet, resolve_turn,
@@ -204,6 +205,18 @@ pub struct TransferFuelRequest {
     pub source_fleet_id: FleetId,
     pub target_fleet_id: FleetId,
     pub amount: u32,
+}
+
+#[derive(Deserialize)]
+pub struct TransferSalvageRequest {
+    pub fleet_id: FleetId,
+    pub salvage_id: SalvageId,
+    #[serde(default)]
+    pub ironium: i32,
+    #[serde(default)]
+    pub boranium: i32,
+    #[serde(default)]
+    pub germanium: i32,
 }
 
 #[derive(Deserialize)]
@@ -587,6 +600,7 @@ pub fn build_router(db: Arc<Db>, web_dir: impl Into<PathBuf>) -> Router {
         .route("/api/games/:id/fleets/merge", post(merge_fleets))
         .route("/api/games/:id/fleets/split", post(split_fleet))
         .route("/api/games/:id/fleets/cargo", post(transfer_cargo))
+        .route("/api/games/:id/fleets/salvage", post(transfer_salvage))
         .route("/api/games/:id/fleets/fuel", post(transfer_fuel))
         .route(
             "/api/games/:id/fleets/:fleet_id/rename",
@@ -2627,6 +2641,49 @@ async fn rename_fleet_handler(
     Ok(Json(build_game_state_response(&stored)?))
 }
 
+async fn transfer_salvage(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(game_id): Path<i64>,
+    Json(req): Json<TransferSalvageRequest>,
+) -> Result<Json<GameStateResponse>, ApiError> {
+    let _guard = state.lock_game(game_id).await;
+    let mut stored = state
+        .db
+        .load_game(game_id, user.id)
+        .map_err(map_db_error)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id)))?;
+
+    apply_fleet_op(
+        &mut stored.universe,
+        stored.human_empire_id,
+        &FleetOp::TransferSalvage {
+            fleet_id: req.fleet_id,
+            salvage_id: req.salvage_id,
+            ironium: req.ironium,
+            boranium: req.boranium,
+            germanium: req.germanium,
+        },
+    )
+    .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+
+    stored.timeline = state
+        .db
+        .save_universe(
+            game_id,
+            user.id,
+            &stored.universe,
+            &stored.staged_orders,
+            None,
+            None,
+            None,
+        )
+        .map_err(map_db_error)?;
+    stored.viewer_submitted = false;
+
+    Ok(Json(build_game_state_response(&stored)?))
+}
+
 async fn transfer_fuel(
     State(state): State<AppState>,
     AuthUser(user): AuthUser,
@@ -3040,6 +3097,13 @@ fn validate_import_universe(u: &UniverseState, human_empire_id: EmpireId) -> Res
             u.next_packet_id, max_pkt_id
         ));
     }
+    let max_salvage_id = u.salvage.keys().copied().max().unwrap_or(0);
+    if u.next_salvage_id == 0 || u.next_salvage_id <= max_salvage_id {
+        return Err(format!(
+            "next_salvage_id ({}) must exceed existing max salvage id ({})",
+            u.next_salvage_id, max_salvage_id
+        ));
+    }
 
     for emp in u.empires.values() {
         validate_single_line_str(
@@ -3169,6 +3233,11 @@ fn validate_import_universe(u: &UniverseState, human_empire_id: EmpireId) -> Res
     for pkt in u.packets.values() {
         if !pkt.x.is_finite() || !pkt.y.is_finite() || !u.empires.contains_key(&pkt.owner) {
             return Err(format!("Packet {} invalid coords or owner", pkt.id));
+        }
+    }
+    for sal in u.salvage.values() {
+        if !sal.x.is_finite() || !sal.y.is_finite() {
+            return Err(format!("Salvage {} invalid coordinates", sal.id));
         }
     }
 

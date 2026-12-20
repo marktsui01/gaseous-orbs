@@ -104,7 +104,8 @@ pub fn event_category(event: &TurnEvent) -> TurnEventCategory {
         | TurnEvent::StarbaseCompleted { .. }
         | TurnEvent::ResearchComplete { .. }
         | TurnEvent::MinefieldDetonated { .. }
-        | TurnEvent::MinefieldSweptByUs { .. } => TurnEventCategory::Info,
+        | TurnEvent::MinefieldSweptByUs { .. }
+        | TurnEvent::SalvageLoaded { .. } => TurnEventCategory::Info,
     }
 }
 
@@ -116,7 +117,8 @@ pub fn event_target(
     match *event {
         TurnEvent::ResearchComplete { .. } => Some(TurnEventTarget::Tech),
         TurnEvent::MinefieldHitOwnFleet { fleet_id, x, y, .. }
-        | TurnEvent::FleetScrappedInSpace { fleet_id, x, y, .. } => {
+        | TurnEvent::FleetScrappedInSpace { fleet_id, x, y, .. }
+        | TurnEvent::SalvageLoaded { fleet_id, x, y, .. } => {
             live_owned_fleet_target(universe, viewer_empire_id, fleet_id)
                 .or(Some(TurnEventTarget::Coords { x, y }))
         }
@@ -253,7 +255,8 @@ pub fn event_has_finite_coords(event: &TurnEvent) -> bool {
         | TurnEvent::FleetScrappedInSpace { x, y, .. }
         | TurnEvent::MinefieldDetonated { x, y, .. }
         | TurnEvent::MinefieldSweptByUs { x, y, .. }
-        | TurnEvent::MinefieldSweptByEnemy { x, y, .. } => x.is_finite() && y.is_finite(),
+        | TurnEvent::MinefieldSweptByEnemy { x, y, .. }
+        | TurnEvent::SalvageLoaded { x, y, .. } => x.is_finite() && y.is_finite(),
         _ => true,
     }
 }
@@ -992,6 +995,20 @@ pub fn format_turn_event(
                 )
             }
         }
+        TurnEvent::SalvageLoaded {
+            fleet_id,
+            x,
+            y,
+            minerals,
+        } => format!(
+            "{} loaded {}I/{}B/{}G kT from deep-space salvage at ({:.0}, {:.0}).",
+            fleet_name(universe, fleet_id),
+            minerals.ironium,
+            minerals.boranium,
+            minerals.germanium,
+            x,
+            y
+        ),
     }
 }
 

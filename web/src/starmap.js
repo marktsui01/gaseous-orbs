@@ -769,7 +769,18 @@ export class StarmapView {
     ) {
       return bestFleet;
     }
-    return bestPlanet;
+    if (bestPlanet) return bestPlanet;
+    let bestSalvage = null;
+    let bestSalvageDist = isTouch ? 20 : 12;
+    for (const sal of view.visible_salvage || []) {
+      const sp = this.worldToScreen(sal.x, sal.y);
+      const d = Math.hypot(sp.x - sx, sp.y - sy);
+      if (d <= bestSalvageDist) {
+        bestSalvageDist = d;
+        bestSalvage = { kind: "salvage", item: sal, sx: sp.x, sy: sp.y, dist: d };
+      }
+    }
+    return bestSalvage;
   }
 
   findHit(sx, sy, isTouch = false) {
@@ -779,6 +790,7 @@ export class StarmapView {
       planet_reports = [],
       visible_packets = [],
       visible_minefields = [],
+      visible_salvage = [],
     } = this.gameState.view;
     const ownedMap = new Map(owned_planets.map((p) => [p.id, p]));
     const isHabOverlay = this.overlayMode === "hab";
@@ -844,6 +856,14 @@ export class StarmapView {
       }
     }
 
+    const salTol = isTouch ? 18 : 10;
+    for (const sal of visible_salvage) {
+      const p = this.worldToScreen(sal.x, sal.y);
+      if (Math.hypot(p.x - sx, p.y - sy) < salTol) {
+        return { kind: "salvage", item: sal };
+      }
+    }
+
     if (this.layers?.minefields !== false) {
       const world = this.screenToWorld(sx, sy);
       const mfHits = findMinefieldHits(visible_minefields, world.x, world.y);
@@ -891,6 +911,15 @@ export class StarmapView {
           x: snapped.item.x,
           y: snapped.item.y,
           planet_id: snapped.item.id,
+          target_fleet_id: null,
+        });
+        return;
+      }
+      if (snapped?.kind === "salvage") {
+        this.handlers.onPlotWaypoint?.(this.selection.id, {
+          x: snapped.item.x,
+          y: snapped.item.y,
+          planet_id: null,
           target_fleet_id: null,
         });
         return;
@@ -1164,6 +1193,13 @@ export class StarmapView {
         <div>Owner: ${pktOwnerTxt} • W${pkt.warp} (safe W${pkt.safe_warp})</div>
         <div>Dest: ${escHtml(dest?.name || `#${pkt.dest_planet_id}`)}</div>
         <div class="mono"><span class="iron-color">I:${m.ironium || 0}</span> <span class="bor-color">B:${m.boranium || 0}</span> <span class="germ-color">G:${m.germanium || 0}</span> kT</div>`;
+    } else if (hit.kind === "salvage") {
+      const sal = hit.item;
+      const m = sal.minerals || {};
+      const total = (m.ironium || 0) + (m.boranium || 0) + (m.germanium || 0);
+      html = `<strong>Salvage #${sal.id}</strong>
+        <div class="mono"><span class="iron-color">I:${m.ironium || 0}</span> <span class="bor-color">B:${m.boranium || 0}</span> <span class="germ-color">G:${m.germanium || 0}</span> (${total} kT)</div>
+        <div class="muted" style="font-size:11.5px;">Decays ~10%/yr (min 10 kT/mineral)</div>`;
     } else if (hit.kind === "minefield") {
       const mfList = hit.items?.length ? hit.items : [hit.item];
       html = formatMinefieldTooltipHtml(mfList, this.gameState?.view?.empire, this.gameState);
@@ -2167,6 +2203,38 @@ export class StarmapView {
       ctx.strokeText(`W${pkt.warp}`, sp.x + 7, sp.y + 4);
       ctx.fillStyle = tc.pktLabel;
       ctx.fillText(`W${pkt.warp}`, sp.x + 7, sp.y + 4);
+      ctx.restore();
+    }
+
+    // Visible deep-space salvage ("scrap") piles
+    for (const sal of view.visible_salvage || []) {
+      const m = sal.minerals || {};
+      const total = (m.ironium || 0) + (m.boranium || 0) + (m.germanium || 0);
+      if (total <= 0) continue;
+      const sp = this.worldToScreen(sal.x, sal.y);
+      ctx.save();
+      ctx.strokeStyle = "#d9a441";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(sp.x, sp.y - 5.5);
+      ctx.lineTo(sp.x + 5.5, sp.y);
+      ctx.lineTo(sp.x, sp.y + 5.5);
+      ctx.lineTo(sp.x - 5.5, sp.y);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(sp.x - 3, sp.y - 3);
+      ctx.lineTo(sp.x + 3, sp.y + 3);
+      ctx.moveTo(sp.x + 3, sp.y - 3);
+      ctx.lineTo(sp.x - 3, sp.y + 3);
+      ctx.stroke();
+      ctx.font = "bold 11px monospace";
+      ctx.strokeStyle = tc.textStroke;
+      ctx.lineWidth = 3;
+      const lbl = `${total}kT`;
+      ctx.strokeText(lbl, sp.x + 7, sp.y + 4);
+      ctx.fillStyle = "#e8be6a";
+      ctx.fillText(lbl, sp.x + 7, sp.y + 4);
       ctx.restore();
     }
 

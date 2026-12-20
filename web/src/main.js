@@ -2080,6 +2080,17 @@ function renderCurrentInspector() {
           toast(err.message, true);
         }
       }),
+    onTransferSalvage: (req) =>
+      runMutation(async () => {
+        try {
+          await flushPendingOrders();
+          const next = await api.transferSalvage(state.gameState.game_id, req);
+          applyLoadedGame(next, true);
+          toast("Salvage loaded.");
+        } catch (err) {
+          toast(err.message, true);
+        }
+      }),
     onTransferFuel: (req) =>
       runMutation(async () => {
         try {

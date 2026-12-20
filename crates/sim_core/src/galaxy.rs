@@ -725,6 +725,8 @@ fn generate_galaxy_internal(
         next_minefield_id: 1,
         packets: BTreeMap::new(),
         next_packet_id: 1,
+        salvage: BTreeMap::new(),
+        next_salvage_id: 1,
         replays: Vec::new(),
         turn_logs: BTreeMap::new(),
         log_history: BTreeMap::new(),

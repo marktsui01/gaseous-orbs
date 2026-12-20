@@ -2198,6 +2198,78 @@ async function main() {
       assert.equal(mobDangerBtn.textContent, "Force Generate");
       assert.equal(mobDangerBtn.classList.contains("btn-danger"), true);
     }
+
+    // Verify deep-space salvage appears in view.visible_salvage and /fleets/salvage loads it cleanly
+    {
+      const createRes = await fetch(`${baseUrl}/api/games`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ name: "UI Salvage Check", seed: 515 }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+      const expRes = await fetch(`${baseUrl}/api/games/${created.game_id}/export`, {
+        headers: authHeaders,
+      });
+      assert.equal(expRes.status, 200);
+      const exp = await expRes.json();
+      const home = exp.universe.planets.find((p) => p.owner === 1);
+      const sx = Math.min(exp.universe.width - 5, home.x + 12);
+      const sy = home.y;
+      const did = exp.universe.next_design_id++;
+      exp.universe.empires["1"].designs.push({
+        id: did,
+        name: "UI Salvager",
+        hull: "SmallFreighter",
+        slots: [{ slot_index: 0, component: "QuickJump5", count: 1 }],
+      });
+      const fid = exp.universe.next_fleet_id++;
+      exp.universe.fleets[String(fid)] = {
+        id: fid,
+        name: "Salvage Hauler",
+        owner: 1,
+        x: sx,
+        y: sy,
+        ships: { [String(did)]: 1 },
+        armor_damage: {},
+        cargo_colonists: 0,
+        cargo_minerals: { ironium: 0, boranium: 0, germanium: 0 },
+        fuel: 50,
+        repeat_orders: false,
+        battle_plan: {
+          primary: "ArmedShips",
+          secondary: "Any",
+          tactic: "MaximizeDamage",
+          disengage_round: 16,
+          allow_mine_sweep: true,
+        },
+        waypoints: [],
+      };
+      exp.universe.salvage = {
+        "1": { id: 1, x: sx, y: sy, minerals: { ironium: 15, boranium: 10, germanium: 5 } },
+      };
+      exp.universe.next_salvage_id = 2;
+      const impRes = await fetch(`${baseUrl}/api/games/import`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify(exp),
+      });
+      assert.equal(impRes.status, 201);
+      const imp = await impRes.json();
+      assert.equal(imp.view.visible_salvage.length, 1);
+      const xferRes = await fetch(`${baseUrl}/api/games/${imp.game_id}/fleets/salvage`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ fleet_id: fid, salvage_id: 1, ironium: 15, boranium: 10, germanium: 5 }),
+      });
+      assert.equal(xferRes.status, 200);
+      const xfer = await xferRes.json();
+      assert.equal(xfer.view.visible_salvage.length, 0);
+      const fl = xfer.view.owned_fleets.find((f) => f.id === fid);
+      assert.equal(fl.cargo_minerals.ironium, 15);
+      assert.equal(fl.cargo_minerals.boranium, 10);
+      assert.equal(fl.cargo_minerals.germanium, 5);
+    }
   } finally {
     await stopServer(child);
     fs.rmSync(tmpDir, { recursive: true, force: true });

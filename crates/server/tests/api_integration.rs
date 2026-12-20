@@ -3670,3 +3670,111 @@ async fn string_length_and_single_line_validation_guards_all_endpoints_and_prese
         st_bad_lh
     );
 }
+
+#[tokio::test]
+async fn deep_space_salvage_endpoint_and_import_validation() {
+    let app = authed_app("salvager").await;
+    let (st, created) = json_req(
+        &app,
+        "POST",
+        "/api/games",
+        Some(json!({ "name": "Salvage Test", "seed": 77 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let gid = created["game_id"].as_i64().unwrap();
+    let (_, mut exp) = json_req(&app, "GET", &format!("/api/games/{}/export", gid), None).await;
+
+    // Place a co-located salvage pile at an empire-1 freighter/fleet coordinate in deep space
+    let home = exp["universe"]["planets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["owner"] == 1)
+        .unwrap()
+        .clone();
+    let sx = (home["x"].as_f64().unwrap() + 10.0).min(exp["universe"]["width"].as_f64().unwrap() - 5.0);
+    let sy = home["y"].as_f64().unwrap();
+
+    // Design a small freighter with cargo capacity
+    let did = exp["universe"]["next_design_id"].as_u64().unwrap();
+    exp["universe"]["next_design_id"] = json!(did + 1);
+    exp["universe"]["empires"]["1"]["designs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": did,
+            "name": "Hauler",
+            "hull": "SmallFreighter",
+            "slots": [{ "slot_index": 0, "component": "QuickJump5", "count": 1 }]
+        }));
+    let fid = exp["universe"]["next_fleet_id"].as_u64().unwrap();
+    exp["universe"]["next_fleet_id"] = json!(fid + 1);
+    exp["universe"]["fleets"][fid.to_string()] = json!({
+        "id": fid,
+        "name": "Salvage Runner",
+        "owner": 1,
+        "x": sx,
+        "y": sy,
+        "ships": { did.to_string(): 1 },
+        "armor_damage": {},
+        "cargo_colonists": 0,
+        "cargo_minerals": { "ironium": 0, "boranium": 0, "germanium": 0 },
+        "fuel": 50,
+        "repeat_orders": false,
+        "battle_plan": {
+            "primary": "ArmedShips",
+            "secondary": "Any",
+            "tactic": "MaximizeDamage",
+            "disengage_round": 16,
+            "allow_mine_sweep": true
+        },
+        "waypoints": []
+    });
+    exp["universe"]["salvage"] = json!({
+        "1": { "id": 1, "x": sx, "y": sy, "minerals": { "ironium": 12, "boranium": 8, "germanium": 5 } }
+    });
+    exp["universe"]["next_salvage_id"] = json!(2);
+
+    // Invalid next_salvage_id must be rejected (400)
+    let mut bad_sal = exp.clone();
+    bad_sal["universe"]["next_salvage_id"] = json!(1);
+    assert_eq!(
+        json_req(&app, "POST", "/api/games/import", Some(bad_sal))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // Valid import exposes salvage in view.visible_salvage
+    let (st_imp, imp) = json_req(&app, "POST", "/api/games/import", Some(exp)).await;
+    assert_eq!(st_imp, StatusCode::CREATED, "import failed: {:?}", imp);
+    let gid2 = imp["game_id"].as_i64().unwrap();
+    assert_eq!(imp["view"]["visible_salvage"].as_array().unwrap().len(), 1);
+
+    // Load all salvage via POST /api/games/:id/fleets/salvage -> pile removed
+    let (st_xfer, xfer) = json_req(
+        &app,
+        "POST",
+        &format!("/api/games/{}/fleets/salvage", gid2),
+        Some(json!({
+            "fleet_id": fid,
+            "salvage_id": 1,
+            "ironium": 12,
+            "boranium": 8,
+            "germanium": 5
+        })),
+    )
+    .await;
+    assert_eq!(st_xfer, StatusCode::OK, "transfer failed: {:?}", xfer);
+    assert!(xfer["view"]["visible_salvage"].as_array().unwrap().is_empty());
+    let hauler = xfer["view"]["owned_fleets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"].as_u64() == Some(fid))
+        .unwrap();
+    assert_eq!(hauler["cargo_minerals"]["ironium"], 12);
+    assert_eq!(hauler["cargo_minerals"]["boranium"], 8);
+    assert_eq!(hauler["cargo_minerals"]["germanium"], 5);
+}

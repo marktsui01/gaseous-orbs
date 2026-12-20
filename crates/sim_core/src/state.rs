@@ -8,6 +8,15 @@ pub type FleetId = u32;
 pub type DesignId = u32;
 pub type MinefieldId = u32;
 pub type PacketId = u32;
+pub type SalvageId = u32;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Salvage {
+    pub id: SalvageId,
+    pub x: f32,
+    pub y: f32,
+    pub minerals: Minerals,
+}
 
 fn default_true() -> bool {
     true
@@ -1289,6 +1298,13 @@ pub enum FleetOp {
         target_fleet_id: FleetId,
         amount: u32,
     },
+    TransferSalvage {
+        fleet_id: FleetId,
+        salvage_id: SalvageId,
+        ironium: i32,
+        boranium: i32,
+        germanium: i32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1758,6 +1774,12 @@ pub enum TurnEvent {
         swept: u64,
         remaining: u64,
     },
+    SalvageLoaded {
+        fleet_id: FleetId,
+        x: f32,
+        y: f32,
+        minerals: Minerals,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1798,6 +1820,10 @@ pub struct UniverseState {
     pub packets: BTreeMap<PacketId, MineralPacket>,
     #[serde(default = "default_one")]
     pub next_packet_id: PacketId,
+    #[serde(default)]
+    pub salvage: BTreeMap<SalvageId, Salvage>,
+    #[serde(default = "default_one")]
+    pub next_salvage_id: SalvageId,
     pub replays: Vec<BattleReplay>,
     pub turn_logs: BTreeMap<EmpireId, Vec<TurnEvent>>,
     #[serde(default)]
@@ -1903,6 +1929,8 @@ pub struct PlayerView {
     pub visible_minefields: Vec<Minefield>,
     #[serde(default)]
     pub visible_packets: Vec<MineralPacket>,
+    #[serde(default)]
+    pub visible_salvage: Vec<Salvage>,
     pub recent_replays: Vec<BattleReplay>,
     pub turn_log: Vec<RenderedTurnLogEntry>,
     #[serde(default)]
