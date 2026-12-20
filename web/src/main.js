@@ -257,6 +257,7 @@ const els = {
   layerFriendlyFleets: document.getElementById("layer-friendly-fleets"),
   layerEnemyFleets: document.getElementById("layer-enemy-fleets"),
   layerPatrolZones: document.getElementById("layer-patrol-zones"),
+  layerIdleFleets: document.getElementById("layer-idle-fleets"),
   btnTextScale: document.getElementById("btn-text-scale"),
   btnTheme: document.getElementById("btn-theme"),
   savedGamesList: document.getElementById("saved-games-list"),
@@ -538,6 +539,7 @@ function applyMapLayers(nextLayers = {}) {
   if (els.layerFriendlyFleets) els.layerFriendlyFleets.checked = state.mapLayers.friendlyFleets !== false;
   if (els.layerEnemyFleets) els.layerEnemyFleets.checked = state.mapLayers.enemyFleets !== false;
   if (els.layerPatrolZones) els.layerPatrolZones.checked = state.mapLayers.patrolZones !== false;
+  if (els.layerIdleFleets) els.layerIdleFleets.checked = state.mapLayers.idleFleets !== false;
   if (els.btnMapLayers) {
     const keys = Object.keys(DEFAULT_MAP_LAYERS);
     const activeCount = keys.filter((k) => state.mapLayers[k] !== false).length;
@@ -3996,6 +3998,7 @@ function wireStaticControls() {
   wireLayerCheckbox(els.layerFriendlyFleets, "friendlyFleets");
   wireLayerCheckbox(els.layerEnemyFleets, "enemyFleets");
   wireLayerCheckbox(els.layerPatrolZones, "patrolZones");
+  wireLayerCheckbox(els.layerIdleFleets, "idleFleets");
 
   els.btnHudAlerts?.addEventListener("click", (e) => {
     e.stopPropagation();

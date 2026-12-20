@@ -813,6 +813,111 @@ export function isPatrolWaypoint(wp) {
   return Boolean(wp?.task && typeof wp.task === "object" && "Patrol" in wp.task);
 }
 
+export function isFleetGuarding(gameState, fl) {
+  const wps = effectiveFleetWaypoints(gameState, fl);
+  if (!wps.length) return false;
+  const wp0 = wps[0];
+  return (
+    wp0?.task === "Hold" &&
+    wp0?.target_fleet_id == null &&
+    Math.hypot((wp0.x ?? fl.x) - fl.x, (wp0.y ?? fl.y) - fl.y) < 0.5
+  );
+}
+
+export function buildHoldWaypoint(gameState, fl) {
+  const orbitPlanet =
+    (gameState?.view?.planet_reports || []).find(
+      (p) => Math.hypot(p.x - fl.x, p.y - fl.y) < 0.5
+    ) || null;
+  const warp = Math.max(1, Math.min(10, fleetMaxWarp(gameState, fl) || 5));
+  return {
+    x: orbitPlanet ? orbitPlanet.x : fl.x,
+    y: orbitPlanet ? orbitPlanet.y : fl.y,
+    planet_id: orbitPlanet ? orbitPlanet.id : null,
+    target_fleet_id: null,
+    warp,
+    task: "Hold",
+  };
+}
+
+export function toggleFleetHoldWaypoints(gameState, fl, forceState = null) {
+  const curGuarding = isFleetGuarding(gameState, fl);
+  const wantGuard = forceState === null ? !curGuarding : Boolean(forceState);
+  if (wantGuard) {
+    return curGuarding ? effectiveFleetWaypoints(gameState, fl) : [buildHoldWaypoint(gameState, fl)];
+  }
+  return curGuarding
+    ? effectiveFleetWaypoints(gameState, fl).slice(1)
+    : effectiveFleetWaypoints(gameState, fl);
+}
+
+export function describeFleetMapStatus(gameState, fl) {
+  if (isFleetIdle(gameState, fl)) {
+    return { kind: "idle", label: "Idle — no orders" };
+  }
+  if (isFleetGuarding(gameState, fl)) {
+    return { kind: "guard", label: "On Guard / Hold" };
+  }
+  const view = gameState?.view;
+  const wps = effectiveFleetWaypoints(gameState, fl);
+  const wpActive =
+    wps.find(
+      (w) =>
+        Math.hypot(w.x - fl.x, w.y - fl.y) >= 0.5 ||
+        (w.task && w.task !== "None") ||
+        w.target_fleet_id != null
+    ) || wps[0];
+  if (!wpActive) {
+    return { kind: "idle", label: "Idle — no orders" };
+  }
+  const reports = view?.planet_reports || [];
+  const resolveDestName = (planetId, x, y) => {
+    const pr = planetId != null ? reports.find((p) => p.id === planetId) : null;
+    return pr ? pr.name : `(${Math.round(x)}, ${Math.round(y)})`;
+  };
+  if (wpActive.target_fleet_id != null) {
+    const tid = wpActive.target_fleet_id;
+    const isOwn = (view?.owned_fleets || []).some((f) => f.id === tid);
+    if (isOwn) return { kind: "moving", label: `Rendezvous #${tid}` };
+    const scanned = (view?.scanned_fleets || []).find((f) => f.id === tid);
+    if (scanned && isTeammate(gameState, scanned.owner)) {
+      return { kind: "moving", label: `Escort Ally #${tid}` };
+    }
+    return { kind: "moving", label: `Intercept #${tid}` };
+  }
+  if (wpActive.task && typeof wpActive.task === "object" && "Stargate" in wpActive.task) {
+    const destId = wpActive.task.Stargate?.dest_planet_id ?? wpActive.planet_id;
+    const dest = resolveDestName(destId, wpActive.x, wpActive.y);
+    return { kind: "moving", label: `Stargate → ${dest}` };
+  }
+  if (Math.hypot(wpActive.x - fl.x, wpActive.y - fl.y) >= 0.5) {
+    const dest = resolveDestName(wpActive.planet_id, wpActive.x, wpActive.y);
+    const warp = Math.max(1, wpActive.warp || 5);
+    const suffix = wpActive.task === "Hold" ? " → Hold" : "";
+    return { kind: "moving", label: `Moving → ${dest} (W${warp})${suffix}` };
+  }
+  const t = wpActive.task;
+  if (t && typeof t === "object") {
+    if ("Patrol" in t) {
+      return { kind: "task", label: `Patrol (${Math.round(Number(t.Patrol?.radius) || 100)} ly)` };
+    }
+    if ("LayMines" in t) {
+      return { kind: "task", label: `Laying Mines (${t.LayMines?.pct ?? 100}%)` };
+    }
+    if ("Transport" in t || "LoadMinerals" in t || "CargoTransfer" in t) {
+      return { kind: "task", label: "Cargo Transfer" };
+    }
+  }
+  if (t === "RemoteMine") return { kind: "task", label: "Remote Mining" };
+  if (t === "Colonize") return { kind: "task", label: "Colonizing" };
+  if (t === "Bombard") return { kind: "task", label: "Bombarding" };
+  if (t === "Scrap") return { kind: "task", label: "Scrapping" };
+  if (t === "StealCargo") return { kind: "task", label: "Stealing Cargo" };
+  if (t === "UnloadAll") return { kind: "task", label: "Cargo Transfer" };
+  if (t === "Route") return { kind: "task", label: "Auto-Routing" };
+  return { kind: "task", label: "Orders Active" };
+}
+
 /**
  * Inserts a plotted fleet waypoint cleanly: manual Intercept/Rendezvous orders
  * (`target_fleet_id != null`) are placed just ahead of the first standing Patrol
@@ -823,7 +928,7 @@ export function insertWaypointInOrder(curWps = [], newWp, fleetPos = null) {
     fleetPos != null &&
     curWps.length === 1 &&
     curWps[0]?.target_fleet_id == null &&
-    (curWps[0]?.task === "None" || curWps[0]?.task == null) &&
+    (curWps[0]?.task === "None" || curWps[0]?.task === "Hold" || curWps[0]?.task == null) &&
     Math.hypot(Number(curWps[0].x) - Number(fleetPos.x), Number(curWps[0].y) - Number(fleetPos.y)) < 0.5;
   const baseWps = isDummyHold ? [] : curWps;
   if (newWp?.target_fleet_id != null) {

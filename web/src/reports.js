@@ -3,6 +3,7 @@ import {
   chartIconSvg,
   colonyGrossRes,
   componentStatsSummary,
+  describeFleetMapStatus,
   effectiveFleetBattlePlan,
   effectiveFleetWaypoints,
   effectivePlanetPacketOrder,
@@ -12,6 +13,7 @@ import {
   fleetCloakPct,
   fleetFuelCapacity,
   fleetUsedCargo,
+  isFleetGuarding,
   isFleetIdle,
   isPlanetIdle,
   isTeammate,
@@ -19,6 +21,7 @@ import {
   planetMiningRate,
   resolveFleetLocationLabel,
   simulateFleetRouteFuel,
+  toggleFleetHoldWaypoints,
 } from "./api.js";
 import { empireColor, formatCompactPop } from "./starmap.js";
 
@@ -46,12 +49,20 @@ export class ReportsController {
     this.surveyedFilter = "all";
     this.surveyedMinHab = -100;
     this.idlePlanetsOnly = false;
-    this.idleOnly = false;
+    this.fleetStatusFilter = "all";
+    this.selectedFleetIds = new Set();
+    this.lastGameId = null;
+    this._visibleFleetIds = [];
     this.gameState = null;
     this.catalog = null;
   }
 
   open(gameState, catalog) {
+    const gid = gameState?.game_id ?? null;
+    if (gid !== this.lastGameId) {
+      this.selectedFleetIds.clear();
+      this.lastGameId = gid;
+    }
     this.gameState = gameState;
     this.catalog = catalog;
     this.render();
@@ -126,7 +137,22 @@ export class ReportsController {
                 <label class="row-actions muted"><input id="rep-idle-planets-only" type="checkbox" ${this.idlePlanetsOnly ? "checked" : ""} /> Idle Planets Only (${gs.view.owned_planets.filter((p) => isPlanetIdle(gs, p)).length})</label>
               </div>`
             : !showAllOmni && this.activeTab === "fleets"
-              ? `<label class="row-actions muted"><input id="rep-idle-only" type="checkbox" ${this.idleOnly ? "checked" : ""} /> Idle Fleets Only (${gs.view.owned_fleets.filter((f) => isFleetIdle(gs, f)).length})</label>`
+              ? (() => {
+                  const owned = gs.view.owned_fleets;
+                  let idleCount = 0;
+                  let guardCount = 0;
+                  for (const f of owned) {
+                    if (isFleetIdle(gs, f)) idleCount += 1;
+                    else if (isFleetGuarding(gs, f)) guardCount += 1;
+                  }
+                  const activeCount = Math.max(0, owned.length - idleCount - guardCount);
+                  return `<div class="quick-list" role="group" aria-label="Filter fleets by status">
+                    <button type="button" class="quick-chip ${this.fleetStatusFilter === "all" ? "active" : ""}" data-rep-fleet-filter="all">All (${owned.length})</button>
+                    <button type="button" class="quick-chip ${this.fleetStatusFilter === "idle" ? "active" : ""}" data-rep-fleet-filter="idle">Idle (${idleCount})</button>
+                    <button type="button" class="quick-chip ${this.fleetStatusFilter === "guard" ? "active" : ""}" data-rep-fleet-filter="guard">Guard (${guardCount})</button>
+                    <button type="button" class="quick-chip ${this.fleetStatusFilter === "active" ? "active" : ""}" data-rep-fleet-filter="active">Active (${activeCount})</button>
+                  </div>`;
+                })()
               : ""
         }
       </div>
@@ -168,6 +194,9 @@ export class ReportsController {
     });
     this.bodyEl.querySelectorAll("[data-rep-tab]").forEach((b) =>
       b.addEventListener("click", () => {
+        if (this.activeTab !== b.dataset.repTab) {
+          this.selectedFleetIds.clear();
+        }
         this.activeTab = b.dataset.repTab;
         this.render();
       })
@@ -197,10 +226,77 @@ export class ReportsController {
       this.idlePlanetsOnly = e.target.checked;
       this.render();
     });
-    this.bodyEl.querySelector("#rep-idle-only")?.addEventListener("change", (e) => {
-      this.idleOnly = e.target.checked;
+    this.bodyEl.querySelectorAll("[data-rep-fleet-filter]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        this.fleetStatusFilter = btn.dataset.repFleetFilter || "all";
+        this.selectedFleetIds.clear();
+        this.render();
+      })
+    );
+    const selectAllEl = this.bodyEl.querySelector("#rep-fleet-select-all");
+    if (selectAllEl) {
+      const visIds = this._visibleFleetIds || [];
+      const checkedCount = visIds.filter((id) => this.selectedFleetIds.has(id)).length;
+      selectAllEl.indeterminate = checkedCount > 0 && checkedCount < visIds.length;
+      selectAllEl.addEventListener("click", (ev) => ev.stopPropagation());
+      selectAllEl.addEventListener("change", () => {
+        if (selectAllEl.checked) {
+          for (const id of visIds) this.selectedFleetIds.add(id);
+        } else {
+          for (const id of visIds) this.selectedFleetIds.delete(id);
+        }
+        this.render();
+      });
+    }
+    this.bodyEl.querySelectorAll("[data-rep-fleet-select]").forEach((cb) => {
+      cb.addEventListener("click", (ev) => ev.stopPropagation());
+      cb.addEventListener("change", () => {
+        const fid = Number(cb.dataset.repFleetSelect);
+        if (cb.checked) this.selectedFleetIds.add(fid);
+        else this.selectedFleetIds.delete(fid);
+        this.render();
+      });
+    });
+    this.bodyEl.querySelector("#rep-fleets-clear-sel")?.addEventListener("click", () => {
+      this.selectedFleetIds.clear();
       this.render();
     });
+    const applyBulkHold = (wantGuard) => {
+      const visSet = new Set(this._visibleFleetIds || []);
+      const targetIds = [...this.selectedFleetIds].filter((id) => visSet.has(id));
+      if (!targetIds.length) return;
+      const ownedById = new Map((gs.view.owned_fleets || []).map((f) => [f.id, f]));
+      this.selectedFleetIds.clear();
+      this.callbacks.updateOrders?.((orders) => {
+        const nextMap = { ...(orders.fleet_waypoints || {}) };
+        for (const fid of targetIds) {
+          const fl = ownedById.get(fid);
+          if (!fl) continue;
+          nextMap[String(fid)] = toggleFleetHoldWaypoints(gs, fl, wantGuard);
+        }
+        orders.fleet_waypoints = nextMap;
+      });
+    };
+    this.bodyEl.querySelector("#rep-fleets-bulk-guard")?.addEventListener("click", () => {
+      applyBulkHold(true);
+    });
+    this.bodyEl.querySelector("#rep-fleets-bulk-release")?.addEventListener("click", () => {
+      applyBulkHold(false);
+    });
+    this.bodyEl.querySelectorAll("[data-rep-fleet-hold]").forEach((btn) =>
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const fid = Number(btn.dataset.repFleetHold);
+        const fl = (gs.view.owned_fleets || []).find((f) => f.id === fid);
+        if (!fl) return;
+        this.callbacks.updateOrders?.((orders) => {
+          orders.fleet_waypoints = {
+            ...(orders.fleet_waypoints || {}),
+            [String(fid)]: toggleFleetHoldWaypoints(gs, fl),
+          };
+        });
+      })
+    );
     this.bodyEl.querySelectorAll("[data-psort]").forEach((th) =>
       th.addEventListener("click", () => {
         const k = th.dataset.psort;
@@ -468,10 +564,16 @@ export class ReportsController {
       );
       const wpActive = wps[wpIdx];
       const idle = isFleetIdle(gs, fl);
+      const guarding = !idle && isFleetGuarding(gs, fl);
+      const status = idle ? "idle" : guarding ? "guard" : "active";
+      const mapStatus = describeFleetMapStatus(gs, fl);
       const bp = effectiveFleetBattlePlan(gs, fl);
       let dest = "Idle";
       let eta = "—";
-      if (!idle && wpActive) {
+      if (guarding) {
+        dest = "Guard / Hold";
+        eta = "Holding";
+      } else if (!idle && wpActive) {
         const routeSim = simulateFleetRouteFuel(gs, fl, wps);
         const legSim = routeSim.legs[wpIdx];
         const gateDest = legSim?.gate?.destPlanet;
@@ -499,24 +601,72 @@ export class ReportsController {
         fuelCap: fleetFuelCapacity(gs, fl),
         cloakPct: fleetCloakPct(gs, fl),
         cargoKt: fleetUsedCargo(fl),
-        idle,
+        status,
+        statusTitle: mapStatus.label,
       };
     });
 
-    if (this.idleOnly) rows = rows.filter((r) => r.idle);
+    if (this.fleetStatusFilter !== "all") {
+      rows = rows.filter((r) => r.status === this.fleetStatusFilter);
+    }
 
+    const STATUS_RANK = { idle: 0, guard: 1, active: 2 };
     const { key, dir } = this.fleetSort;
     rows.sort((a, b) => {
-      const va = key === "name" ? a.fl.name : key === "cargoKt" ? a.cargoKt : a.ships;
-      const vb = key === "name" ? b.fl.name : key === "cargoKt" ? b.cargoKt : b.ships;
+      const va =
+        key === "name"
+          ? a.fl.name
+          : key === "cargoKt"
+            ? a.cargoKt
+            : key === "status"
+              ? STATUS_RANK[a.status]
+              : a.ships;
+      const vb =
+        key === "name"
+          ? b.fl.name
+          : key === "cargoKt"
+            ? b.cargoKt
+            : key === "status"
+              ? STATUS_RANK[b.status]
+              : b.ships;
       if (typeof va === "string") return va.localeCompare(vb) * dir;
-      return (va - vb) * dir;
+      if (va !== vb) return (va - vb) * dir;
+      return a.fl.name.localeCompare(b.fl.name);
     });
 
-      const body = rows
-      .map(
-        (r) => `<tr class="clickable" data-jump-fleet="${r.fl.id}">
-          <td><strong>${escHtml(r.fl.name)}</strong></td>
+    const isReadOnly = Boolean(gs.spectator);
+    this._visibleFleetIds = rows.map((r) => r.fl.id);
+    const allChecked = rows.length > 0 && rows.every((r) => this.selectedFleetIds.has(r.fl.id));
+    const selectedRows = rows.filter((r) => this.selectedFleetIds.has(r.fl.id));
+    const canGuardCount = selectedRows.filter((r) => r.status !== "guard").length;
+    const canReleaseCount = selectedRows.filter((r) => r.status === "guard").length;
+
+    const bulkBarHtml = isReadOnly
+      ? ""
+      : `<div class="fleet-report-bulk-bar">
+          <span class="muted">Selected: <strong>${selectedRows.length}</strong> / ${rows.length}</span>
+          <div class="row-actions" style="gap:6px;flex-wrap:wrap;">
+            <button type="button" id="rep-fleets-bulk-guard" class="btn btn-sm" ${canGuardCount === 0 ? "disabled" : ""}>Set Guard (${canGuardCount})</button>
+            <button type="button" id="rep-fleets-bulk-release" class="btn btn-sm" ${canReleaseCount === 0 ? "disabled" : ""}>Release Guard (${canReleaseCount})</button>
+            <button type="button" id="rep-fleets-clear-sel" class="btn btn-sm" ${selectedRows.length === 0 ? "disabled" : ""}>Clear</button>
+          </div>
+        </div>`;
+
+    const body = rows
+      .map((r) => {
+        const badgeCls =
+          r.status === "guard" ? "badge-ok" : r.status === "idle" ? "badge-warn" : "badge-info";
+        const badgeLbl = r.status === "guard" ? "Guard" : r.status === "idle" ? "Idle" : "Active";
+        const isChecked = this.selectedFleetIds.has(r.fl.id);
+        const fleetCell = isReadOnly
+          ? `<strong>${escHtml(r.fl.name)}</strong>`
+          : `<span class="fleet-name-cell"><input type="checkbox" data-rep-fleet-select="${r.fl.id}" ${isChecked ? "checked" : ""} aria-label="Select ${escHtml(r.fl.name)}" /><strong>${escHtml(r.fl.name)}</strong></span>`;
+        const actionCell = isReadOnly
+          ? ""
+          : `<td><button type="button" class="btn btn-sm" data-rep-fleet-hold="${r.fl.id}">${r.status === "guard" ? "Release" : "Guard"}</button></td>`;
+        return `<tr class="clickable" data-jump-fleet="${r.fl.id}">
+          <td>${fleetCell}</td>
+          <td><span class="badge ${badgeCls}" title="${escHtml(r.statusTitle)}">${badgeLbl}</span></td>
           <td class="mono">${r.ships}</td>
           <td class="mono muted">${escHtml(resolveFleetLocationLabel(gs, r.fl.x, r.fl.y))}</td>
           <td>${escHtml(r.dest)}</td>
@@ -525,15 +675,22 @@ export class ReportsController {
           <td class="mono">${r.cloakPct > 0 ? `${r.cloakPct}%` : "—"}</td>
           <td class="mono">${r.fl.cargo_colonists ? `${r.fl.cargo_colonists} col ` : ""}${r.cargoKt} kT</td>
           <td class="muted">${escHtml(r.bp?.tactic || "MaximizeDamage")}</td>
-        </tr>`
-      )
+          ${actionCell}
+        </tr>`;
+      })
       .join("");
 
-    return `<div class="muted mobile-only" style="font-size:12px;margin-bottom:4px;">Swipe table horizontally to view all columns &rarr;</div>
+    const fleetThContent = isReadOnly
+      ? `Fleet${sortArrow(this.fleetSort, "name")}`
+      : `<span class="fleet-name-cell"><input type="checkbox" id="rep-fleet-select-all" ${allChecked ? "checked" : ""} ${rows.length === 0 ? "disabled" : ""} aria-label="Select all visible fleets" /><span>Fleet${sortArrow(this.fleetSort, "name")}</span></span>`;
+    const colSpan = isReadOnly ? 10 : 11;
+
+    return `${bulkBarHtml}<div class="muted mobile-only" style="font-size:12px;margin-bottom:4px;">Swipe table horizontally to view all columns &rarr;</div>
     <div class="report-table-wrap">
       <table class="report-table">
         <thead><tr>
-          <th data-fsort="name">Fleet${sortArrow(this.fleetSort, "name")}</th>
+          <th data-fsort="name">${fleetThContent}</th>
+          <th data-fsort="status">Status${sortArrow(this.fleetSort, "status")}</th>
           <th data-fsort="ships">Ships${sortArrow(this.fleetSort, "ships")}</th>
           <th>Location</th>
           <th>Destination</th>
@@ -542,8 +699,9 @@ export class ReportsController {
           <th>Cloak</th>
           <th data-fsort="cargoKt">Cargo${sortArrow(this.fleetSort, "cargoKt")}</th>
           <th>Tactic</th>
+          ${isReadOnly ? "" : "<th>Order</th>"}
         </tr></thead>
-        <tbody>${body || '<tr><td colspan="9" class="muted">No matching fleets.</td></tr>'}</tbody>
+        <tbody>${body || `<tr><td colspan="${colSpan}" class="muted">No matching fleets.</td></tr>`}</tbody>
       </table>
     </div>`;
   }

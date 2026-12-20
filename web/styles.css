@@ -4174,3 +4174,30 @@ html[data-text-scale="130"] .toast-container {
     font-size: 12.5px;
   }
 }
+
+.fleet-report-bulk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  font-size: 12.5px;
+}
+
+.fleet-name-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.fleet-name-cell input[type="checkbox"] {
+  margin: 0;
+  cursor: pointer;
+}

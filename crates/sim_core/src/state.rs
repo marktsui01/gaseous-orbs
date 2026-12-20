@@ -1231,6 +1231,7 @@ pub struct TransportOrder {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WaypointTask {
     None,
+    Hold,
     Colonize,
     Bombard,
     Scrap,

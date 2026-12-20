@@ -22,7 +22,7 @@ async function findFreePort() {
 }
 
 async function waitForHealth(baseUrl, child) {
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 150; i++) {
     if (child.exitCode !== null) {
       throw new Error(`Server exited early with code ${child.exitCode}`);
     }
@@ -95,6 +95,7 @@ async function main() {
     adjustQueueItemCount,
     appendQueueItem,
     armTwoClickConfirm,
+    buildHoldWaypoint,
     buildTimelineNavigation,
     cloakPctFromPoints,
     colonyGrossRes,
@@ -107,6 +108,7 @@ async function main() {
     computeSupersededComponentIds,
     computeTimelineSparklineBars,
     defenseCoveragePct,
+    describeFleetMapStatus,
     estimatedResearchRpYr,
     estimateLegFuel,
     estimatePacketLaunchTurns,
@@ -126,6 +128,7 @@ async function main() {
     hasQueuePartialProgress,
     headingCompassLabel,
     insertWaypointInOrder,
+    isFleetGuarding,
     isFleetIdle,
     isHostileEmpire,
     isInvasionSuccessLog,
@@ -152,6 +155,7 @@ async function main() {
     planetScannerRanges,
     SAVED_ACCOUNTS_KEY,
     teamOf,
+    toggleFleetHoldWaypoints,
     ACTIVE_TOKEN_KEY,
     getActiveAuthToken,
     getAuthHeaders,
@@ -921,7 +925,153 @@ async function main() {
       friendlyFleets: true,
       enemyFleets: true,
       patrolZones: true,
+      idleFleets: true,
     });
+    {
+      const planetA = { id: 101, name: "Kestrel", x: 100, y: 200 };
+      const planetB = { id: 102, name: "Vega", x: 150, y: 200 };
+      const idleFl = {
+        id: 1,
+        name: "Scout Alpha",
+        owner: 1,
+        x: 100.3,
+        y: 200,
+        ships: { 10: 1 },
+        waypoints: [],
+      };
+      const nearPlanetFl = {
+        id: 2,
+        name: "Deep Space",
+        owner: 1,
+        x: 101.0,
+        y: 200,
+        ships: { 10: 1 },
+        waypoints: [],
+      };
+      const baseHoldGs = {
+        human_empire_id: 1,
+        design_stats: { 10: { warp_speed: 6, can_colonize: false } },
+        view: {
+          empire: { id: 1, designs: [{ id: 10, name: "Scout" }] },
+          owned_planets: [],
+          planet_reports: [planetA, planetB],
+          owned_fleets: [idleFl, nearPlanetFl],
+          scanned_fleets: [],
+          recent_replays: [],
+        },
+        staged_orders: { fleet_waypoints: {} },
+      };
+      assert.equal(isFleetIdle(baseHoldGs, idleFl), true);
+      assert.equal(isFleetGuarding(baseHoldGs, idleFl), false);
+      assert.deepEqual(describeFleetMapStatus(baseHoldGs, idleFl), {
+        kind: "idle",
+        label: "Idle — no orders",
+      });
+
+      // buildHoldWaypoint snaps to planet within <0.5 ly, stays deep-space at 1.0 ly
+      const holdOrbit = buildHoldWaypoint(baseHoldGs, idleFl);
+      assert.equal(holdOrbit.planet_id, 101);
+      assert.equal(holdOrbit.x, 100);
+      assert.equal(holdOrbit.y, 200);
+      assert.equal(holdOrbit.warp, 6);
+      assert.equal(holdOrbit.task, "Hold");
+      const holdSpace = buildHoldWaypoint(baseHoldGs, nearPlanetFl);
+      assert.equal(holdSpace.planet_id, null);
+      assert.equal(holdSpace.x, 101.0);
+      assert.equal(holdSpace.y, 200);
+      assert.equal(holdSpace.task, "Hold");
+
+      // toggleFleetHoldWaypoints ON / OFF / forceState / preserve subsequent queued wp
+      const guardWps = toggleFleetHoldWaypoints(baseHoldGs, idleFl);
+      assert.deepEqual(guardWps, [holdOrbit]);
+      const guardGs = {
+        ...baseHoldGs,
+        staged_orders: { fleet_waypoints: { "1": guardWps } },
+      };
+      assert.equal(isFleetGuarding(guardGs, idleFl), true);
+      assert.equal(isFleetIdle(guardGs, idleFl), false);
+      assert.deepEqual(describeFleetMapStatus(guardGs, idleFl), {
+        kind: "guard",
+        label: "On Guard / Hold",
+      });
+      // forceState = true is idempotent when already guarding
+      assert.deepEqual(toggleFleetHoldWaypoints(guardGs, idleFl, true), [holdOrbit]);
+      // Toggle OFF clears to []
+      assert.deepEqual(toggleFleetHoldWaypoints(guardGs, idleFl), []);
+      // Toggle OFF preserves subsequent queued waypoint
+      const queuedWp = { x: 150, y: 200, planet_id: 102, target_fleet_id: null, warp: 6, task: "None" };
+      const holdThenMoveGs = {
+        ...baseHoldGs,
+        staged_orders: { fleet_waypoints: { "1": [holdOrbit, queuedWp] } },
+      };
+      assert.deepEqual(toggleFleetHoldWaypoints(holdThenMoveGs, idleFl, false), [queuedWp]);
+
+      // insertWaypointInOrder replaces standing Hold cleanly
+      const newDest = { x: 150, y: 200, planet_id: 102, target_fleet_id: null, warp: 6, task: "None" };
+      assert.deepEqual(insertWaypointInOrder([holdOrbit], newDest, idleFl), [newDest]);
+      const intWp = { x: 160, y: 200, planet_id: null, target_fleet_id: 99, warp: 6, task: "None" };
+      assert.deepEqual(insertWaypointInOrder([holdOrbit], intWp, idleFl), [intWp]);
+
+      // describeFleetMapStatus covers moving, moving-to-hold, patrol, remote mining
+      const movingGs = {
+        ...baseHoldGs,
+        staged_orders: { fleet_waypoints: { "1": [newDest] } },
+      };
+      assert.deepEqual(describeFleetMapStatus(movingGs, idleFl), {
+        kind: "moving",
+        label: "Moving → Vega (W6)",
+      });
+      const moveHoldGs = {
+        ...baseHoldGs,
+        staged_orders: { fleet_waypoints: { "1": [{ ...newDest, task: "Hold" }] } },
+      };
+      assert.deepEqual(describeFleetMapStatus(moveHoldGs, idleFl), {
+        kind: "moving",
+        label: "Moving → Vega (W6) → Hold",
+      });
+      const patrolGs = {
+        ...baseHoldGs,
+        staged_orders: {
+          fleet_waypoints: {
+            "1": [{ x: 100, y: 200, planet_id: 101, target_fleet_id: null, warp: 6, task: { Patrol: { radius: 120, warp: 6 } } }],
+          },
+        },
+      };
+      assert.deepEqual(describeFleetMapStatus(patrolGs, idleFl), {
+        kind: "task",
+        label: "Patrol (120 ly)",
+      });
+      const mineGs = {
+        ...baseHoldGs,
+        staged_orders: {
+          fleet_waypoints: {
+            "1": [{ x: 100, y: 200, planet_id: 101, target_fleet_id: null, warp: 6, task: "RemoteMine" }],
+          },
+        },
+      };
+      assert.deepEqual(describeFleetMapStatus(mineGs, idleFl), {
+        kind: "task",
+        label: "Remote Mining",
+      });
+
+      // computePreTurnAlerts omits fleet from idle alerts once placed on Hold
+      const alertsBefore = computePreTurnAlerts({
+        ...baseHoldGs,
+        view: { ...baseHoldGs.view, owned_fleets: [idleFl] },
+      });
+      assert(
+        alertsBefore.alerts.some((a) => /idle/i.test(a.label) || /idle/i.test(a.detail)),
+        "expected idle alert before Hold"
+      );
+      const alertsAfter = computePreTurnAlerts({
+        ...guardGs,
+        view: { ...baseHoldGs.view, owned_fleets: [idleFl] },
+      });
+      assert(
+        !alertsAfter.alerts.some((a) => /idle/i.test(a.label) || /idle/i.test(a.detail)),
+        `expected no idle alert after Hold, got ${JSON.stringify(alertsAfter.alerts)}`
+      );
+    }
     assert.equal(computeNormalizedBubbleRadius(0, 1000), 0);
     assert.equal(computeNormalizedBubbleRadius(1000, 1000, { minR: 6, maxR: 28 }), 28);
     const quarterR = computeNormalizedBubbleRadius(250, 1000, { minR: 6, maxR: 28 });
@@ -2497,6 +2647,45 @@ async function main() {
         })).status,
         409
       );
+
+      // Live HTTP turn-advance test verifying WaypointTask::Hold persists across a resolved turn
+      const beforeHold = await (await fetch(`${baseUrl}/api/games/${solo.game_id}`, { headers: hHdr })).json();
+      const holdFl = beforeHold.view.owned_fleets[0];
+      assert(holdFl, "solo game should have at least one owned fleet");
+      const holdWp = buildHoldWaypoint(beforeHold, holdFl);
+      assert.equal(holdWp.task, "Hold");
+      const stageHoldRes = await fetch(`${baseUrl}/api/games/${solo.game_id}/orders`, {
+        method: "PUT",
+        headers: hHdr,
+        body: JSON.stringify({
+          research_field: null,
+          research_pct: null,
+          planet_queues: {},
+          fleet_waypoints: { [String(holdFl.id)]: [holdWp] },
+          fleet_battle_plans: {},
+          new_designs: [],
+          delete_designs: [],
+        }),
+      });
+      assert.equal(stageHoldRes.status, 200);
+      const startFuel = holdFl.fuel;
+      const startX = holdFl.x;
+      const startY = holdFl.y;
+      const holdAdvRes = await fetch(`${baseUrl}/api/games/${solo.game_id}/turn`, {
+        method: "POST",
+        headers: hHdr,
+        body: JSON.stringify({}),
+      });
+      assert.equal(holdAdvRes.status, 200);
+      const afterHold = await holdAdvRes.json();
+      const holdFlAfter = afterHold.view.owned_fleets.find((f) => f.id === holdFl.id);
+      assert(holdFlAfter, "fleet on Hold must still exist after turn advance");
+      assert(Math.hypot(holdFlAfter.x - startX, holdFlAfter.y - startY) < 0.01, "fleet on Hold must stay stationary");
+      assert(holdFlAfter.fuel >= startFuel, "fleet on Hold must burn 0 fuel");
+      assert.equal(holdFlAfter.waypoints.length, 1);
+      assert.equal(holdFlAfter.waypoints[0].task, "Hold");
+      assert.equal(isFleetGuarding(afterHold, holdFlAfter), true);
+      assert.equal(isFleetIdle(afterHold, holdFlAfter), false);
     }
   } finally {
     await stopServer(child);

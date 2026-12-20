@@ -13778,4 +13778,138 @@ mod tests {
             "pile reduced to 0 across all channels must be deleted"
         );
     }
+
+    #[test]
+    fn hold_task_keeps_fleet_stationary_and_persists_across_turns() {
+        let mut g = generate_galaxy(7711, 8, 2);
+        let hw = g
+            .planets
+            .iter()
+            .find(|p| p.owner == Some(1) && p.starbase.is_some())
+            .expect("empire 1 homeworld with starbase")
+            .clone();
+        let fid = *g
+            .fleets
+            .iter()
+            .find(|(_, f)| f.owner == 1 && !f.ships.is_empty())
+            .expect("empire 1 starting fleet")
+            .0;
+        let (&did, _) = g.fleets[&fid].ships.iter().next().unwrap();
+        let start_fuel;
+        {
+            let f = g.fleets.get_mut(&fid).unwrap();
+            f.x = hw.x;
+            f.y = hw.y;
+            f.armor_damage.insert(did, 1);
+            f.waypoints = vec![];
+            start_fuel = f.fuel;
+        }
+        let mut orders = BTreeMap::new();
+        orders.insert(
+            1,
+            EmpireOrders {
+                fleet_waypoints: BTreeMap::from([(
+                    fid,
+                    vec![Waypoint {
+                        x: hw.x,
+                        y: hw.y,
+                        planet_id: Some(hw.id),
+                        target_fleet_id: None,
+                        warp: 5,
+                        task: WaypointTask::Hold,
+                    }],
+                )]),
+                ..Default::default()
+            },
+        );
+        resolve_turn(&mut g, &orders);
+        let f1 = &g.fleets[&fid];
+        assert_eq!(coord_key(f1.x, f1.y), coord_key(hw.x, hw.y));
+        assert!(f1.fuel >= start_fuel, "Hold must not burn fuel");
+        assert!(f1.armor_damage.is_empty(), "Hold at starbase must repair armor");
+        assert_eq!(f1.waypoints.len(), 1);
+        assert_eq!(f1.waypoints[0].task, WaypointTask::Hold);
+        assert_eq!(f1.waypoints[0].planet_id, Some(hw.id));
+
+        let fuel_after_t1 = f1.fuel;
+        resolve_turn(&mut g, &BTreeMap::new());
+        let f2 = &g.fleets[&fid];
+        assert_eq!(coord_key(f2.x, f2.y), coord_key(hw.x, hw.y));
+        assert_eq!(f2.fuel, fuel_after_t1, "Hold must burn 0 fuel on subsequent turn");
+        assert_eq!(f2.waypoints.len(), 1);
+        assert_eq!(f2.waypoints[0].task, WaypointTask::Hold);
+    }
+
+    #[test]
+    fn hold_task_at_remote_destination_moves_then_holds() {
+        let mut g = generate_galaxy(7712, 8, 2);
+        let hw = g
+            .planets
+            .iter()
+            .find(|p| p.owner == Some(1))
+            .expect("empire 1 homeworld")
+            .clone();
+        let fid = *g
+            .fleets
+            .iter()
+            .find(|(_, f)| f.owner == 1 && !f.ships.is_empty())
+            .expect("empire 1 starting fleet")
+            .0;
+        let dest = g
+            .planets
+            .iter()
+            .filter(|p| p.id != hw.id)
+            .min_by(|a, b| {
+                let da = (a.x - hw.x).hypot(a.y - hw.y);
+                let db = (b.x - hw.x).hypot(b.y - hw.y);
+                da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .expect("remote destination")
+            .clone();
+        let dest_dist = (dest.x - hw.x).hypot(dest.y - hw.y);
+        // Place fleet within one turn of dest at warp 6 (36 ly) so it arrives cleanly.
+        {
+            let f = g.fleets.get_mut(&fid).unwrap();
+            if dest_dist > 25.0 {
+                f.x = dest.x - 10.0;
+                f.y = dest.y;
+            } else {
+                f.x = hw.x;
+                f.y = hw.y;
+            }
+            f.fuel = f.fuel.max(200);
+            f.waypoints = vec![];
+        }
+        let mut orders = BTreeMap::new();
+        orders.insert(
+            1,
+            EmpireOrders {
+                fleet_waypoints: BTreeMap::from([(
+                    fid,
+                    vec![Waypoint {
+                        x: dest.x,
+                        y: dest.y,
+                        planet_id: Some(dest.id),
+                        target_fleet_id: None,
+                        warp: 6,
+                        task: WaypointTask::Hold,
+                    }],
+                )]),
+                ..Default::default()
+            },
+        );
+        resolve_turn(&mut g, &orders);
+        let f1 = &g.fleets[&fid];
+        assert_eq!(coord_key(f1.x, f1.y), coord_key(dest.x, dest.y));
+        assert_eq!(f1.waypoints.len(), 1);
+        assert_eq!(f1.waypoints[0].task, WaypointTask::Hold);
+        let fuel_on_arrival = f1.fuel;
+
+        resolve_turn(&mut g, &BTreeMap::new());
+        let f2 = &g.fleets[&fid];
+        assert_eq!(coord_key(f2.x, f2.y), coord_key(dest.x, dest.y));
+        assert_eq!(f2.fuel, fuel_on_arrival, "Hold after arrival must burn 0 fuel");
+        assert_eq!(f2.waypoints.len(), 1);
+        assert_eq!(f2.waypoints[0].task, WaypointTask::Hold);
+    }
 }

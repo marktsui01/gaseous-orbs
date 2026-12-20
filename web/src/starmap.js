@@ -1,4 +1,5 @@
 import {
+  describeFleetMapStatus,
   effectiveFleetWaypoints,
   effectivePlanetRoute,
   escHtml,
@@ -7,6 +8,7 @@ import {
   fleetTotalMass,
   formatEnvSummary,
   formatScannedFleetMotion,
+  isFleetIdle,
   isPatrolWaypoint,
   isTeammate,
   planetScannerCombinedRanges,
@@ -95,6 +97,7 @@ export const CANVAS_THEMES = {
     minerals: ["#7aaed6", "#79be91", "#dec072"],
     popLabel: "#dde2ea",
     fleetOutline: "#12161e",
+    idlePip: "#e6b450",
     pktLine: "rgba(216, 166, 87, 0.40)",
     pktWarn: "#d89566",
     pktSafe: "#d9ba62",
@@ -148,6 +151,7 @@ export const CANVAS_THEMES = {
     minerals: ["#82adc7", "#87bc8c", "#deb96c"],
     popLabel: "#e4dfd5",
     fleetOutline: "#161412",
+    idlePip: "#e3b254",
     pktLine: "rgba(217, 167, 92, 0.40)",
     pktWarn: "#d89668",
     pktSafe: "#dbb763",
@@ -201,6 +205,7 @@ export const CANVAS_THEMES = {
     minerals: ["#60b8ff", "#5ee88d", "#fde047"],
     popLabel: "#f1f5f9",
     fleetOutline: "#080c14",
+    idlePip: "#f59e0b",
     pktLine: "rgba(250, 204, 21, 0.45)",
     pktWarn: "#fb923c",
     pktSafe: "#facc15",
@@ -331,6 +336,7 @@ export const DEFAULT_MAP_LAYERS = {
   friendlyFleets: true,
   enemyFleets: true,
   patrolZones: true,
+  idleFleets: true,
 };
 
 export function computeNormalizedBubbleRadius(value, maxValue, { minR = 6, maxR = 28 } = {}) {
@@ -1220,7 +1226,17 @@ export class StarmapView {
             ? `Ally (#${fl.owner})`
             : `Empire #${fl.owner}`;
       html = `<strong>${escHtml(fl.name)}</strong><div>${flOwnerTxt} • ${count} ship(s)</div>`;
-      if (hit.kind === "scanned_fleet") {
+      if (hit.kind === "owned_fleet") {
+        const st = describeFleetMapStatus(this.gameState, fl);
+        const stStyle =
+          st.kind === "idle"
+            ? "color:var(--warn-text);"
+            : st.kind === "guard"
+              ? "color:var(--ok-text);"
+              : "";
+        const stCls = st.kind === "idle" || st.kind === "guard" ? "" : "muted";
+        html += `<div class="${stCls}" style="font-size:12px;${stStyle}">${escHtml(st.label)}</div>`;
+      } else if (hit.kind === "scanned_fleet") {
         const motion = formatScannedFleetMotion(fl);
         html += `<div class="mono">${escHtml(motion.detailText)}</div>`;
       }
@@ -2213,16 +2229,40 @@ export class StarmapView {
         ctx.stroke();
         ctx.setLineDash([]);
       }
-      ctx.fillStyle = empCol;
+      const showIdleMarker =
+        isOwned &&
+        !this.gameState?.spectator_omniscient &&
+        this.layers?.idleFleets !== false &&
+        isFleetIdle(this.gameState, fl);
       ctx.beginPath();
       ctx.moveTo(ox, oy - 6);
       ctx.lineTo(ox + 5, oy + 4);
       ctx.lineTo(ox - 5, oy + 4);
       ctx.closePath();
-      ctx.fill();
-      ctx.strokeStyle = tc.fleetOutline;
-      ctx.lineWidth = 1;
-      ctx.stroke();
+      if (showIdleMarker) {
+        ctx.fillStyle = tc.spaceBg;
+        ctx.fill();
+        ctx.lineJoin = "round";
+        ctx.strokeStyle = tc.fleetOutline;
+        ctx.lineWidth = 3.2;
+        ctx.stroke();
+        ctx.strokeStyle = empCol;
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(ox + 4.5, oy - 4.5, 2.2, 0, Math.PI * 2);
+        ctx.fillStyle = tc.idlePip;
+        ctx.fill();
+        ctx.strokeStyle = tc.fleetOutline;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = empCol;
+        ctx.fill();
+        ctx.strokeStyle = tc.fleetOutline;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
       if (isMassOverlay && massLabelKeys.has(`${isOwned ? "o" : "s"}:${fl.id}`)) {
         const massLabel = formatCompactMass(mass);
         const lx = ox + Math.max(7, bubbleR + 4);

@@ -34,6 +34,7 @@ import {
   formatScannedFleetMotion,
   formatTempTick,
   hasQueuePartialProgress,
+  isFleetGuarding,
   isFleetIdle,
   isInvasionSuccessLog,
   isOrderWarningLog,
@@ -53,6 +54,7 @@ import {
   sanitizeQueueTemplate,
   simulateFleetRouteFuel,
   starbaseUpgradeCost,
+  toggleFleetHoldWaypoints,
   zeroCost,
 } from "./api.js";
 import { empireColor, formatCompactMass, formatCompactPop } from "./starmap.js";
@@ -67,6 +69,7 @@ const BATTLE_PRIORITIES = [
 const BATTLE_TACTICS = ["MaximizeDamage", "Kite", "MinimizeSelfDamage", "Disengage"];
 const WAYPOINT_TASKS = [
   "None",
+  "Hold",
   "Colonize",
   "Bombard",
   "Scrap",
@@ -655,11 +658,13 @@ function renderPlanetTab(container, ctx, selection) {
     ? `<div class="orbit-fleet-list">${orbitingFleets
         .map((fl) => {
           const idle = isFleetIdle(gameState, fl);
+          const guarding = isFleetGuarding(gameState, fl);
           const wps = effectiveFleetWaypoints(gameState, fl);
           const hasMovement = wps.some(
             (wp) => Math.hypot(wp.x - fl.x, wp.y - fl.y) >= 0.5 || wp.target_fleet_id != null
           );
-          const statusLabel = idle ? "Idle" : hasMovement ? "Moving" : "Orders";
+          const statusLabel = guarding ? "Guard" : idle ? "Idle" : hasMovement ? "Moving" : "Orders";
+          const statusBadgeCls = guarding ? "badge-ok" : idle ? "badge-warn" : "badge-info";
           const isChecked = selectedOrbitSet.has(fl.id);
           const designSummary = Object.entries(fl.ships || {})
             .filter(([, cnt]) => cnt > 0)
@@ -671,7 +676,7 @@ function renderPlanetTab(container, ctx, selection) {
               <span class="orbit-fleet-name">${escHtml(fl.name)}</span>
               <span class="muted mono" style="font-size:12.5px;">${escHtml(designSummary || `${fleetShipCount(fl)} ships`)}</span>
             </button>
-            <span class="badge ${idle ? "" : "badge-info"}">${statusLabel}</span>
+            <span class="badge ${statusBadgeCls}">${statusLabel}</span>
           </div>`;
         })
         .join("")}</div>`
@@ -1177,6 +1182,7 @@ function renderFleetTab(container, ctx, scannedFleet) {
   const fleetFilter = ctx.fleetFilter || "all";
   const selectedFleetId = selection.type === "fleet" ? selection.id : view.owned_fleets[0]?.id;
   const idleFleets = view.owned_fleets.filter((fl) => isFleetIdle(gameState, fl));
+  const guardFleets = view.owned_fleets.filter((fl) => isFleetGuarding(gameState, fl));
 
   const fleetQuery = String(ctx.fleetSearchQuery || "").trim().toLowerCase();
   const filteredFleets = view.owned_fleets.filter((fl) => {
@@ -1186,6 +1192,9 @@ function renderFleetTab(container, ctx, scannedFleet) {
       }
     }
     if (fleetFilter === "idle" && !isFleetIdle(gameState, fl)) {
+      return false;
+    }
+    if (fleetFilter === "guard" && !isFleetGuarding(gameState, fl)) {
       return false;
     }
     if (
@@ -1217,11 +1226,12 @@ function renderFleetTab(container, ctx, scannedFleet) {
           <button class="quick-chip ${fleetFilter === "all" ? "active" : ""}" data-fleet-filter="all">All</button>
           ${focusPlanet ? `<button class="quick-chip ${fleetFilter === "planet" ? "active" : ""}" data-fleet-filter="planet">At ${escHtml(focusPlanet.name)}</button>` : ""}
           <button class="quick-chip ${fleetFilter === "idle" ? "active" : ""}" data-fleet-filter="idle">Idle (${idleFleets.length})</button>
+          <button class="quick-chip ${fleetFilter === "guard" ? "active" : ""}" data-fleet-filter="guard">Guard (${guardFleets.length})</button>
           <button id="btn-next-idle-fleet" class="quick-chip" ${idleFleets.length === 0 ? "disabled" : ""} title="Jump to next idle fleet">Next Idle</button>
         </div>
       </div>
       ${fleetSearchHtml}
-      <div class="quick-list${view.owned_fleets.length > 8 ? " selector-chip-scroll" : ""}">${fleetChips || `<span class="muted">${fleetFilter === "idle" && !fleetQuery ? "No idle fleets — all fleets have orders." : "No matching fleets"}</span>`}</div>
+      <div class="quick-list${view.owned_fleets.length > 8 ? " selector-chip-scroll" : ""}">${fleetChips || `<span class="muted">${fleetFilter === "idle" && !fleetQuery ? "No idle fleets — all fleets have orders." : fleetFilter === "guard" && !fleetQuery ? "No fleets on Guard / Hold." : "No matching fleets"}</span>`}</div>
     </div>
   `;
 
@@ -1385,7 +1395,7 @@ function renderFleetTab(container, ctx, scannedFleet) {
             ? `<option value="__STRUCTURED__" selected>${legacyLabel} (legacy)</option>`
             : "") +
             WAYPOINT_TASKS.map(
-              (t) => `<option value="${t}" ${curMode === t ? "selected" : ""}>${t}</option>`
+              (t) => `<option value="${t}" ${curMode === t ? "selected" : ""}>${t === "Hold" ? "Guard / Hold" : t}</option>`
             ).join("");
 
           let extraTaskHtml = "";
@@ -1798,7 +1808,15 @@ function renderFleetTab(container, ctx, scannedFleet) {
       })()
     : "";
 
+  const isGuarding = isFleetGuarding(gameState, fleet);
+  const isIdle = isFleetIdle(gameState, fleet);
+  const stateBadge = isGuarding
+    ? `<span class="badge badge-ok" title="Stationed on Guard / Hold (hidden from idle markers &amp; alerts)">On Guard</span>`
+    : isIdle
+      ? `<span class="badge badge-warn" title="Fleet has no active orders">Idle</span>`
+      : "";
   const fleetStatusBadges = [
+    stateBadge,
     armorBadge,
     radBadge,
     orbitStatusBadge,
@@ -1839,11 +1857,18 @@ function renderFleetTab(container, ctx, scannedFleet) {
       <div class="row-between" style="margin-bottom:6px;gap:6px;flex-wrap:wrap;">
         <div class="row-actions" style="gap:6px;flex-wrap:wrap;">
           <h3 style="margin:0;">Waypoints</h3>
-          ${wps.length ? `<span class="mono small-note ${routeSim.runsDry ? "danger-txt" : "muted"}">Route: ${routeSim.totalEtaYr} yr • ${routeSim.totalBurned} mg • End ${routeSim.endFuel}/${fuelCap} mg</span>` : ""}
+          ${
+            isGuarding && wps.length === 1
+              ? `<span class="mono small-note muted">Holding position • 0 mg/yr</span>`
+              : wps.length
+                ? `<span class="mono small-note ${routeSim.runsDry ? "danger-txt" : "muted"}">Route: ${routeSim.totalEtaYr} yr • ${routeSim.totalBurned} mg • End ${routeSim.endFuel}/${fuelCap} mg</span>`
+                : ""
+          }
           ${routeSim.runsDryOnRepeat ? `<span class="badge badge-warn" title="Repeating route will run out of fuel on cycle #2">Repeat Cycle 2 Dry!</span>` : ""}
         </div>
         <div class="row-actions" style="flex-wrap:wrap;">
           <label class="row-actions muted" style="font-size:12.5px;"><input id="fleet-repeat-orders" type="checkbox" ${repeatOrders ? "checked" : ""} /> Repeat</label>
+          <button id="btn-fleet-hold-toggle" class="btn btn-sm ${isGuarding ? "btn-primary" : ""}" ${gameState.spectator ? "disabled" : ""} title="${isGuarding ? "Release Guard order" : "Station fleet on Guard (clears idle marker &amp; alerts)"}">${isGuarding ? "Release Guard" : "Guard"}</button>
           <button id="btn-fleet-patrol-here" class="btn btn-sm" title="Patrol current location (auto-intercept enemies inside range)">Patrol Here</button>
           <button id="btn-fleet-plot" class="btn btn-sm ${ctx.plotMode ? "btn-primary" : ""}">${ctx.plotMode ? "Plotting..." : "Plot on Map"}</button>
           <button id="btn-fleet-clear-wps" class="btn btn-sm">Clear</button>
@@ -2265,6 +2290,10 @@ function renderFleetTab(container, ctx, scannedFleet) {
     ctx.updateOrders((orders) => {
       orders.fleet_waypoints = { ...(orders.fleet_waypoints || {}), [String(fleet.id)]: next };
     });
+
+  container.querySelector("#btn-fleet-hold-toggle")?.addEventListener("click", () => {
+    commitWps(toggleFleetHoldWaypoints(gameState, fleet));
+  });
 
   container.querySelector("#btn-fleet-patrol-here")?.addEventListener("click", () => {
     const orbitPlanet =
