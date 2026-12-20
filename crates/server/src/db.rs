@@ -21,6 +21,7 @@ pub struct LobbyConfig {
     pub width: f32,
     pub height: f32,
     pub public_scores: bool,
+    pub public_spectate: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -136,7 +137,35 @@ pub struct GameSummary {
     pub filled_human_count: usize,
     pub submitted_count: usize,
     pub viewer_submitted: bool,
+    pub public_spectate: bool,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublicGameSummary {
+    pub id: i64,
+    pub name: String,
+    pub mode: String,
+    pub status: String,
+    pub seed: u64,
+    pub year: u32,
+    pub num_empires: usize,
+    pub host_username: String,
+    pub human_players: Vec<String>,
+    pub human_count: usize,
+    pub turn_count: usize,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublicGameStatus {
+    pub game_id: i64,
+    pub name: String,
+    pub status: String,
+    pub year: u32,
+    pub latest_turn_id: i64,
+    pub turn_count: usize,
+    pub public_spectate: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -216,6 +245,22 @@ pub struct StoredGame {
     pub timeline: TimelineState,
     pub seats: Vec<SeatInfo>,
     pub viewer_submitted: bool,
+    pub public_spectate: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RenameGameOutcome {
+    Renamed { id: i64, name: String },
+    Forbidden,
+    NotFound,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SetSpectateOutcome {
+    Updated { id: i64, public_spectate: bool },
+    Forbidden,
+    NotFound,
+    Conflict(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -337,6 +382,122 @@ pub fn summarize_replays_for_empire(
         });
     }
     summary
+}
+
+pub fn summarize_all_replays(replays: &[BattleReplay]) -> TurnBattleSummary {
+    let mut summary = TurnBattleSummary::default();
+    for (idx, replay) in replays.iter().enumerate() {
+        // stack_id -> (initial_count, remaining_count, unit_kt, is_starbase)
+        let mut stacks: BTreeMap<u32, (u32, u32, u32, bool)> = BTreeMap::new();
+        for st in &replay.initial_stacks {
+            let (unit_kt, is_sb) = design_combat_tonnage_kt(&st.design);
+            stacks.insert(st.stack_id, (st.count, st.count, unit_kt, is_sb));
+        }
+        for ev in &replay.events {
+            match ev {
+                BattleEvent::FireBeam { target, kills, .. }
+                | BattleEvent::FireTorpedo { target, kills, .. } => {
+                    if let Some(entry) = stacks.get_mut(target) {
+                        entry.1 = entry.1.saturating_sub(*kills);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut total_init_ships = 0u32;
+        let mut total_ships_lost = 0u32;
+        let mut total_kt_lost = 0u32;
+        let mut any_sb_lost = false;
+        for &(init_cnt, rem_cnt, unit_kt, is_sb) in stacks.values() {
+            let lost = init_cnt.saturating_sub(rem_cnt);
+            let kt_lost = lost.saturating_mul(unit_kt);
+            total_init_ships += init_cnt;
+            total_ships_lost += lost;
+            total_kt_lost += kt_lost;
+            if is_sb && lost > 0 {
+                any_sb_lost = true;
+            }
+        }
+
+        let location_label = replay.planet_name.clone().unwrap_or_else(|| {
+            format!(
+                "Deep Space ({:.0}, {:.0})",
+                replay.location_x.round(),
+                replay.location_y.round()
+            )
+        });
+
+        summary.battle_count += 1;
+        summary.enemy_ships_lost += total_ships_lost;
+        summary.enemy_kt_lost += total_kt_lost;
+        summary.battles.push(TurnBattleSiteMeta {
+            replay_index: idx,
+            location_label,
+            winner_empire: replay.winner_empire,
+            initial_friendly_ships: total_init_ships,
+            initial_enemy_ships: 0,
+            friendly_ships_lost: 0,
+            enemy_ships_lost: total_ships_lost,
+            friendly_kt_lost: 0,
+            enemy_kt_lost: total_kt_lost,
+            friendly_starbase_lost: false,
+            enemy_starbase_lost: any_sb_lost,
+        });
+    }
+    summary
+}
+
+fn resolve_active_branch_tip_tx(
+    conn: &Connection,
+    game_id: i64,
+    current_turn_id: Option<i64>,
+) -> Result<(i64, u32), String> {
+    let start_opt: Option<(i64, u32, String)> = match current_turn_id {
+        Some(tid) => conn
+            .query_row(
+                "SELECT id, year, branch_name FROM turn_history WHERE id = ?1 AND game_id = ?2",
+                params![tid, game_id],
+                |r| Ok((r.get(0)?, r.get::<_, i64>(1)?.max(0) as u32, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| format!("Resolve tip start lookup error: {}", e))?,
+        None => None,
+    };
+    let (mut tip_id, mut tip_year, branch_name) = match start_opt {
+        Some(x) => x,
+        None => conn
+            .query_row(
+                "SELECT id, year, branch_name FROM turn_history WHERE game_id = ?1 ORDER BY id DESC LIMIT 1",
+                params![game_id],
+                |r| Ok((r.get(0)?, r.get::<_, i64>(1)?.max(0) as u32, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| format!("Resolve tip fallback lookup error: {}", e))?
+            .ok_or_else(|| format!("No turn snapshots found for game {}", game_id))?,
+    };
+    let mut visited = HashSet::new();
+    visited.insert(tip_id);
+    loop {
+        let next_opt: Option<(i64, u32)> = conn
+            .query_row(
+                "SELECT id, year FROM turn_history
+                 WHERE game_id = ?1 AND parent_id = ?2 AND branch_name = ?3
+                 ORDER BY id DESC LIMIT 1",
+                params![game_id, tip_id, branch_name],
+                |r| Ok((r.get(0)?, r.get::<_, i64>(1)?.max(0) as u32)),
+            )
+            .optional()
+            .map_err(|e| format!("Resolve tip step error: {}", e))?;
+        match next_opt {
+            Some((nid, nyr)) if visited.insert(nid) => {
+                tip_id = nid;
+                tip_year = nyr;
+            }
+            _ => break,
+        }
+    }
+    Ok((tip_id, tip_year))
 }
 
 fn has_column(conn: &Connection, table: &str, col: &str) -> Result<bool, String> {
@@ -578,6 +739,7 @@ struct LoadedGameRow {
     universe_json: String,
     current_turn_id: Option<i64>,
     viewer_eid_i64: i64,
+    public_spectate_i64: i64,
 }
 
 struct HistoryRawRow {
@@ -599,6 +761,7 @@ struct CheckoutGameRow {
     invite_code: Option<String>,
     seed_i64: i64,
     viewer_i64: i64,
+    public_spectate_i64: i64,
 }
 
 fn load_lobby_tx(
@@ -661,6 +824,7 @@ fn load_lobby_tx(
             width: 800.0,
             height: 800.0,
             public_scores: true,
+            public_spectate: true,
         },
     };
     let seats = load_seats_for_game(conn, game_id, current_turn_id)?;
@@ -729,10 +893,40 @@ fn ensure_battle_summary_for_turn(
     Ok(summary)
 }
 
+fn ensure_galaxy_battle_summary_for_turn(
+    conn: &Connection,
+    game_id: i64,
+    turn_id: i64,
+    replays: &[BattleReplay],
+) -> Result<TurnBattleSummary, String> {
+    let existing: Option<String> = conn
+        .query_row(
+            "SELECT summary_json FROM turn_battle_summaries WHERE turn_id = ?1 AND empire_id = 0",
+            params![turn_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("Lookup galaxy battle summary error: {}", e))?;
+    if let Some(raw) = existing {
+        return serde_json::from_str(&raw)
+            .map_err(|e| format!("Deserialize galaxy battle summary {}: {}", turn_id, e));
+    }
+    let summary = summarize_all_replays(replays);
+    let summary_json = serde_json::to_string(&summary)
+        .map_err(|e| format!("Serialize galaxy battle summary {}: {}", turn_id, e))?;
+    conn.execute(
+        "INSERT OR REPLACE INTO turn_battle_summaries (turn_id, game_id, empire_id, summary_json)
+         VALUES (?1, ?2, 0, ?3)",
+        params![turn_id, game_id, summary_json],
+    )
+    .map_err(|e| format!("Cache galaxy battle summary {} error: {}", turn_id, e))?;
+    Ok(summary)
+}
+
 /// Expected SQLite `PRAGMA user_version` for this server release.
 /// Bump this constant whenever persisted SQL tables/columns or serialized JSON
 /// state require an external migration (see `MIGRATIONS.md`).
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 2;
 
 impl Db {
     pub fn open(path: &str) -> Result<Self, String> {
@@ -820,6 +1014,7 @@ impl Db {
                 lobby_config_json TEXT,
                 universe_json TEXT NOT NULL,
                 current_turn_id INTEGER,
+                public_spectate INTEGER NOT NULL DEFAULT 1,
                 updated_at TEXT NOT NULL DEFAULT (datetime('now'))
             );
             CREATE TABLE IF NOT EXISTS game_players (
@@ -871,6 +1066,8 @@ impl Db {
         conn.execute_batch(
             "
             CREATE INDEX IF NOT EXISTS idx_games_owner ON games(owner_user_id, updated_at DESC, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_games_public_spectate
+                ON games(public_spectate, status, updated_at DESC);
             CREATE UNIQUE INDEX IF NOT EXISTS idx_game_players_unique_user
                 ON game_players(game_id, user_id) WHERE user_id IS NOT NULL;
             CREATE INDEX IF NOT EXISTS idx_game_players_user ON game_players(user_id, game_id);
@@ -993,7 +1190,8 @@ impl Db {
                             SELECT 1 FROM game_players gp
                             WHERE gp.game_id = g.id AND gp.user_id = ?1
                               AND g.current_turn_id IS NOT NULL AND gp.submitted_turn_id = g.current_turn_id
-                        )
+                        ),
+                        g.public_spectate
                  FROM games g
                  WHERE g.owner_user_id = ?1
                     OR EXISTS (SELECT 1 FROM game_players gp WHERE gp.game_id = g.id AND gp.user_id = ?1)
@@ -1010,6 +1208,7 @@ impl Db {
                 let filled_cnt: i64 = row.get(12)?;
                 let sub_cnt: i64 = row.get(13)?;
                 let viewer_sub_i: i64 = row.get(14)?;
+                let pub_spec_i: i64 = row.get(15)?;
                 Ok(GameSummary {
                     id: row.get(0)?,
                     name: row.get(2)?,
@@ -1024,6 +1223,7 @@ impl Db {
                     filled_human_count: filled_cnt.max(0) as usize,
                     submitted_count: sub_cnt.max(0) as usize,
                     viewer_submitted: viewer_sub_i != 0,
+                    public_spectate: pub_spec_i != 0,
                     updated_at: row.get(10)?,
                 })
             })
@@ -1043,6 +1243,7 @@ impl Db {
         universe: &UniverseState,
         human_empire_id: EmpireId,
         staged_orders: &EmpireOrders,
+        public_spectate: bool,
     ) -> Result<(i64, TimelineState), String> {
         let universe_json =
             serde_json::to_string(universe).map_err(|e| format!("Serialize universe: {}", e))?;
@@ -1068,8 +1269,8 @@ impl Db {
             .map_err(|e| format!("DB tx error: {}", e))?;
 
         tx.execute(
-            "INSERT INTO games (owner_user_id, name, mode, status, invite_code, seed, year, num_empires, lobby_config_json, universe_json)
-             VALUES (?1, ?2, 'solo', 'active', NULL, ?3, ?4, ?5, NULL, ?6)",
+            "INSERT INTO games (owner_user_id, name, mode, status, invite_code, seed, year, num_empires, lobby_config_json, universe_json, public_spectate)
+             VALUES (?1, ?2, 'solo', 'active', NULL, ?3, ?4, ?5, NULL, ?6, ?7)",
             params![
                 owner_user_id,
                 name,
@@ -1077,6 +1278,7 @@ impl Db {
                 universe.year as i64,
                 universe.empires.len() as i64,
                 universe_json,
+                i64::from(public_spectate),
             ],
         )
         .map_err(|e| format!("Insert game error: {}", e))?;
@@ -1163,8 +1365,8 @@ impl Db {
             .map_err(|e| format!("Create lobby tx error: {}", e))?;
 
         tx.execute(
-            "INSERT INTO games (owner_user_id, name, mode, status, invite_code, seed, year, num_empires, lobby_config_json, universe_json, current_turn_id)
-             VALUES (?1, ?2, 'multi', 'lobby', ?3, ?4, 2400, ?5, ?6, '', NULL)",
+            "INSERT INTO games (owner_user_id, name, mode, status, invite_code, seed, year, num_empires, lobby_config_json, universe_json, current_turn_id, public_spectate)
+             VALUES (?1, ?2, 'multi', 'lobby', ?3, ?4, 2400, ?5, ?6, '', NULL, ?7)",
             params![
                 owner_user_id,
                 name,
@@ -1172,6 +1374,7 @@ impl Db {
                 config.seed.unwrap_or(0) as i64,
                 seats.len() as i64,
                 cfg_json,
+                i64::from(config.public_spectate),
             ],
         )
         .map_err(|e| format!("Insert lobby game error: {}", e))?;
@@ -1613,8 +1816,14 @@ impl Db {
         }
 
         tx.execute(
-            "UPDATE games SET name = ?1, seed = ?2, lobby_config_json = ?3, updated_at = datetime('now') WHERE id = ?4",
-            params![name, config.seed.unwrap_or(0) as i64, cfg_json, game_id],
+            "UPDATE games SET name = ?1, seed = ?2, lobby_config_json = ?3, public_spectate = ?4, updated_at = datetime('now') WHERE id = ?5",
+            params![
+                name,
+                config.seed.unwrap_or(0) as i64,
+                cfg_json,
+                i64::from(config.public_spectate),
+                game_id
+            ],
         )
         .map_err(|e| format!("Update lobby config error: {}", e))?;
 
@@ -1861,7 +2070,7 @@ impl Db {
         let row: Option<LoadedGameRow> = conn
             .query_row(
                 "SELECT g.id, g.owner_user_id, g.name, g.mode, g.status, g.invite_code,
-                        g.seed, g.universe_json, g.current_turn_id, gp.empire_id
+                        g.seed, g.universe_json, g.current_turn_id, gp.empire_id, g.public_spectate
                  FROM games g
                  JOIN game_players gp ON gp.game_id = g.id AND gp.user_id = ?2
                  WHERE g.id = ?1",
@@ -1878,6 +2087,7 @@ impl Db {
                         universe_json: r.get(7)?,
                         current_turn_id: r.get(8)?,
                         viewer_eid_i64: r.get(9)?,
+                        public_spectate_i64: r.get(10)?,
                     })
                 },
             )
@@ -1895,6 +2105,7 @@ impl Db {
             universe_json,
             current_turn_id,
             viewer_eid_i64,
+            public_spectate_i64,
         }) = row
         else {
             return Ok(None);
@@ -1943,6 +2154,7 @@ impl Db {
             timeline,
             seats,
             viewer_submitted,
+            public_spectate: public_spectate_i64 != 0,
         }))
     }
 
@@ -2759,7 +2971,7 @@ impl Db {
 
         let game_meta: Option<CheckoutGameRow> = tx
             .query_row(
-                "SELECT g.owner_user_id, g.name, g.mode, g.status, g.invite_code, g.seed, gp.empire_id
+                "SELECT g.owner_user_id, g.name, g.mode, g.status, g.invite_code, g.seed, gp.empire_id, g.public_spectate
                  FROM games g
                  JOIN game_players gp ON gp.game_id = g.id AND gp.user_id = ?2
                  WHERE g.id = ?1",
@@ -2773,6 +2985,7 @@ impl Db {
                         invite_code: row.get(4)?,
                         seed_i64: row.get(5)?,
                         viewer_i64: row.get(6)?,
+                        public_spectate_i64: row.get(7)?,
                     })
                 },
             )
@@ -2786,6 +2999,7 @@ impl Db {
             invite_code,
             seed_i64,
             viewer_i64,
+            public_spectate_i64,
         }) = game_meta
         else {
             return Ok(None);
@@ -2884,6 +3098,7 @@ impl Db {
             timeline,
             seats,
             viewer_submitted: false,
+            public_spectate: public_spectate_i64 != 0,
         }))
     }
 
@@ -2975,6 +3190,765 @@ impl Db {
             .map_err(|e| format!("Delete game error: {}", e))?;
         Ok(changed > 0)
     }
+
+    pub fn rename_game(
+        &self,
+        game_id: i64,
+        user_id: UserId,
+        new_name: &str,
+    ) -> Result<RenameGameOutcome, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "DB lock poisoned".to_string())?;
+        let row: Option<(UserId, i64)> = conn
+            .query_row(
+                "SELECT g.owner_user_id,
+                        EXISTS(SELECT 1 FROM game_players gp WHERE gp.game_id = g.id AND gp.user_id = ?2)
+                 FROM games g
+                 WHERE g.id = ?1",
+                params![game_id, user_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| format!("Rename game lookup error: {}", e))?;
+        let Some((owner_uid, is_seated_i)) = row else {
+            return Ok(RenameGameOutcome::NotFound);
+        };
+        if owner_uid != user_id {
+            return Ok(if is_seated_i != 0 {
+                RenameGameOutcome::Forbidden
+            } else {
+                RenameGameOutcome::NotFound
+            });
+        }
+        conn.execute(
+            "UPDATE games SET name = ?1 WHERE id = ?2",
+            params![new_name, game_id],
+        )
+        .map_err(|e| format!("Rename game update error: {}", e))?;
+        Ok(RenameGameOutcome::Renamed {
+            id: game_id,
+            name: new_name.to_string(),
+        })
+    }
+
+    pub fn set_game_public_spectate(
+        &self,
+        game_id: i64,
+        user_id: UserId,
+        public_spectate: bool,
+    ) -> Result<SetSpectateOutcome, String> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| "DB lock poisoned".to_string())?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("Set spectate tx error: {}", e))?;
+        let row: Option<(UserId, i64, String, i64, Option<String>, i64)> = tx
+            .query_row(
+                "SELECT g.owner_user_id,
+                        EXISTS(SELECT 1 FROM game_players gp WHERE gp.game_id = g.id AND gp.user_id = ?2),
+                        g.status,
+                        g.public_spectate,
+                        g.lobby_config_json,
+                        (SELECT COUNT(*) FROM game_players gp WHERE gp.game_id = g.id AND gp.is_human = 1)
+                 FROM games g
+                 WHERE g.id = ?1",
+                params![game_id, user_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| format!("Set spectate lookup error: {}", e))?;
+        let Some((owner_uid, is_seated_i, status, cur_spec_i, cfg_raw, human_cnt)) = row else {
+            return Ok(SetSpectateOutcome::NotFound);
+        };
+        if owner_uid != user_id {
+            return Ok(if is_seated_i != 0 {
+                SetSpectateOutcome::Forbidden
+            } else {
+                SetSpectateOutcome::NotFound
+            });
+        }
+        let cur_public_spectate = cur_spec_i != 0;
+        if public_spectate && status == "active" && human_cnt >= 2 && !cur_public_spectate {
+            return Ok(SetSpectateOutcome::Conflict(
+                "Cannot enable public spectating mid-match in a multiplayer game until the game finishes."
+                    .to_string(),
+            ));
+        }
+
+        if status == "lobby" {
+            let mut next_cfg: Option<LobbyConfig> = match cfg_raw {
+                Some(ref s) if !s.trim().is_empty() => Some(
+                    serde_json::from_str(s)
+                        .map_err(|e| format!("Deserialize lobby_config_json: {}", e))?,
+                ),
+                _ => None,
+            };
+            if let Some(ref mut cfg) = next_cfg {
+                cfg.public_spectate = public_spectate;
+                let cfg_json = serde_json::to_string(cfg)
+                    .map_err(|e| format!("Serialize lobby_config_json: {}", e))?;
+                tx.execute(
+                    "UPDATE games SET public_spectate = ?1, lobby_config_json = ?2 WHERE id = ?3",
+                    params![i64::from(public_spectate), cfg_json, game_id],
+                )
+                .map_err(|e| format!("Update lobby spectate error: {}", e))?;
+            } else {
+                tx.execute(
+                    "UPDATE games SET public_spectate = ?1 WHERE id = ?2",
+                    params![i64::from(public_spectate), game_id],
+                )
+                .map_err(|e| format!("Update lobby spectate flag error: {}", e))?;
+            }
+            if cur_public_spectate != public_spectate {
+                tx.execute(
+                    "UPDATE game_players SET ready = 0 WHERE game_id = ?1 AND empire_id != 1",
+                    params![game_id],
+                )
+                .map_err(|e| format!("Reset lobby ready on spectate toggle error: {}", e))?;
+            }
+        } else {
+            tx.execute(
+                "UPDATE games SET public_spectate = ?1 WHERE id = ?2",
+                params![i64::from(public_spectate), game_id],
+            )
+            .map_err(|e| format!("Update game spectate error: {}", e))?;
+        }
+
+        tx.commit()
+            .map_err(|e| format!("Commit set spectate error: {}", e))?;
+        Ok(SetSpectateOutcome::Updated {
+            id: game_id,
+            public_spectate,
+        })
+    }
+
+    pub fn list_public_games(
+        &self,
+        status_filter: Option<&str>,
+        game_type_filter: Option<&str>,
+    ) -> Result<Vec<PublicGameSummary>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "DB lock poisoned".to_string())?;
+        let status_norm = match status_filter.map(str::trim) {
+            Some("active") | Some("ongoing") => Some("active"),
+            Some("finished") => Some("finished"),
+            _ => None,
+        };
+        let type_norm = match game_type_filter.map(str::trim) {
+            Some("multi") => Some("multi"),
+            Some("solo") => Some("solo"),
+            _ => None,
+        };
+
+        let mut sql = String::from(
+            "SELECT g.id, g.name, g.mode, g.status, g.seed, g.year, g.num_empires,
+                    u.username, g.updated_at,
+                    (SELECT COUNT(*) FROM game_players gp WHERE gp.game_id = g.id AND gp.is_human = 1) AS human_cnt,
+                    (SELECT COUNT(*) FROM turn_history th WHERE th.game_id = g.id) AS turn_cnt
+             FROM games g
+             JOIN users u ON u.id = g.owner_user_id
+             WHERE g.public_spectate = 1 AND g.status IN ('active', 'finished')",
+        );
+        if let Some(st) = status_norm {
+            sql.push_str(&format!(" AND g.status = '{}'", st));
+        }
+        match type_norm {
+            Some("multi") => {
+                sql.push_str(
+                    " AND (SELECT COUNT(*) FROM game_players gp WHERE gp.game_id = g.id AND gp.is_human = 1) >= 2",
+                );
+            }
+            Some("solo") => {
+                sql.push_str(
+                    " AND (SELECT COUNT(*) FROM game_players gp WHERE gp.game_id = g.id AND gp.is_human = 1) <= 1",
+                );
+            }
+            _ => {}
+        }
+        sql.push_str(" ORDER BY g.updated_at DESC, g.id DESC LIMIT 200");
+
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| format!("List public games prepare error: {}", e))?;
+        let rows = stmt
+            .query_map([], |row| {
+                let seed_i64: i64 = row.get(4)?;
+                let year_i64: i64 = row.get(5)?;
+                let num_emp_i64: i64 = row.get(6)?;
+                let human_cnt_i64: i64 = row.get(9)?;
+                let turn_cnt_i64: i64 = row.get(10)?;
+                Ok(PublicGameSummary {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    mode: row.get(2)?,
+                    status: row.get(3)?,
+                    seed: seed_i64 as u64,
+                    year: year_i64.max(0) as u32,
+                    num_empires: num_emp_i64.max(0) as usize,
+                    host_username: row.get(7)?,
+                    human_players: Vec::new(),
+                    human_count: human_cnt_i64.max(0) as usize,
+                    turn_count: turn_cnt_i64.max(0) as usize,
+                    updated_at: row.get(8)?,
+                })
+            })
+            .map_err(|e| format!("List public games query error: {}", e))?;
+
+        let mut list = Vec::new();
+        for r in rows {
+            list.push(r.map_err(|e| format!("List public games row error: {}", e))?);
+        }
+
+        if !list.is_empty() {
+            let mut players_stmt = conn
+                .prepare(
+                    "SELECT gp.game_id, u.username
+                     FROM game_players gp
+                     JOIN games g ON g.id = gp.game_id
+                     JOIN users u ON u.id = gp.user_id
+                     WHERE g.public_spectate = 1 AND g.status IN ('active', 'finished')
+                       AND gp.is_human = 1
+                     ORDER BY gp.game_id ASC, gp.empire_id ASC",
+                )
+                .map_err(|e| format!("Public game players prepare error: {}", e))?;
+            let player_rows = players_stmt
+                .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| format!("Public game players query error: {}", e))?;
+            let mut by_game: HashMap<i64, Vec<String>> = HashMap::new();
+            for pr in player_rows {
+                let (gid, uname) =
+                    pr.map_err(|e| format!("Public game players row error: {}", e))?;
+                by_game.entry(gid).or_default().push(uname);
+            }
+            for item in &mut list {
+                if let Some(names) = by_game.remove(&item.id) {
+                    item.human_players = names;
+                }
+            }
+        }
+
+        Ok(list)
+    }
+
+    pub fn load_public_game_status(&self, game_id: i64) -> Result<Option<PublicGameStatus>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "DB lock poisoned".to_string())?;
+        let row: Option<(String, String, Option<i64>, i64, i64)> = conn
+            .query_row(
+                "SELECT name, status, current_turn_id, year,
+                        (SELECT COUNT(*) FROM turn_history th WHERE th.game_id = g.id)
+                 FROM games g
+                 WHERE g.id = ?1 AND g.public_spectate = 1 AND g.status IN ('active', 'finished')",
+                params![game_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()
+            .map_err(|e| format!("Public game status lookup error: {}", e))?;
+        let Some((name, status, cur_tid, fallback_year_i, turn_cnt_i)) = row else {
+            return Ok(None);
+        };
+        let (latest_turn_id, year) = if turn_cnt_i > 0 {
+            resolve_active_branch_tip_tx(&conn, game_id, cur_tid)?
+        } else {
+            (0, fallback_year_i.max(0) as u32)
+        };
+        Ok(Some(PublicGameStatus {
+            game_id,
+            name,
+            status,
+            year,
+            latest_turn_id,
+            turn_count: turn_cnt_i.max(0) as usize,
+            public_spectate: true,
+        }))
+    }
+
+    pub fn load_public_game_snapshot(
+        &self,
+        game_id: i64,
+        turn_id: Option<i64>,
+    ) -> Result<Option<StoredGame>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "DB lock poisoned".to_string())?;
+        let meta: Option<(UserId, String, String, String, i64, Option<i64>)> = conn
+            .query_row(
+                "SELECT owner_user_id, name, mode, status, seed, current_turn_id
+                 FROM games
+                 WHERE id = ?1 AND public_spectate = 1 AND status IN ('active', 'finished')",
+                params![game_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| format!("Public snapshot game lookup error: {}", e))?;
+        let Some((owner_user_id, name, mode, status, seed_i64, current_turn_id)) = meta else {
+            return Ok(None);
+        };
+
+        let target_tid = match turn_id {
+            Some(tid) => tid,
+            None => resolve_active_branch_tip_tx(&conn, game_id, current_turn_id)?.0,
+        };
+
+        let turn_u_json: Option<String> = conn
+            .query_row(
+                "SELECT universe_json FROM turn_history WHERE id = ?1 AND game_id = ?2",
+                params![target_tid, game_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("Public snapshot turn lookup error: {}", e))?;
+        let Some(universe_json) = turn_u_json else {
+            return Ok(None);
+        };
+
+        let universe: UniverseState = serde_json::from_str(&universe_json)
+            .map_err(|e| format!("Deserialize public snapshot universe: {}", e))?;
+        let timeline = compute_timeline_state(&conn, game_id, Some(target_tid))?;
+        let seats = load_seats_for_game(&conn, game_id, None)?;
+        let default_emp_id = universe.empires.keys().next().copied().unwrap_or(1);
+
+        Ok(Some(StoredGame {
+            id: game_id,
+            owner_user_id,
+            name,
+            mode,
+            status,
+            invite_code: None,
+            seed: seed_i64 as u64,
+            human_empire_id: default_emp_id,
+            is_host: false,
+            universe,
+            staged_orders: EmpireOrders::default(),
+            timeline,
+            seats,
+            viewer_submitted: false,
+            public_spectate: true,
+        }))
+    }
+
+    pub fn list_public_turn_history(
+        &self,
+        game_id: i64,
+        pov_empire_id: Option<EmpireId>,
+    ) -> Result<Option<(i64, Vec<TurnNodeMeta>)>, String> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| "DB lock poisoned".to_string())?;
+        let game_row: Option<Option<i64>> = conn
+            .query_row(
+                "SELECT current_turn_id
+                 FROM games
+                 WHERE id = ?1 AND public_spectate = 1 AND status IN ('active', 'finished')",
+                params![game_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("Public history game lookup error: {}", e))?;
+        let Some(cur_tid_opt) = game_row else {
+            return Ok(None);
+        };
+
+        let tip_id = resolve_active_branch_tip_tx(&conn, game_id, cur_tid_opt)
+            .map(|(id, _)| id)
+            .unwrap_or(0);
+        let cache_emp_i64 = pov_empire_id.map(|e| e as i64).unwrap_or(0);
+
+        let raw_rows: Vec<HistoryRawRow> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT th.id, th.parent_id, th.year, th.branch_name, tbs.summary_json,
+                            CASE WHEN tbs.summary_json IS NULL THEN th.replays_json ELSE NULL END,
+                            th.created_at
+                     FROM turn_history th
+                     LEFT JOIN turn_battle_summaries tbs
+                       ON tbs.turn_id = th.id AND tbs.empire_id = ?2
+                     WHERE th.game_id = ?1
+                     ORDER BY th.id ASC",
+                )
+                .map_err(|e| format!("Public history prepare error: {}", e))?;
+            let rows = stmt
+                .query_map(params![game_id, cache_emp_i64], |row| {
+                    let yr_i: i64 = row.get(2)?;
+                    Ok(HistoryRawRow {
+                        id: row.get(0)?,
+                        parent_id: row.get(1)?,
+                        year: yr_i as u32,
+                        branch_name: row.get(3)?,
+                        sum_opt: row.get(4)?,
+                        raw_replays_opt: row.get(5)?,
+                        created_at: row.get(6)?,
+                        stats_raw: String::new(),
+                    })
+                })
+                .map_err(|e| format!("Public history query error: {}", e))?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r.map_err(|e| format!("Public history row error: {}", e))?);
+            }
+            out
+        };
+
+        let mut nodes = Vec::with_capacity(raw_rows.len());
+        let needs_tx = raw_rows.iter().any(|r| r.sum_opt.is_none());
+        let teams = if needs_tx && pov_empire_id.is_some() {
+            load_game_teams(&conn, game_id)?
+        } else {
+            BTreeMap::new()
+        };
+        let tx_opt = if needs_tx {
+            Some(
+                conn.transaction()
+                    .map_err(|e| format!("Public battle summary cache tx error: {}", e))?,
+            )
+        } else {
+            None
+        };
+
+        for row in raw_rows {
+            let summary: TurnBattleSummary = if let Some(s) = row.sum_opt {
+                serde_json::from_str(&s).unwrap_or_default()
+            } else {
+                let parsed: Vec<BattleReplay> = row
+                    .raw_replays_opt
+                    .as_deref()
+                    .and_then(|rj| serde_json::from_str(rj).ok())
+                    .unwrap_or_default();
+                if let Some(ref tx) = tx_opt {
+                    if let Some(eid) = pov_empire_id {
+                        ensure_battle_summary_for_turn(tx, game_id, row.id, eid, &teams, &parsed)?
+                    } else {
+                        ensure_galaxy_battle_summary_for_turn(tx, game_id, row.id, &parsed)?
+                    }
+                } else if let Some(eid) = pov_empire_id {
+                    summarize_replays_for_empire(&parsed, eid, &teams)
+                } else {
+                    summarize_all_replays(&parsed)
+                }
+            };
+            nodes.push(TurnNodeMeta {
+                id: row.id,
+                parent_id: row.parent_id,
+                year: row.year,
+                branch_name: row.branch_name,
+                has_battles: summary.battle_count > 0,
+                battle_count: summary.battle_count,
+                friendly_ships_lost: summary.friendly_ships_lost,
+                enemy_ships_lost: summary.enemy_ships_lost,
+                friendly_kt_lost: summary.friendly_kt_lost,
+                enemy_kt_lost: summary.enemy_kt_lost,
+                battles: summary.battles,
+                created_at: row.created_at,
+            });
+        }
+        if let Some(tx) = tx_opt {
+            tx.commit()
+                .map_err(|e| format!("Commit public battle summary cache error: {}", e))?;
+        }
+
+        let head_id = if tip_id > 0 {
+            tip_id
+        } else {
+            nodes.last().map(|n| n.id).unwrap_or(0)
+        };
+        Ok(Some((head_id, nodes)))
+    }
+
+    pub fn load_public_turn_replays(
+        &self,
+        game_id: i64,
+        turn_id: i64,
+        pov_empire_id: Option<EmpireId>,
+    ) -> Result<Option<(u32, Vec<BattleReplay>)>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "DB lock poisoned".to_string())?;
+        let exists_opt: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM games WHERE id = ?1 AND public_spectate = 1 AND status IN ('active', 'finished')",
+                params![game_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("Public turn replays game lookup error: {}", e))?;
+        if exists_opt.is_none() {
+            return Ok(None);
+        }
+
+        let turn_row: Option<(i64, String)> = conn
+            .query_row(
+                "SELECT year, replays_json FROM turn_history WHERE id = ?1 AND game_id = ?2",
+                params![turn_id, game_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| format!("Public turn replays lookup error: {}", e))?;
+        let Some((year_i, replays_json)) = turn_row else {
+            return Ok(None);
+        };
+        let trimmed = replays_json.trim();
+        let all_replays: Vec<BattleReplay> = if trimmed.is_empty() || trimmed == "[]" {
+            Vec::new()
+        } else {
+            serde_json::from_str(trimmed)
+                .map_err(|e| format!("Deserialize public turn replays {}: {}", turn_id, e))?
+        };
+        let visible = if let Some(eid) = pov_empire_id {
+            let teams = load_game_teams(&conn, game_id)?;
+            all_replays
+                .into_iter()
+                .filter(|r| r.participants.iter().any(|&p| same_team_map(&teams, eid, p)))
+                .collect()
+        } else {
+            all_replays
+        };
+        Ok(Some((year_i as u32, visible)))
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub fn load_public_score_series(
+        &self,
+        game_id: i64,
+        branch_override: Option<&str>,
+        turn_id_override: Option<i64>,
+    ) -> Result<
+        Option<(
+            StoredGame,
+            String,
+            Vec<(TurnNodeMeta, Vec<EmpireTurnStats>)>,
+        )>,
+        String,
+    > {
+        let Some(stored) = self.load_public_game_snapshot(game_id, turn_id_override)? else {
+            return Ok(None);
+        };
+
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| "DB lock poisoned".to_string())?;
+
+        // Lazily backfill any uncached score stats for this game only.
+        let missing: Vec<(i64, String)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT th.id, th.universe_json
+                     FROM turn_history th
+                     LEFT JOIN turn_score_cache sc ON sc.turn_id = th.id
+                     WHERE th.game_id = ?1 AND sc.turn_id IS NULL
+                     ORDER BY th.id ASC",
+                )
+                .map_err(|e| format!("Public score cache missing query error: {}", e))?;
+            let rows = stmt
+                .query_map(params![game_id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(|e| format!("Public score cache missing map error: {}", e))?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r.map_err(|e| format!("Public score cache missing row error: {}", e))?);
+            }
+            out
+        };
+        if !missing.is_empty() {
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("Public score cache backfill tx error: {}", e))?;
+            for (tid, u_json) in missing {
+                let u: UniverseState = serde_json::from_str(&u_json)
+                    .map_err(|e| format!("Deserialize universe for score cache {}: {}", tid, e))?;
+                let s_json = serde_json::to_string(&compute_empire_turn_stats(&u))
+                    .map_err(|e| format!("Serialize score cache {}: {}", tid, e))?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO turn_score_cache (turn_id, game_id, stats_json)
+                     VALUES (?1, ?2, ?3)",
+                    params![tid, game_id, s_json],
+                )
+                .map_err(|e| format!("Insert score cache {} error: {}", tid, e))?;
+            }
+            tx.commit()
+                .map_err(|e| format!("Commit public score cache backfill error: {}", e))?;
+        }
+
+        let raw_rows: Vec<HistoryRawRow> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT th.id, th.parent_id, th.year, th.branch_name, tbs.summary_json,
+                            CASE WHEN tbs.summary_json IS NULL THEN th.replays_json ELSE NULL END,
+                            th.created_at, sc.stats_json
+                     FROM turn_history th
+                     JOIN turn_score_cache sc ON sc.turn_id = th.id
+                     LEFT JOIN turn_battle_summaries tbs
+                       ON tbs.turn_id = th.id AND tbs.empire_id = 0
+                     WHERE th.game_id = ?1
+                     ORDER BY th.id ASC",
+                )
+                .map_err(|e| format!("Public score series query prepare error: {}", e))?;
+            let rows = stmt
+                .query_map(params![game_id], |row| {
+                    let yr_i: i64 = row.get(2)?;
+                    Ok(HistoryRawRow {
+                        id: row.get(0)?,
+                        parent_id: row.get(1)?,
+                        year: yr_i as u32,
+                        branch_name: row.get(3)?,
+                        sum_opt: row.get(4)?,
+                        raw_replays_opt: row.get(5)?,
+                        created_at: row.get(6)?,
+                        stats_raw: row.get(7)?,
+                    })
+                })
+                .map_err(|e| format!("Public score series query error: {}", e))?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r.map_err(|e| format!("Public score series row error: {}", e))?);
+            }
+            out
+        };
+
+        let needs_tx = raw_rows.iter().any(|r| r.sum_opt.is_none());
+        let tx_opt = if needs_tx {
+            Some(
+                conn.transaction()
+                    .map_err(|e| format!("Public score summary cache tx error: {}", e))?,
+            )
+        } else {
+            None
+        };
+
+        let mut all_rows: Vec<(TurnNodeMeta, Vec<EmpireTurnStats>)> =
+            Vec::with_capacity(raw_rows.len());
+        for row in raw_rows {
+            let summary: TurnBattleSummary = if let Some(s) = row.sum_opt {
+                serde_json::from_str(&s).unwrap_or_default()
+            } else {
+                let parsed: Vec<BattleReplay> = row
+                    .raw_replays_opt
+                    .as_deref()
+                    .and_then(|rj| serde_json::from_str(rj).ok())
+                    .unwrap_or_default();
+                if let Some(ref tx) = tx_opt {
+                    ensure_galaxy_battle_summary_for_turn(tx, game_id, row.id, &parsed)?
+                } else {
+                    summarize_all_replays(&parsed)
+                }
+            };
+            let stats: Vec<EmpireTurnStats> =
+                serde_json::from_str(&row.stats_raw).unwrap_or_default();
+            let meta = TurnNodeMeta {
+                id: row.id,
+                parent_id: row.parent_id,
+                year: row.year,
+                branch_name: row.branch_name,
+                has_battles: summary.battle_count > 0,
+                battle_count: summary.battle_count,
+                friendly_ships_lost: summary.friendly_ships_lost,
+                enemy_ships_lost: summary.enemy_ships_lost,
+                friendly_kt_lost: summary.friendly_kt_lost,
+                enemy_kt_lost: summary.enemy_kt_lost,
+                battles: summary.battles,
+                created_at: row.created_at,
+            };
+            all_rows.push((meta, stats));
+        }
+        if let Some(tx) = tx_opt {
+            tx.commit()
+                .map_err(|e| format!("Commit public score summary cache error: {}", e))?;
+        }
+
+        if all_rows.is_empty() {
+            let cur_stats = compute_empire_turn_stats(&stored.universe);
+            let fallback_meta = TurnNodeMeta {
+                id: stored.timeline.current_turn_id,
+                parent_id: None,
+                year: stored.universe.year,
+                branch_name: stored.timeline.branch_name.clone(),
+                has_battles: false,
+                battle_count: 0,
+                friendly_ships_lost: 0,
+                enemy_ships_lost: 0,
+                friendly_kt_lost: 0,
+                enemy_kt_lost: 0,
+                battles: Vec::new(),
+                created_at: String::new(),
+            };
+            let branch = stored.timeline.branch_name.clone();
+            return Ok(Some((stored, branch, vec![(fallback_meta, cur_stats)])));
+        }
+
+        let mut by_id: HashMap<i64, usize> = HashMap::with_capacity(all_rows.len());
+        let mut tip_by_branch: HashMap<String, usize> = HashMap::new();
+        for (idx, (meta, _)) in all_rows.iter().enumerate() {
+            by_id.insert(meta.id, idx);
+            tip_by_branch.insert(meta.branch_name.clone(), idx);
+        }
+
+        let requested = branch_override.map(str::trim).filter(|s| !s.is_empty());
+        let active_branch = if let Some(req_b) = requested {
+            if tip_by_branch.contains_key(req_b) {
+                req_b.to_string()
+            } else {
+                stored.timeline.branch_name.clone()
+            }
+        } else {
+            stored.timeline.branch_name.clone()
+        };
+
+        let tip_idx = tip_by_branch
+            .get(&active_branch)
+            .copied()
+            .or_else(|| by_id.get(&stored.timeline.current_turn_id).copied())
+            .unwrap_or(all_rows.len() - 1);
+
+        let mut path_indices = Vec::new();
+        let mut seen = HashSet::new();
+        let mut cur_opt = Some(tip_idx);
+        while let Some(i) = cur_opt {
+            let tid = all_rows[i].0.id;
+            if !seen.insert(tid) {
+                break;
+            }
+            path_indices.push(i);
+            cur_opt = all_rows[i]
+                .0
+                .parent_id
+                .and_then(|pid| by_id.get(&pid).copied());
+        }
+        path_indices.reverse();
+        let series: Vec<(TurnNodeMeta, Vec<EmpireTurnStats>)> = path_indices
+            .into_iter()
+            .map(|i| all_rows[i].clone())
+            .collect();
+
+        Ok(Some((stored, active_branch, series)))
+    }
 }
 
 #[cfg(test)]
@@ -3061,28 +4035,20 @@ mod tests {
             .as_nanos();
         let path = format!("/tmp/stars_schema_ver_{}.db", ts);
 
-        // 1. Brand-new DB stamps PRAGMA user_version = SCHEMA_VERSION (1).
+        // 1. Brand-new DB stamps PRAGMA user_version = SCHEMA_VERSION (2).
         {
             let db = Db::open(&path).unwrap();
             assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+            assert_eq!(SCHEMA_VERSION, 2);
             db.create_user("tunky", "tunky", "hash_tunky").unwrap();
         }
 
-        // 2. Existing valid v1 DB with user_version = 0 (created before user_version tracking)
-        //    is stamped to 1 automatically when SCHEMA_VERSION == 1, preserving existing rows.
+        // 2. Server rejects an older v1 DB and an unstamped v0 DB with existing tables.
         {
             let conn = Connection::open(&path).unwrap();
-            conn.execute_batch("PRAGMA user_version = 0;").unwrap();
+            conn.execute_batch("PRAGMA user_version = 1;").unwrap();
         }
-        {
-            let db = Db::open(&path).unwrap();
-            assert_eq!(db.schema_version().unwrap(), 1);
-            assert!(db.find_user_by_token_hash("hash_tunky").unwrap().is_some());
-        }
-
-        // 3. Future server expecting SCHEMA_VERSION = 2 rejects an unmigrated v1 DB (and also
-        //    rejects an unstamped user_version = 0 DB with existing tables).
-        let err_v2_from_v1 = match Db::open_with_expected_version(&path, 2) {
+        let err_v2_from_v1 = match Db::open(&path) {
             Ok(_) => panic!("expected v2 server to reject unmigrated v1 db"),
             Err(e) => e,
         };
@@ -3094,24 +4060,35 @@ mod tests {
             let conn = Connection::open(&path).unwrap();
             conn.execute_batch("PRAGMA user_version = 0;").unwrap();
         }
-        let err_v2_from_v0 = match Db::open_with_expected_version(&path, 2) {
+        let err_v2_from_v0 = match Db::open(&path) {
             Ok(_) => panic!("expected v2 server to reject unstamped existing db"),
             Err(e) => e,
         };
         assert!(err_v2_from_v0.contains("user_version = 0"));
         assert!(err_v2_from_v0.contains("SCHEMA_VERSION = 2"));
 
-        // 4. Older server expecting SCHEMA_VERSION = 1 rejects a newer v2 DB (rollback guard).
+        // 3. Future server expecting SCHEMA_VERSION = 3 rejects a v2 DB, and v2 rejects a newer v3 DB.
         {
             let conn = Connection::open(&path).unwrap();
             conn.execute_batch("PRAGMA user_version = 2;").unwrap();
         }
-        let err_v1_from_v2 = match Db::open(&path) {
-            Ok(_) => panic!("expected v1 server to reject newer v2 db"),
+        let err_v3_from_v2 = match Db::open_with_expected_version(&path, 3) {
+            Ok(_) => panic!("expected v3 server to reject unmigrated v2 db"),
             Err(e) => e,
         };
-        assert!(err_v1_from_v2.contains("user_version = 2"));
-        assert!(err_v1_from_v2.contains("SCHEMA_VERSION = 1"));
+        assert!(err_v3_from_v2.contains("user_version = 2"));
+        assert!(err_v3_from_v2.contains("SCHEMA_VERSION = 3"));
+
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("PRAGMA user_version = 3;").unwrap();
+        }
+        let err_v2_from_v3 = match Db::open(&path) {
+            Ok(_) => panic!("expected v2 server to reject newer v3 db"),
+            Err(e) => e,
+        };
+        assert!(err_v2_from_v3.contains("user_version = 3"));
+        assert!(err_v2_from_v3.contains("SCHEMA_VERSION = 2"));
 
         let _ = std::fs::remove_file(&path);
     }
@@ -3267,6 +4244,7 @@ mod tests {
             width: 400.0,
             height: 400.0,
             public_scores: true,
+            public_spectate: true,
         };
         let lobby = db
             .create_lobby(
@@ -3382,5 +4360,84 @@ mod tests {
                 .current_turn_id,
             head1
         );
+    }
+
+    #[test]
+    fn private_multiplayer_anti_peek_unlocks_when_finished() {
+        let db = Db::open(":memory:").unwrap();
+        let u1 = db.create_user("host_u", "host_u", "hash_h").unwrap();
+        let u2 = db.create_user("guest_u", "guest_u", "hash_g").unwrap();
+        let cfg = LobbyConfig {
+            seed: Some(99),
+            universe_size: "tiny".to_string(),
+            universe_density: "normal".to_string(),
+            name_theme: "astronomical".to_string(),
+            num_planets: 12,
+            width: 400.0,
+            height: 400.0,
+            public_scores: true,
+            public_spectate: false,
+        };
+        let lobby = db
+            .create_lobby(
+                u1.id,
+                "Private MP Match",
+                "PRIV1234",
+                &cfg,
+                &[
+                    NewLobbySeat {
+                        empire_id: 1,
+                        user_id: Some(u1.id),
+                        is_human: true,
+                        team_id: 1,
+                        ai_difficulty: "Standard".to_string(),
+                        race: None,
+                        ready: true,
+                    },
+                    NewLobbySeat {
+                        empire_id: 2,
+                        user_id: Some(u2.id),
+                        is_human: true,
+                        team_id: 2,
+                        ai_difficulty: "Standard".to_string(),
+                        race: None,
+                        ready: true,
+                    },
+                ],
+            )
+            .unwrap();
+        let u = generate_galaxy(99, 12, 2);
+        db.finalize_lobby_start(lobby.game_id, u1.id, &u).unwrap();
+
+        // While active, flipping private 2-human MP game ON returns Conflict
+        assert!(matches!(
+            db.set_game_public_spectate(lobby.game_id, u1.id, true)
+                .unwrap(),
+            SetSpectateOutcome::Conflict(_)
+        ));
+        assert!(db.list_public_games(None, None).unwrap().is_empty());
+
+        // Once status becomes finished, host can publish it
+        db.save_universe(
+            lobby.game_id,
+            u1.id,
+            &u,
+            &EmpireOrders::default(),
+            Some(&[]),
+            None,
+            Some("finished"),
+        )
+        .unwrap();
+        assert_eq!(
+            db.set_game_public_spectate(lobby.game_id, u1.id, true)
+                .unwrap(),
+            SetSpectateOutcome::Updated {
+                id: lobby.game_id,
+                public_spectate: true,
+            }
+        );
+        let pub_list = db.list_public_games(Some("finished"), Some("multi")).unwrap();
+        assert_eq!(pub_list.len(), 1);
+        assert_eq!(pub_list[0].id, lobby.game_id);
     }
 }

@@ -250,7 +250,140 @@ export const api = {
     }),
   exportGame: (id) => requestJson(`/api/games/${id}/export`),
   importGame: (payload) => requestJson("/api/games/import", { method: "POST", body: payload }),
+  renameGame: (id, name) =>
+    requestJson(`/api/games/${id}/rename`, { method: "PUT", body: { name } }),
+  setGameSpectate: (id, publicSpectate) =>
+    requestJson(`/api/games/${id}/spectate`, {
+      method: "PUT",
+      body: { public_spectate: Boolean(publicSpectate) },
+    }),
+  listPublicGames: ({ status = null, type = null } = {}) => {
+    const params = new URLSearchParams();
+    if (status && status !== "all") params.set("status", status);
+    if (type && type !== "all") params.set("type", type);
+    const qs = params.toString();
+    return requestJson(qs ? `/api/public/games?${qs}` : "/api/public/games", { auth: false });
+  },
+  getPublicGame: (id, { turnId = null, pov = null, empireId = null } = {}) => {
+    const params = new URLSearchParams();
+    if (turnId != null) params.set("turn_id", String(turnId));
+    if (pov) params.set("pov", String(pov));
+    if (empireId != null) params.set("empire_id", String(empireId));
+    const qs = params.toString();
+    return requestJson(qs ? `/api/public/games/${id}?${qs}` : `/api/public/games/${id}`, {
+      auth: false,
+    });
+  },
+  getPublicGameStatus: (id) => requestJson(`/api/public/games/${id}/status`, { auth: false }),
+  getPublicHistory: (id, { pov = null, empireId = null } = {}) => {
+    const params = new URLSearchParams();
+    if (pov) params.set("pov", String(pov));
+    if (empireId != null) params.set("empire_id", String(empireId));
+    const qs = params.toString();
+    return requestJson(
+      qs ? `/api/public/games/${id}/history?${qs}` : `/api/public/games/${id}/history`,
+      { auth: false }
+    );
+  },
+  getPublicTurnReplays: (id, turnId, { pov = null, empireId = null } = {}) => {
+    const params = new URLSearchParams();
+    if (pov) params.set("pov", String(pov));
+    if (empireId != null) params.set("empire_id", String(empireId));
+    const qs = params.toString();
+    return requestJson(
+      qs
+        ? `/api/public/games/${id}/history/${turnId}/replays?${qs}`
+        : `/api/public/games/${id}/history/${turnId}/replays`,
+      { auth: false }
+    );
+  },
+  getPublicScoreHistory: (id, { branch = null, fullBranch = false, turnId = null } = {}) => {
+    const params = new URLSearchParams();
+    if (branch) params.set("branch", branch);
+    if (fullBranch) params.set("full_branch", "true");
+    if (turnId != null) params.set("turn_id", String(turnId));
+    const qs = params.toString();
+    return requestJson(
+      qs ? `/api/public/games/${id}/score-history?${qs}` : `/api/public/games/${id}/score-history`,
+      { auth: false }
+    );
+  },
 };
+
+export function spectateShareUrl(gameId, origin = globalThis.location?.origin || "") {
+  const idNum = Number(gameId);
+  if (!Number.isInteger(idNum) || idNum <= 0) return "";
+  const base = String(origin || "").replace(/\/+$/, "");
+  return `${base}/?spectate=${idNum}`;
+}
+
+export function parseSpectateGameIdFromSearch(search = "") {
+  const params = new URLSearchParams(String(search || ""));
+  const raw = params.get("spectate");
+  if (!raw || !/^\d+$/.test(raw.trim())) return null;
+  const n = Number(raw.trim());
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+export function canTogglePublicSpectate(game) {
+  if (!game) return { allowed: false, nextValue: false, reason: "Missing game" };
+  const isPub = Boolean(game.public_spectate);
+  const nextValue = !isPub;
+  if (
+    nextValue &&
+    Number(game.human_count || 0) >= 2 &&
+    game.status === "active"
+  ) {
+    return {
+      allowed: false,
+      nextValue,
+      reason: "Cannot enable public spectating mid-match in a multiplayer game until it finishes.",
+    };
+  }
+  return { allowed: true, nextValue, reason: "" };
+}
+
+export function buildOmniscientFocusedGameState(gs, empireId) {
+  if (!gs?.spectator_omniscient || !gs?.omniscient) return gs;
+  const omni = gs.omniscient;
+  const empMap = omni.empires || {};
+  const keys = Object.keys(empMap);
+  const eidKey =
+    empireId != null && (empMap[String(empireId)] || empMap[empireId])
+      ? String(empireId)
+      : keys[0];
+  const emp = eidKey ? empMap[eidKey] || empMap[Number(eidKey)] : null;
+  if (!emp) return gs;
+  const eid = emp.id;
+  const ownedPlanets = (omni.planets || []).filter((p) => p.owner === eid);
+  const ownedFleets = (omni.fleets || []).filter((f) => f.owner === eid);
+  const designStats =
+    omni.design_stats_by_empire?.[String(eid)] ||
+    omni.design_stats_by_empire?.[eid] ||
+    {};
+  const techCosts =
+    omni.tech_costs_by_empire?.[String(eid)] ||
+    omni.tech_costs_by_empire?.[eid] ||
+    {};
+  const turnLog =
+    omni.turn_logs_by_empire?.[String(eid)] ||
+    omni.turn_logs_by_empire?.[eid] ||
+    [];
+  return {
+    ...gs,
+    human_empire_id: eid,
+    design_stats: designStats,
+    tech_costs: techCosts,
+    staged_orders: {},
+    view: {
+      ...gs.view,
+      empire: emp,
+      owned_planets: ownedPlanets,
+      owned_fleets: ownedFleets,
+      turn_log: turnLog,
+    },
+  };
+}
 
 export function chartIconSvg(size = 13) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true" style="vertical-align:-2px;margin-right:4px;"><path d="M2 13.5h12M4 11V8M8 11V4.5M12 11V6.5"/></svg>`;

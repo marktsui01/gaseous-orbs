@@ -1,4 +1,5 @@
 import {
+  buildOmniscientFocusedGameState,
   chartIconSvg,
   colonyGrossRes,
   componentStatsSummary,
@@ -19,7 +20,7 @@ import {
   resolveFleetLocationLabel,
   simulateFleetRouteFuel,
 } from "./api.js";
-import { formatCompactPop } from "./starmap.js";
+import { empireColor, formatCompactPop } from "./starmap.js";
 
 function fmtCompactKt(n) {
   const v = Math.round(Number(n || 0));
@@ -57,25 +58,55 @@ export class ReportsController {
   }
 
   render() {
-    const gs = this.gameState;
-    if (!gs?.view) return;
+    const rawGs = this.gameState;
+    if (!rawGs?.view) return;
+    const isOmni = Boolean(rawGs.spectator_omniscient);
+    const empFilter = isOmni
+      ? this.callbacks.getSpectatorListFilter?.() ?? "all"
+      : rawGs.human_empire_id;
+    const gs =
+      isOmni && empFilter !== "all"
+        ? buildOmniscientFocusedGameState(rawGs, empFilter)
+        : rawGs;
+    const showAllOmni = isOmni && empFilter === "all";
+
+    const specBarHtml = isOmni
+      ? `<div class="spectator-emp-bar">
+          <span class="badge badge-spectate">OMNISCIENT</span>
+          <div class="quick-list">
+            <button type="button" class="quick-chip ${empFilter === "all" ? "active" : ""}" data-spec-rep-emp="all">All Empires</button>
+            ${(rawGs.spectator_empires || [])
+              .map(
+                (e) =>
+                  `<button type="button" class="quick-chip ${empFilter === e.id ? "active" : ""}" data-spec-rep-emp="${e.id}"><span class="victory-emp-dot" style="background:${empireColor(e.id)};display:inline-block;margin-right:4px;"></span>${escHtml(e.name)}</button>`
+              )
+              .join("")}
+          </div>
+        </div>`
+      : rawGs.spectator
+        ? `<div class="spectator-emp-bar"><span class="badge badge-spectate">SPECTATING</span><span class="muted small-note">Read-only Empire Reports</span></div>`
+        : "";
 
     const seenCount = Object.keys(gs.view.empire.seen_designs || {}).length;
     const minesCount = (gs.view.visible_minefields || []).length;
     const packetsCount = (gs.view.visible_packets || []).length;
-    const ownSet = new Set(gs.view.owned_planets.map((p) => p.id));
+    const allOmniPlanets = showAllOmni
+      ? (rawGs.omniscient?.planets || []).filter((p) => p.owner != null)
+      : gs.view.owned_planets;
+    const allOmniFleets = showAllOmni
+      ? rawGs.omniscient?.fleets || []
+      : gs.view.owned_fleets;
+    const ownSet = new Set(allOmniPlanets.map((p) => p.id));
     const surveyedCount = (gs.view.planet_reports || []).filter((pr) => !ownSet.has(pr.id) && pr.intel).length;
-    const tabsHtml = `
+    const tabsHtml = `${specBarHtml}
       <div class="row-between" style="flex-wrap:wrap;gap:8px;">
         <div class="quick-list">
           <button class="quick-chip ${this.activeTab === "planets" ? "active" : ""}" data-rep-tab="planets">
-            Planets (${gs.view.owned_planets.length})
+            Planets (${allOmniPlanets.length})
           </button>
-          <button class="quick-chip ${this.activeTab === "surveyed" ? "active" : ""}" data-rep-tab="surveyed">
-            Surveyed Worlds (${surveyedCount})
-          </button>
+          ${showAllOmni ? "" : `<button class="quick-chip ${this.activeTab === "surveyed" ? "active" : ""}" data-rep-tab="surveyed">Surveyed Worlds (${surveyedCount})</button>`}
           <button class="quick-chip ${this.activeTab === "fleets" ? "active" : ""}" data-rep-tab="fleets">
-            Fleets (${gs.view.owned_fleets.length})
+            Fleets (${allOmniFleets.length})
           </button>
           <button class="quick-chip ${this.activeTab === "mines" ? "active" : ""}" data-rep-tab="mines">
             Minefields (${minesCount})
@@ -83,20 +114,18 @@ export class ReportsController {
           <button class="quick-chip ${this.activeTab === "packets" ? "active" : ""}" data-rep-tab="packets">
             Packets (${packetsCount})
           </button>
-          <button class="quick-chip ${this.activeTab === "intel" ? "active" : ""}" data-rep-tab="intel">
-            Captured Enemy Designs (${seenCount})
-          </button>
+          ${showAllOmni ? "" : `<button class="quick-chip ${this.activeTab === "intel" ? "active" : ""}" data-rep-tab="intel">Captured Enemy Designs (${seenCount})</button>`}
           <button type="button" class="btn btn-sm btn-primary" data-open-scores="1" title="Open Galactic Score &amp; Power Graphs (F10)">
             ${chartIconSvg()}Scores &amp; Graphs (F10)
           </button>
         </div>
         ${
-          this.activeTab === "planets"
+          !showAllOmni && this.activeTab === "planets"
             ? `<div class="row-actions" style="gap:10px;flex-wrap:wrap;">
                 ${this.renderEmpireMiningSummary(gs)}
                 <label class="row-actions muted"><input id="rep-idle-planets-only" type="checkbox" ${this.idlePlanetsOnly ? "checked" : ""} /> Idle Planets Only (${gs.view.owned_planets.filter((p) => isPlanetIdle(gs, p)).length})</label>
               </div>`
-            : this.activeTab === "fleets"
+            : !showAllOmni && this.activeTab === "fleets"
               ? `<label class="row-actions muted"><input id="rep-idle-only" type="checkbox" ${this.idleOnly ? "checked" : ""} /> Idle Fleets Only (${gs.view.owned_fleets.filter((f) => isFleetIdle(gs, f)).length})</label>`
               : ""
         }
@@ -104,14 +133,35 @@ export class ReportsController {
     `;
 
     let bodyHtml = "";
-    if (this.activeTab === "planets") bodyHtml = this.renderPlanetsTable(gs);
-    else if (this.activeTab === "surveyed") bodyHtml = this.renderSurveyedTable(gs, ownSet);
-    else if (this.activeTab === "fleets") bodyHtml = this.renderFleetsTable(gs);
-    else if (this.activeTab === "mines") bodyHtml = this.renderMinefieldsTable(gs);
-    else if (this.activeTab === "packets") bodyHtml = this.renderPacketsTable(gs);
-    else bodyHtml = this.renderEnemyDesigns(gs);
+    if (this.activeTab === "planets") {
+      bodyHtml = showAllOmni
+        ? this.renderAllEmpiresPlanetsTable(rawGs)
+        : this.renderPlanetsTable(gs);
+    } else if (this.activeTab === "surveyed" && !showAllOmni) {
+      bodyHtml = this.renderSurveyedTable(gs, ownSet);
+    } else if (this.activeTab === "fleets") {
+      bodyHtml = showAllOmni
+        ? this.renderAllEmpiresFleetsTable(rawGs)
+        : this.renderFleetsTable(gs);
+    } else if (this.activeTab === "mines") {
+      bodyHtml = this.renderMinefieldsTable(gs);
+    } else if (this.activeTab === "packets") {
+      bodyHtml = this.renderPacketsTable(gs);
+    } else if (!showAllOmni) {
+      bodyHtml = this.renderEnemyDesigns(gs);
+    } else {
+      bodyHtml = this.renderAllEmpiresPlanetsTable(rawGs);
+    }
 
     this.bodyEl.innerHTML = tabsHtml + bodyHtml;
+
+    this.bodyEl.querySelectorAll("[data-spec-rep-emp]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const val = btn.dataset.specRepEmp;
+        this.callbacks.onSpectatorListFilter?.(val === "all" ? "all" : Number(val));
+        this.render();
+      })
+    );
 
     this.bodyEl.querySelector("[data-open-scores]")?.addEventListener("click", () => {
       this.callbacks.onOpenScores?.();
@@ -216,6 +266,85 @@ export class ReportsController {
     }
     const tot = ti + tb + tg;
     return `<span class="mono muted" style="font-size:12.5px;" title="Total annual mineral extraction across all owned colonies (including AR orbital remote mining)">Mining: <span class="iron-color">+${ti}</span>/<span class="bor-color">+${tb}</span>/<span class="germ-color">+${tg}</span> kT/yr (+${tot})</span>`;
+  }
+
+  renderAllEmpiresPlanetsTable(gs) {
+    const omni = gs.omniscient || {};
+    const empById = new Map((gs.spectator_empires || []).map((e) => [e.id, e]));
+    const repsById = new Map((gs.view?.planet_reports || []).map((r) => [r.id, r]));
+    const rows = (omni.planets || [])
+      .filter((p) => p.owner != null)
+      .sort((a, b) => (b.population || 0) - (a.population || 0) || a.id - b.id);
+    const body = rows
+      .map((p) => {
+        const empSum = empById.get(p.owner);
+        const ownerEmp = omni.empires?.[String(p.owner)] || omni.empires?.[p.owner];
+        const rep = repsById.get(p.id);
+        const res = ownerEmp ? colonyGrossRes(p, ownerEmp, rep) : 0;
+        const sb = p.starbase
+          ? (ownerEmp?.designs || []).find((d) => d.id === p.starbase)?.name || "Yes"
+          : "—";
+        return `<tr class="clickable" data-jump-planet="${p.id}">
+          <td><strong>${escHtml(p.name)}</strong></td>
+          <td><span class="victory-emp-dot" style="background:${empireColor(p.owner)};display:inline-block;margin-right:4px;"></span>${escHtml(empSum?.name || `Empire #${p.owner}`)}</td>
+          <td class="mono">${rep?.hab_now != null ? `${rep.hab_now}%` : "—"}</td>
+          <td class="mono">${escHtml(formatCompactPop(p.population || 0))}</td>
+          <td class="mono">${p.mines || 0} / ${p.factories || 0}</td>
+          <td class="mono">${p.defenses || 0}</td>
+          <td class="mono">${fmtCompactKt(res)}</td>
+          <td>${escHtml(sb)}</td>
+        </tr>`;
+      })
+      .join("");
+    return `<div class="report-table-wrap"><table class="report-table">
+      <thead><tr><th>Planet</th><th>Owner</th><th>Hab</th><th>Pop</th><th>Mines / Fac</th><th>Def</th><th>Res/yr</th><th>Starbase</th></tr></thead>
+      <tbody>${body || `<tr><td colspan="8" class="muted">No colonized planets</td></tr>`}</tbody>
+    </table></div>`;
+  }
+
+  renderAllEmpiresFleetsTable(gs) {
+    const omni = gs.omniscient || {};
+    const empById = new Map((gs.spectator_empires || []).map((e) => [e.id, e]));
+    const rows = [...(omni.fleets || [])]
+      .map((fl) => {
+        const ships = Object.values(fl.ships || {}).reduce((a, b) => a + Number(b || 0), 0);
+        const dStats =
+          omni.design_stats_by_empire?.[String(fl.owner)] ||
+          omni.design_stats_by_empire?.[fl.owner] ||
+          {};
+        let mass = 0;
+        for (const [did, cnt] of Object.entries(fl.ships || {})) {
+          mass += (dStats[String(did)]?.mass || dStats[Number(did)]?.mass || 0) * Number(cnt || 0);
+        }
+        return { fl, ships, mass };
+      })
+      .sort((a, b) => b.mass - a.mass || b.ships - a.ships || a.fl.id - b.fl.id);
+    const body = rows
+      .map(({ fl, ships, mass }) => {
+        const empSum = empById.get(fl.owner);
+        const wp0 = (fl.waypoints || [])[0];
+        const dest = wp0
+          ? wp0.planet_id != null
+            ? (omni.planets || []).find((p) => p.id === wp0.planet_id)?.name || `#${wp0.planet_id}`
+            : wp0.target_fleet_id != null
+              ? `Int #${wp0.target_fleet_id}`
+              : `(${Math.round(wp0.x)}, ${Math.round(wp0.y)})`
+          : "Idle";
+        return `<tr class="clickable" data-jump-fleet="${fl.id}">
+          <td><strong>${escHtml(fl.name)}</strong></td>
+          <td><span class="victory-emp-dot" style="background:${empireColor(fl.owner)};display:inline-block;margin-right:4px;"></span>${escHtml(empSum?.name || `Empire #${fl.owner}`)}</td>
+          <td class="mono">${ships}</td>
+          <td class="mono">${fmtCompactKt(mass)} kT</td>
+          <td class="mono muted">${escHtml(resolveFleetLocationLabel(gs, fl.x, fl.y))}</td>
+          <td>${escHtml(dest)}</td>
+          <td class="mono">${(fl.fuel || 0).toLocaleString()} mg</td>
+        </tr>`;
+      })
+      .join("");
+    return `<div class="report-table-wrap"><table class="report-table">
+      <thead><tr><th>Fleet</th><th>Owner</th><th>Ships</th><th>Mass</th><th>Location</th><th>Destination</th><th>Fuel</th></tr></thead>
+      <tbody>${body || `<tr><td colspan="7" class="muted">No active fleets</td></tr>`}</tbody>
+    </table></div>`;
   }
 
   renderPlanetsTable(gs) {

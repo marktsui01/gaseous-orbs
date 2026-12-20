@@ -136,7 +136,11 @@ async function main() {
     listStargatePlanets,
     moveWaypoint,
     parseQueueKind,
+    parseSpectateGameIdFromSearch,
     raceQueueUnitCost,
+    buildOmniscientFocusedGameState,
+    canTogglePublicSpectate,
+    spectateShareUrl,
     resolveBattleLocationTarget,
     resolveFleetLocationLabel,
     resolveLogEntryTarget,
@@ -2269,6 +2273,230 @@ async function main() {
       assert.equal(fl.cargo_minerals.ironium, 15);
       assert.equal(fl.cargo_minerals.boranium, 10);
       assert.equal(fl.cargo_minerals.germanium, 5);
+    }
+
+    // Spectator & Game Rename pure helper assertions
+    assert.equal(spectateShareUrl(42, "https://gaseous-orbs.fly.dev/"), "https://gaseous-orbs.fly.dev/?spectate=42");
+    assert.equal(spectateShareUrl(0, "https://example.com"), "");
+    assert.equal(parseSpectateGameIdFromSearch("?spectate=19"), 19);
+    assert.equal(parseSpectateGameIdFromSearch("?spectate=abc"), null);
+    assert.equal(parseSpectateGameIdFromSearch("?spectate=0"), null);
+    assert.equal(parseSpectateGameIdFromSearch(""), null);
+    assert.equal(
+      canTogglePublicSpectate({ public_spectate: false, status: "active", human_count: 2 }).allowed,
+      false
+    );
+    assert.equal(
+      canTogglePublicSpectate({ public_spectate: true, status: "active", human_count: 2 }).allowed,
+      true
+    );
+    assert.equal(
+      canTogglePublicSpectate({ public_spectate: false, status: "finished", human_count: 2 }).allowed,
+      true
+    );
+    assert.equal(
+      canTogglePublicSpectate({ public_spectate: false, status: "active", human_count: 1 }).allowed,
+      true
+    );
+    const mockOmni = {
+      spectator: true,
+      spectator_omniscient: true,
+      human_empire_id: 0,
+      view: { year: 2401, owned_planets: [], owned_fleets: [], empire: { id: 1 } },
+      omniscient: {
+        empires: { "1": { id: 1, name: "Alpha" }, "2": { id: 2, name: "Beta" } },
+        planets: [{ id: 10, owner: 1 }, { id: 20, owner: 2 }],
+        fleets: [{ id: 100, owner: 1 }, { id: 200, owner: 2 }],
+        design_stats_by_empire: { "2": { "5": { mass: 42 } } },
+        tech_costs_by_empire: { "2": { Energy: 90 } },
+        turn_logs_by_empire: { "2": [{ year: 2401, message: "Beta log" }] },
+      },
+    };
+    const focusedE2 = buildOmniscientFocusedGameState(mockOmni, 2);
+    assert.equal(focusedE2.human_empire_id, 2);
+    assert.equal(focusedE2.view.empire.name, "Beta");
+    assert.deepEqual(focusedE2.view.owned_planets.map((p) => p.id), [20]);
+    assert.deepEqual(focusedE2.view.owned_fleets.map((f) => f.id), [200]);
+    assert.equal(focusedE2.design_stats["5"].mass, 42);
+    assert.equal(focusedE2.tech_costs.Energy, 90);
+    assert.equal(focusedE2.view.turn_log[0].message, "Beta log");
+
+    // Live HTTP checks: rename, spectate toggle + MP anti-peek lock, guest /api/public/games*
+    {
+      const regH = await fetch(`${baseUrl}/api/auth/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: "ui_spec_host" }),
+      });
+      assert.equal(regH.status, 201);
+      const hTok = (await regH.json()).token;
+      const hHdr = { "Content-Type": "application/json", Authorization: `Bearer ${hTok}` };
+
+      const regG = await fetch(`${baseUrl}/api/auth/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: "ui_spec_guest" }),
+      });
+      assert.equal(regG.status, 201);
+      const gTok = (await regG.json()).token;
+      const gHdr = { "Content-Type": "application/json", Authorization: `Bearer ${gTok}` };
+
+      const mkSolo = await fetch(`${baseUrl}/api/games`, {
+        method: "POST",
+        headers: hHdr,
+        body: JSON.stringify({ name: "UI Spec Solo", seed: 101, num_planets: 16, num_empires: 2 }),
+      });
+      assert.equal(mkSolo.status, 201);
+      const solo = await mkSolo.json();
+      assert.equal(solo.public_spectate, true);
+
+      // Rename valid + invalid
+      assert.equal(
+        (await fetch(`${baseUrl}/api/games/${solo.game_id}/rename`, {
+          method: "PUT",
+          headers: hHdr,
+          body: JSON.stringify({ name: "Bad\nName" }),
+        })).status,
+        400
+      );
+      assert.equal(
+        (await fetch(`${baseUrl}/api/games/${solo.game_id}/rename`, {
+          method: "PUT",
+          headers: hHdr,
+          body: JSON.stringify({ name: "   " }),
+        })).status,
+        400
+      );
+      const renRes = await fetch(`${baseUrl}/api/games/${solo.game_id}/rename`, {
+        method: "PUT",
+        headers: hHdr,
+        body: JSON.stringify({ name: "UI Spec Renamed" }),
+      });
+      assert.equal(renRes.status, 200);
+      assert.equal((await renRes.json()).name, "UI Spec Renamed");
+
+      // Advance 1 turn so we have turn 0 and turn 1
+      const advRes = await fetch(`${baseUrl}/api/games/${solo.game_id}/turn`, {
+        method: "POST",
+        headers: hHdr,
+        body: JSON.stringify({}),
+      });
+      assert.equal(advRes.status, 200);
+      const adv = await advRes.json();
+      const t1Id = adv.timeline.current_turn_id;
+
+      // Unauthenticated public list + status + history + omni + empire POV + score-history + replays
+      const pubListRes = await fetch(`${baseUrl}/api/public/games?status=active&type=solo`);
+      assert.equal(pubListRes.status, 200);
+      const pubList = await pubListRes.json();
+      const found = pubList.find((g) => g.id === solo.game_id);
+      assert(found, "Solo public game should appear in public list");
+      assert.equal(found.name, "UI Spec Renamed");
+      assert.equal(found.invite_code, undefined);
+      assert.equal(found.winner, undefined);
+
+      const pubStat = await (await fetch(`${baseUrl}/api/public/games/${solo.game_id}/status`)).json();
+      assert.equal(pubStat.latest_turn_id, t1Id);
+      assert.equal(pubStat.year, 2401);
+
+      const pubHist = await (await fetch(`${baseUrl}/api/public/games/${solo.game_id}/history`)).json();
+      assert.equal(pubHist.nodes.length, 2);
+      const t0Id = pubHist.nodes[0].id;
+
+      const omniRes = await fetch(`${baseUrl}/api/public/games/${solo.game_id}`);
+      assert.equal(omniRes.status, 200);
+      const omni = await omniRes.json();
+      assert.equal(omni.spectator, true);
+      assert.equal(omni.spectator_omniscient, true);
+      assert(omni.omniscient?.turn_logs_by_empire, "Omniscient snapshot should include turn_logs_by_empire");
+
+      const povRes = await fetch(`${baseUrl}/api/public/games/${solo.game_id}?pov=empire:2&turn_id=${t0Id}`);
+      assert.equal(povRes.status, 200);
+      const pov = await povRes.json();
+      assert.equal(pov.spectator_omniscient, false);
+      assert.equal(pov.human_empire_id, 2);
+      assert.equal(pov.game_status.year, 2400);
+
+      // Confirm read-only turn_id did not mutate games.current_turn_id
+      const curHost = await (await fetch(`${baseUrl}/api/games/${solo.game_id}`, { headers: hHdr })).json();
+      assert.equal(curHost.timeline.current_turn_id, t1Id);
+
+      const repRes = await fetch(`${baseUrl}/api/public/games/${solo.game_id}/history/${t1Id}/replays`);
+      assert.equal(repRes.status, 200);
+
+      const scRes = await fetch(`${baseUrl}/api/public/games/${solo.game_id}/score-history?turn_id=${t0Id}&full_branch=false`);
+      assert.equal(scRes.status, 200);
+      const sc = await scRes.json();
+      assert.equal(sc.spectator, true);
+      assert.equal(sc.points.length, 1);
+
+      // Solo toggle OFF -> 404, ON -> 200
+      assert.equal(
+        (await fetch(`${baseUrl}/api/games/${solo.game_id}/spectate`, {
+          method: "PUT",
+          headers: hHdr,
+          body: JSON.stringify({ public_spectate: false }),
+        })).status,
+        200
+      );
+      assert.equal((await fetch(`${baseUrl}/api/public/games/${solo.game_id}`)).status, 404);
+      assert.equal(
+        (await fetch(`${baseUrl}/api/games/${solo.game_id}/spectate`, {
+          method: "PUT",
+          headers: hHdr,
+          body: JSON.stringify({ public_spectate: true }),
+        })).status,
+        200
+      );
+      assert.equal((await fetch(`${baseUrl}/api/public/games/${solo.game_id}`)).status, 200);
+
+      // Private active 2-human MP anti-peek lock returns 409
+      const lobRes = await fetch(`${baseUrl}/api/games/lobby`, {
+        method: "POST",
+        headers: hHdr,
+        body: JSON.stringify({
+          name: "UI Spec MP",
+          seed: 102,
+          universe_size: "tiny",
+          num_planets: 12,
+          num_humans: 2,
+          num_empires: 2,
+          public_spectate: false,
+        }),
+      });
+      assert.equal(lobRes.status, 201);
+      const lob = await lobRes.json();
+      assert.equal(
+        (await fetch(`${baseUrl}/api/games/join`, {
+          method: "POST",
+          headers: gHdr,
+          body: JSON.stringify({ invite_code: lob.invite_code }),
+        })).status,
+        200
+      );
+      assert.equal(
+        (await fetch(`${baseUrl}/api/games/${lob.game_id}/lobby/seat`, {
+          method: "PUT",
+          headers: gHdr,
+          body: JSON.stringify({ action: "self", ready: true }),
+        })).status,
+        200
+      );
+      assert.equal(
+        (await fetch(`${baseUrl}/api/games/${lob.game_id}/start`, {
+          method: "POST",
+          headers: hHdr,
+        })).status,
+        200
+      );
+      assert.equal(
+        (await fetch(`${baseUrl}/api/games/${lob.game_id}/spectate`, {
+          method: "PUT",
+          headers: hHdr,
+          body: JSON.stringify({ public_spectate: true }),
+        })).status,
+        409
+      );
     }
   } finally {
     await stopServer(child);

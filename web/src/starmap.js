@@ -592,6 +592,13 @@ export class StarmapView {
   }
 
   setPlotMode(flag) {
+    if (flag && this.gameState?.spectator) {
+      this.plotMode = false;
+      this.plotHoverTarget = null;
+      this.canvas.classList.remove("plotting");
+      this.render();
+      return;
+    }
     this.plotMode = Boolean(flag);
     if (!this.plotMode) this.plotHoverTarget = null;
     if (this.plotMode) this.setRulerMode(false);
@@ -895,7 +902,7 @@ export class StarmapView {
       return;
     }
 
-    if ((shiftKey || this.plotMode) && this.selection.type === "fleet") {
+    if (!this.gameState?.spectator && (shiftKey || this.plotMode) && this.selection.type === "fleet") {
       const snapped = this.resolvePlotTarget(sx, sy, isTouch);
       if (snapped?.kind === "owned_fleet" || snapped?.kind === "scanned_fleet") {
         this.handlers.onPlotWaypoint?.(this.selection.id, {
@@ -1309,7 +1316,10 @@ export class StarmapView {
     }
 
     // Scanner coverage: merged flat union (Coverage), single active unit (Selected), or Off
-    if (this.scannerMode === "coverage") {
+    // Skip global scanner circles in Omniscient spectator mode (switch to an Empire POV to view scanners).
+    if (this.gameState?.spectator_omniscient) {
+      // no-op
+    } else if (this.scannerMode === "coverage") {
       const normalCircles = [];
       const penCircles = [];
       for (const p of view.owned_planets) {
@@ -1750,6 +1760,52 @@ export class StarmapView {
       ctx.restore();
     }
 
+    // In Omniscient spectator mode, draw plotted waypoints for the currently inspected fleet
+    if (this.gameState?.spectator_omniscient && this.gameState.omniscient?.fleets) {
+      const targetFid =
+        this.inspectedScannedFleetId ??
+        (this.selection.type === "fleet" ? this.selection.id : null);
+      const omniFleet =
+        targetFid != null
+          ? this.gameState.omniscient.fleets.find((f) => f.id === targetFid)
+          : null;
+      if (omniFleet && Array.isArray(omniFleet.waypoints) && omniFleet.waypoints.length > 0) {
+        const startEntry = scannedEntryById.get(omniFleet.id);
+        let prevScreen = startEntry
+          ? { x: startEntry.sx, y: startEntry.sy }
+          : this.worldToScreen(omniFleet.x, omniFleet.y);
+        const col = empireColor(omniFleet.owner, theme);
+        ctx.save();
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([5, 4]);
+        for (const wp of omniFleet.waypoints) {
+          let ex = wp.x;
+          let ey = wp.y;
+          if (wp.target_fleet_id != null) {
+            const tgt = scannedEntryById.get(wp.target_fleet_id);
+            if (tgt) {
+              ex = tgt.fl.x;
+              ey = tgt.fl.y;
+            }
+          }
+          const pt = this.worldToScreen(ex, ey);
+          ctx.beginPath();
+          ctx.moveTo(prevScreen.x, prevScreen.y);
+          ctx.lineTo(pt.x, pt.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = col;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 3.2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.setLineDash([5, 4]);
+          prevScreen = pt;
+        }
+        ctx.restore();
+      }
+    }
+
     // Planets (frustum-culled + zoom LOD on dense sectors)
     const ownedMap = new Map(view.owned_planets.map((p) => [p.id, p]));
     const denseMap = view.planet_reports.length > 80;
@@ -1772,7 +1828,12 @@ export class StarmapView {
       const sp = this.worldToScreen(pr.x, pr.y);
       const intel = pr.intel;
       const owned = ownedMap.get(pr.id);
-      const isAllyPlanet = Boolean(!owned && intel?.owner && isTeammate(this.gameState, intel.owner));
+      const isAllyPlanet = Boolean(
+        !this.gameState?.spectator_omniscient &&
+          !owned &&
+          intel?.owner &&
+          isTeammate(this.gameState, intel.owner)
+      );
       const popVal = owned ? owned.population : intel?.estimated_pop;
       const isSelectedPlanet = this.selection.type === "planet" && this.selection.id === pr.id;
       let color = !owned && !intel && denseMap && this.scale < 0.7 ? tc.planetDense : tc.planetDefault;
@@ -1995,7 +2056,12 @@ export class StarmapView {
       const maxY = Math.max(oy, ty);
       if (maxX < -30 || minX > rect.width + 30 || maxY < -30 || minY > rect.height + 30) continue;
 
-      const empCol = !isOwned && isTeammate(this.gameState, fl.owner) ? tc.mmAlly : empireColor(fl.owner, theme);
+      const empCol =
+        !this.gameState?.spectator_omniscient &&
+        !isOwned &&
+        isTeammate(this.gameState, fl.owner)
+          ? tc.mmAlly
+          : empireColor(fl.owner, theme);
       const isFocus =
         (this.hoverItem?.kind === "scanned_fleet" && this.hoverItem.item?.id === fl.id) ||
         this.inspectedScannedFleetId === fl.id;
@@ -2114,7 +2180,10 @@ export class StarmapView {
         (isOwned && this.hoverItem?.kind === "owned_fleet" && this.hoverItem.item?.id === fl.id) ||
         (!isOwned && this.hoverItem?.kind === "scanned_fleet" && this.hoverItem.item?.id === fl.id);
       const isFocus = selected || scannedSelected || hovered;
-      const isAllyFleet = !isOwned && isTeammate(this.gameState, fl.owner);
+      const isAllyFleet =
+        !this.gameState?.spectator_omniscient &&
+        !isOwned &&
+        isTeammate(this.gameState, fl.owner);
       const empCol = isAllyFleet ? tc.mmAlly : empireColor(fl.owner, theme);
       const ratio = isMassOverlay && maxFleetMass > 0 ? mass / maxFleetMass : 0;
       const bubbleR =
@@ -2291,7 +2360,8 @@ export class StarmapView {
     const mm = this.minimapCanvas;
     const view = this.gameState?.view;
     if (!mm || !view) return;
-    const tc = CANVAS_THEMES[getActiveTheme()] || CANVAS_THEMES.soft;
+    const theme = getActiveTheme();
+    const tc = CANVAS_THEMES[theme] || CANVAS_THEMES.soft;
     const mctx = mm.getContext("2d");
     const mw = mm.width;
     const mh = mm.height;
@@ -2307,7 +2377,11 @@ export class StarmapView {
       if (ownedSet.has(pr.id)) {
         mctx.fillStyle = tc.mmOwned;
       } else if (pr.intel?.owner) {
-        mctx.fillStyle = isTeammate(this.gameState, pr.intel.owner) ? tc.mmAlly : tc.mmEnemy;
+        mctx.fillStyle = this.gameState?.spectator_omniscient
+          ? empireColor(pr.intel.owner, theme)
+          : isTeammate(this.gameState, pr.intel.owner)
+            ? tc.mmAlly
+            : tc.mmEnemy;
       } else if (pr.hab_now != null) {
         mctx.fillStyle = pr.hab_now > 0 ? tc.mmHab : pr.hab_after_terraform > 0 ? tc.mmTerra : tc.mmHostile;
       } else {

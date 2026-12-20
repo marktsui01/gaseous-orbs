@@ -1,6 +1,7 @@
 import {
   api,
   armTwoClickConfirm,
+  buildOmniscientFocusedGameState,
   cloakPctFromPoints,
   componentStatsSummary,
   componentTechMeets,
@@ -9,6 +10,7 @@ import {
   traitReqLabels,
   traitReqStatus,
 } from "./api.js";
+import { empireColor } from "./starmap.js";
 import { classifyHullVisual } from "./vcr_viewer.js";
 
 function techReqLabel(req) {
@@ -744,19 +746,38 @@ export class DesignerController {
     return "Frigate";
   }
 
-  open(gameState, catalog) {
+  open(rawGameState, catalog) {
+    const isOmni = Boolean(rawGameState?.spectator_omniscient);
+    const focusEid = isOmni
+      ? this.callbacks.getSpectatorFocusEmpireId?.() ?? rawGameState.spectator_empires?.[0]?.id
+      : rawGameState?.human_empire_id;
+    const gameState = isOmni
+      ? buildOmniscientFocusedGameState(rawGameState, focusEid)
+      : rawGameState;
+    this.rawGameState = rawGameState;
     this.gameState = gameState;
     this.catalog = catalog;
     if (!this.draft || this.draftGameId !== gameState.game_id) {
       this.draftGameId = gameState.game_id;
-      this.mode = "edit";
+      this.mode = gameState.spectator ? "inspect" : "edit";
       this.selectedBlueprint = null;
       this.cloneOrigin = null;
       this.mobileTab = "editor";
       this.initDraftForHull(this.defaultUnlockedHullId(gameState, catalog));
     }
+    if (gameState.spectator) {
+      const designs = gameState.view?.empire?.designs || [];
+      const curOk =
+        this.selectedBlueprint?.kind === "own" &&
+        designs.some((d) => d.id === this.selectedBlueprint.id);
+      if (!curOk && designs.length > 0) {
+        this.mode = "inspect";
+        this.designTab = "own";
+        this.selectedBlueprint = { kind: "own", id: designs[0].id };
+      }
+    }
     this.render({ resetScroll: !this.bodyEl.children.length });
-    if (this.mode === "edit") this.refreshPreview();
+    if (this.mode === "edit" && !gameState.spectator) this.refreshPreview();
   }
 
   openSeenDesign(gameState, catalog, seenKey) {
@@ -1530,7 +1551,25 @@ export class DesignerController {
     const mobTab2Label = inspected ? "Inspect" : "Configure";
     const mobTab3Label = inspected ? "Specs" : "Preview";
 
-    this.bodyEl.innerHTML = `
+    const readOnly = Boolean(this.gameState?.spectator);
+    const isOmni = Boolean(this.rawGameState?.spectator_omniscient);
+    const specBarHtml = isOmni
+      ? `<div class="spectator-emp-bar" style="grid-column:1 / -1;margin-bottom:0;">
+          <span class="badge badge-spectate">OMNISCIENT</span>
+          <div class="quick-list">
+            ${(this.rawGameState.spectator_empires || [])
+              .map(
+                (e) =>
+                  `<button type="button" class="quick-chip ${e.id === emp.id ? "active" : ""}" data-spec-modal-emp="${e.id}"><span class="victory-emp-dot" style="background:${empireColor(e.id)};display:inline-block;margin-right:4px;"></span>${escHtml(e.name)}</button>`
+              )
+              .join("")}
+          </div>
+        </div>`
+      : readOnly
+        ? `<div class="spectator-emp-bar" style="grid-column:1 / -1;margin-bottom:0;"><span class="badge badge-spectate">SPECTATING</span><span class="muted small-note">Read-only Blueprint Viewer</span></div>`
+        : "";
+
+    this.bodyEl.innerHTML = `${specBarHtml}
       <div class="des-mobile-tabs" role="tablist">
         <button type="button" role="tab" aria-selected="${this.mobileTab === "blueprints"}" class="btn btn-sm ${this.mobileTab === "blueprints" ? "btn-primary" : ""}" data-des-mob-tab="blueprints">Blueprints (${emp.designs.length})</button>
         <button type="button" role="tab" aria-selected="${this.mobileTab === "editor"}" class="btn btn-sm ${this.mobileTab === "editor" ? "btn-primary" : ""}" data-des-mob-tab="editor">${mobTab2Label}</button>
@@ -1564,6 +1603,22 @@ export class DesignerController {
     this.renderStatsColumn(usage);
     this.updateMobileFooter();
     this.restoreRenderState(savedState, resetScroll);
+
+    this.bodyEl.querySelectorAll("[data-spec-modal-emp]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        this.callbacks.onSelectSpectatorFocusEmpire?.(Number(btn.dataset.specModalEmp));
+      })
+    );
+    if (readOnly) {
+      this.bodyEl
+        .querySelectorAll(
+          "#btn-des-new, #btn-des-save, #btn-des-clone, #btn-des-delete, #btn-mob-save-design, [data-del-did], [data-clone-did], [data-clone-seen]"
+        )
+        .forEach((el) => {
+          el.classList.add("hidden");
+          el.disabled = true;
+        });
+    }
 
     this.bodyEl.querySelectorAll("[data-des-mob-tab]").forEach((btn) =>
       btn.addEventListener("click", () => {

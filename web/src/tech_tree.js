@@ -1,4 +1,5 @@
 import {
+  buildOmniscientFocusedGameState,
   componentStatsSummary,
   effectiveNextResearch,
   escHtml,
@@ -6,6 +7,7 @@ import {
   traitReqLabels,
   traitReqStatus,
 } from "./api.js";
+import { empireColor } from "./starmap.js";
 
 const TECH_FIELDS = [
   "Energy",
@@ -49,10 +51,32 @@ export class TechTreeController {
   }
 
   render() {
-    const gs = this.gameState;
+    const rawGs = this.gameState;
     const cat = this.catalog;
-    if (!gs?.view || !cat) return;
+    if (!rawGs?.view || !cat) return;
+    const readOnly = Boolean(rawGs.spectator);
+    const isOmni = Boolean(rawGs.spectator_omniscient);
+    const focusEid = isOmni
+      ? this.callbacks.getSpectatorFocusEmpireId?.() ?? rawGs.spectator_empires?.[0]?.id
+      : rawGs.human_empire_id;
+    const gs = isOmni ? buildOmniscientFocusedGameState(rawGs, focusEid) : rawGs;
     const prevScroll = this.bodyEl.scrollTop;
+
+    const specBarHtml = isOmni
+      ? `<div class="spectator-emp-bar">
+          <span class="badge badge-spectate">OMNISCIENT</span>
+          <div class="quick-list">
+            ${(rawGs.spectator_empires || [])
+              .map(
+                (e) =>
+                  `<button type="button" class="quick-chip ${e.id === gs.view.empire.id ? "active" : ""}" data-spec-modal-emp="${e.id}"><span class="victory-emp-dot" style="background:${empireColor(e.id)};display:inline-block;margin-right:4px;"></span>${escHtml(e.name)}</button>`
+              )
+              .join("")}
+          </div>
+        </div>`
+      : readOnly
+        ? `<div class="spectator-emp-bar"><span class="badge badge-spectate">SPECTATING</span><span class="muted small-note">Read-only Empire Tech Tree</span></div>`
+        : "";
 
     const emp = gs.view.empire;
     const activeField = gs.staged_orders?.research_field || emp.research_field;
@@ -93,7 +117,9 @@ export class TechTreeController {
           ${
             isFocus
               ? `<span class="badge badge-ok">Active Focus</span>`
-              : `<button class="btn btn-sm" data-focus-field="${f}">Focus</button>`
+              : readOnly
+                ? ""
+                : `<button class="btn btn-sm" data-focus-field="${f}">Focus</button>`
           }
         </div>
         <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:var(--accent);"></div></div>
@@ -206,7 +232,7 @@ export class TechTreeController {
       )
       .join("");
 
-    this.bodyEl.innerHTML = `
+    this.bodyEl.innerHTML = `${specBarHtml}
       <div class="panel-box">
         <div class="row-between" style="flex-wrap:wrap;gap:10px;">
           <div style="flex:1;min-width:260px;">
@@ -259,42 +285,58 @@ export class TechTreeController {
       </div>
     `;
 
-    this.bodyEl.querySelector("#tt-focus-field")?.addEventListener("change", (e) => {
-      this.callbacks.updateOrders((o) => {
-        o.research_field = e.target.value;
-      });
-    });
-    this.bodyEl.querySelector("#tt-tax-pct")?.addEventListener("change", (e) => {
-      const val = Math.max(0, Math.min(100, Number(e.target.value || 0)));
-      this.callbacks.updateOrders((o) => {
-        o.research_pct = val;
-      });
-    });
-    this.bodyEl.querySelector("#tt-next-policy")?.addEventListener("change", (e) => {
-      const v = e.target.value;
-      const policy = v.startsWith("Field:") ? { Field: v.slice(6) } : v;
-      this.callbacks.updateOrders((o) => {
-        o.next_research = policy;
-      });
-    });
-    this.bodyEl.querySelectorAll("[data-focus-field]").forEach((btn) =>
+    this.bodyEl.querySelectorAll("[data-spec-modal-emp]").forEach((btn) =>
       btn.addEventListener("click", () => {
-        const f = btn.dataset.focusField;
-        this.callbacks.updateOrders((o) => {
-          o.research_field = f;
-        });
+        this.callbacks.onSelectSpectatorFocusEmpire?.(Number(btn.dataset.specModalEmp));
       })
     );
-    this.bodyEl.querySelectorAll("[data-target-field]").forEach((btn) =>
-      btn.addEventListener("click", () => {
-        const f = btn.dataset.targetField;
-        if (!f) return;
-        this.callbacks.updateOrders((o) => {
-          o.research_field = f;
+    if (readOnly) {
+      this.bodyEl
+        .querySelectorAll("#tt-focus-field, #tt-tax-pct, #tt-next-policy")
+        .forEach((el) => {
+          el.disabled = true;
         });
-        this.callbacks.onToast?.(`Research focus set to ${f}!`);
-      })
-    );
+      this.bodyEl.querySelectorAll("[data-target-field]").forEach((btn) => {
+        btn.disabled = true;
+      });
+    } else {
+      this.bodyEl.querySelector("#tt-focus-field")?.addEventListener("change", (e) => {
+        this.callbacks.updateOrders((o) => {
+          o.research_field = e.target.value;
+        });
+      });
+      this.bodyEl.querySelector("#tt-tax-pct")?.addEventListener("change", (e) => {
+        const val = Math.max(0, Math.min(100, Number(e.target.value || 0)));
+        this.callbacks.updateOrders((o) => {
+          o.research_pct = val;
+        });
+      });
+      this.bodyEl.querySelector("#tt-next-policy")?.addEventListener("change", (e) => {
+        const v = e.target.value;
+        const policy = v.startsWith("Field:") ? { Field: v.slice(6) } : v;
+        this.callbacks.updateOrders((o) => {
+          o.next_research = policy;
+        });
+      });
+      this.bodyEl.querySelectorAll("[data-focus-field]").forEach((btn) =>
+        btn.addEventListener("click", () => {
+          const f = btn.dataset.focusField;
+          this.callbacks.updateOrders((o) => {
+            o.research_field = f;
+          });
+        })
+      );
+      this.bodyEl.querySelectorAll("[data-target-field]").forEach((btn) =>
+        btn.addEventListener("click", () => {
+          const f = btn.dataset.targetField;
+          if (!f) return;
+          this.callbacks.updateOrders((o) => {
+            o.research_field = f;
+          });
+          this.callbacks.onToast?.(`Research focus set to ${f}!`);
+        })
+      );
+    }
     this.bodyEl.querySelector("#tt-hide-gated")?.addEventListener("change", (e) => {
       this.hideRaceGated = Boolean(e.target.checked);
       this.render();

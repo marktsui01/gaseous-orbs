@@ -14,6 +14,7 @@
         <button id="btn-games-modal" class="btn btn-secondary" title="New / Load / Save Game">
           <span id="hud-game-name">No Sector Loaded</span> ▾
         </button>
+        <span id="hud-public-badge" class="badge badge-info hidden" title="This sector is publicly viewable in Spectator Mode">Public</span>
         <div id="hud-stat-year" class="hud-stat hud-year-ctrl">
           <button id="btn-turn-prev" class="btn-year-step" type="button" title="Step back 1 turn (non-destructive)">◀</button>
           <button id="btn-timeline-toggle" class="btn-timeline-toggle" type="button" title="Timeline, Replay &amp; Branches">
@@ -43,12 +44,22 @@
       </div>
 
       <div class="hud-center">
-        <div class="research-hud" title="Research Tax % of colony gross resources; unspent planet resources also spill into Research">
+        <div id="hud-research-box" class="research-hud" title="Research Tax % of colony gross resources; unspent planet resources also spill into Research">
           <label for="hud-research-field" class="lbl">Tech</label>
           <select id="hud-research-field" class="input-sm"></select>
           <input id="hud-research-pct" type="range" min="0" max="100" step="5" value="25" aria-label="Research Tax Percentage" />
           <span id="hud-research-pct-val" class="mono">25%</span>
           <span id="hud-research-progress" class="mono muted" title="Field RP / Next Level Cost (Est. RP/yr)">0 / 90</span>
+        </div>
+        <div id="hud-spectator-box" class="spectator-hud hidden">
+          <span class="badge badge-spectate">SPECTATING</span>
+          <label for="hud-spectator-pov" class="lbl">POV</label>
+          <select id="hud-spectator-pov" class="input-sm" aria-label="Spectator Perspective"></select>
+          <label id="hud-spectator-follow-wrap" class="spectator-follow-toggle hidden" title="Auto-advance to new turns as players resolve them">
+            <input id="hud-spectator-follow" type="checkbox" />
+            <span>Follow Live</span>
+          </label>
+          <button id="btn-spectator-copy-link" class="btn btn-secondary btn-sm" type="button" title="Copy shareable spectate link">Copy Link</button>
         </div>
       </div>
 
@@ -78,6 +89,8 @@
         <button id="btn-end-turn" class="btn btn-primary" title="Submit Orders &amp; Advance Year (Space)">
           End Turn ▶
         </button>
+        <button id="btn-spectator-scores" class="btn btn-secondary hidden" type="button" title="Galactic Score &amp; Power Graphs (F10)">Scores</button>
+        <button id="btn-spectator-exit" class="btn btn-primary hidden" type="button" title="Exit Spectator Mode">Exit</button>
       </div>
     </header>
 
@@ -125,6 +138,17 @@
         <div id="mobile-plot-banner" class="mobile-plot-banner hidden mobile-only">
           <span id="mobile-plot-label">Tap stars or space to plot waypoint</span>
           <button id="btn-mobile-plot-done" class="btn btn-sm btn-primary">Done</button>
+        </div>
+
+        <div id="mobile-spectator-bar" class="mobile-spectator-bar hidden mobile-only">
+          <span class="badge badge-spectate">LIVE</span>
+          <select id="mob-bar-spectator-pov" class="input-sm" aria-label="Mobile Spectator Perspective"></select>
+          <button id="btn-mob-bar-spectator-exit" class="btn btn-sm btn-secondary" type="button">Exit</button>
+        </div>
+
+        <div id="spectator-new-turn-banner" class="spectator-new-turn-banner hidden">
+          <span id="spectator-new-turn-text">New turn available</span>
+          <button id="btn-spectator-jump-live" class="btn btn-sm btn-primary" type="button">Jump to Latest</button>
         </div>
 
         <div id="past-turn-banner" class="past-turn-banner hidden">
@@ -190,7 +214,10 @@
       <div class="modal-body">
         <div class="panel-box">
           <div class="row-between" style="margin-bottom:6px;">
-            <h3 style="margin:0;">Empire Status</h3>
+            <div class="row-actions" style="gap:6px;">
+              <h3 style="margin:0;">Empire Status</h3>
+              <span id="mob-public-badge" class="badge badge-info hidden">Public</span>
+            </div>
             <span id="mob-sync-status" class="sync-pill">Ready</span>
           </div>
           <div id="mob-stats-grid" class="stat-grid"></div>
@@ -203,7 +230,24 @@
             <button id="btn-mob-force-turn" class="btn btn-danger btn-sm hidden" type="button">Force Generate</button>
           </div>
         </div>
-        <div class="panel-box">
+        <div id="mob-spectator-controls" class="panel-box hidden">
+          <h3>Spectator Mode</h3>
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <label class="row-between" style="gap:8px;font-size:13px;">
+              <span>Perspective</span>
+              <select id="mob-menu-spectator-pov" class="input-sm" style="flex:1;max-width:220px;" aria-label="Menu Spectator Perspective"></select>
+            </label>
+            <label id="mob-spectator-follow-wrap" class="rw-inline-check hidden">
+              <input id="mob-spectator-follow" type="checkbox" />
+              Follow Live (auto-advance on new turn)
+            </label>
+            <div class="row-actions" style="gap:8px;">
+              <button id="btn-mob-spectator-copy-link" class="btn btn-secondary btn-sm" type="button">Copy Spectate Link</button>
+              <button id="btn-mob-spectator-exit" class="btn btn-primary btn-sm" type="button">Exit Spectate</button>
+            </div>
+          </div>
+        </div>
+        <div id="mob-research-box" class="panel-box">
           <h3>Research Allocation</h3>
           <div style="display:flex;flex-direction:column;gap:8px;">
             <select id="mob-research-field" aria-label="Mobile Research Field"></select>
@@ -255,93 +299,129 @@
           <span id="games-account-label" class="muted">Signed in as: —</span>
           <button id="btn-games-switch-account" class="btn btn-sm btn-secondary" type="button">Switch / Token</button>
         </div>
-        <div class="panel-box">
-          <h3>Create New Sector</h3>
-          <div class="form-grid">
-            <label>Sector Name
-              <input id="new-game-name" type="text" placeholder="e.g. Orion Frontier" />
-            </label>
-            <label>Seed (blank = random)
-              <input id="new-game-seed" type="number" placeholder="e.g. 42" />
-            </label>
-            <label>Universe Size
-              <select id="new-game-size">
-                <option value="tiny">Tiny (400 &times; 400 ly)</option>
-                <option value="small" selected>Small (800 &times; 800 ly)</option>
-                <option value="medium">Medium (1200 &times; 1200 ly)</option>
-                <option value="large">Large (1600 &times; 1600 ly)</option>
-                <option value="huge">Huge (2000 &times; 2000 ly)</option>
-              </select>
-            </label>
-            <label>Density
-              <select id="new-game-density">
-                <option value="sparse">Sparse</option>
-                <option value="normal" selected>Normal</option>
-                <option value="dense">Dense</option>
-                <option value="packed">Packed (up to 960)</option>
-              </select>
-            </label>
-            <label>Planet Names
-              <select id="new-game-name-theme">
-                <option value="astronomical" selected>Astronomical</option>
-                <option value="sci_fi_survey">Sci-Fi Survey</option>
-                <option value="whimsical">Whimsical</option>
-              </select>
-            </label>
-            <label>Planets
-              <input id="new-game-planets" type="number" min="12" max="1000" value="96" />
-            </label>
-            <label>Empires
-              <input id="new-game-empires" type="number" min="2" max="16" value="2" />
-            </label>
-            <label>AI Difficulty
-              <select id="new-game-ai-difficulty">
-                <option value="passive">Passive (Sandbox)</option>
-                <option value="easy">Easy</option>
-                <option value="standard" selected>Standard</option>
-                <option value="hard">Hard</option>
-                <option value="expert">Expert</option>
-              </select>
-            </label>
-          </div>
-          <div class="row-actions" style="flex-wrap:wrap;gap:8px;">
-            <button id="btn-create-game" class="btn btn-primary">Launch New Game</button>
-            <button id="btn-create-mp-lobby" class="btn btn-secondary" type="button" title="Configure custom solo or multiplayer seats, teams, AI races, and AI strategies">Custom Game / Multiplayer</button>
-            <span id="new-game-ap-warn" class="muted small-note"></span>
-          </div>
+
+        <div id="games-modal-tabs" class="games-modal-tabs" role="tablist" aria-label="Sector Views">
+          <button type="button" class="quick-chip active" role="tab" aria-selected="true" data-games-tab="my">My Games</button>
+          <button type="button" class="quick-chip" role="tab" aria-selected="false" data-games-tab="new">New Sector</button>
+          <button type="button" class="quick-chip" role="tab" aria-selected="false" data-games-tab="public">Public Games</button>
         </div>
 
-        <div class="panel-box">
-          <div class="row-between" style="gap:8px;flex-wrap:wrap;">
-            <h3 style="margin:0;">Join Multiplayer Lobby</h3>
-            <div class="row-actions" style="gap:6px;flex-wrap:wrap;">
-              <input id="join-invite-code" type="text" maxlength="16" placeholder="Invite code (e.g. AB12CD34)" autocomplete="off" style="width:190px;text-transform:uppercase;" />
-              <button id="btn-join-lobby" class="btn btn-primary btn-sm" type="button">Join by Code</button>
+        <div id="games-tab-my" class="games-tab-panel">
+          <div class="panel-box">
+            <div class="row-between" style="gap:8px;flex-wrap:wrap;">
+              <h3 style="margin:0;">Join Multiplayer Lobby</h3>
+              <div class="row-actions" style="gap:6px;flex-wrap:wrap;">
+                <input id="join-invite-code" type="text" maxlength="16" placeholder="Invite code (e.g. AB12CD34)" autocomplete="off" style="width:190px;text-transform:uppercase;" />
+                <button id="btn-join-lobby" class="btn btn-primary btn-sm" type="button">Join by Code</button>
+              </div>
             </div>
           </div>
+
+          <div class="panel-box">
+            <div class="row-between" style="gap:8px;flex-wrap:wrap;">
+              <h3>Saved Games</h3>
+              <div class="row-actions">
+                <button id="btn-export-game" class="btn btn-secondary btn-sm">Export Current JSON</button>
+                <label class="btn btn-secondary btn-sm file-btn">
+                  Import JSON
+                  <input id="input-import-game" type="file" accept=".json,application/json" hidden />
+                </label>
+              </div>
+            </div>
+            <div id="saved-games-list" class="saved-games-list"></div>
+          </div>
         </div>
 
-        <div id="games-race-wizard-host">
-          <div id="race-wizard-root" class="panel-box"></div>
-        </div>
-
-        <div class="panel-box">
-          <h3>Milestone Playthrough Scenarios</h3>
-          <div id="scenarios-list" class="saved-games-list"></div>
-        </div>
-
-        <div class="panel-box">
-          <div class="row-between">
-            <h3>Saved Games</h3>
-            <div class="row-actions">
-              <button id="btn-export-game" class="btn btn-secondary btn-sm">Export Current JSON</button>
-              <label class="btn btn-secondary btn-sm file-btn">
-                Import JSON
-                <input id="input-import-game" type="file" accept=".json,application/json" hidden />
+        <div id="games-tab-new" class="games-tab-panel hidden">
+          <div class="panel-box">
+            <h3>Create New Sector</h3>
+            <div class="form-grid">
+              <label>Sector Name
+                <input id="new-game-name" type="text" placeholder="e.g. Orion Frontier" />
+              </label>
+              <label>Seed (blank = random)
+                <input id="new-game-seed" type="number" placeholder="e.g. 42" />
+              </label>
+              <label>Universe Size
+                <select id="new-game-size">
+                  <option value="tiny">Tiny (400 &times; 400 ly)</option>
+                  <option value="small" selected>Small (800 &times; 800 ly)</option>
+                  <option value="medium">Medium (1200 &times; 1200 ly)</option>
+                  <option value="large">Large (1600 &times; 1600 ly)</option>
+                  <option value="huge">Huge (2000 &times; 2000 ly)</option>
+                </select>
+              </label>
+              <label>Density
+                <select id="new-game-density">
+                  <option value="sparse">Sparse</option>
+                  <option value="normal" selected>Normal</option>
+                  <option value="dense">Dense</option>
+                  <option value="packed">Packed (up to 960)</option>
+                </select>
+              </label>
+              <label>Planet Names
+                <select id="new-game-name-theme">
+                  <option value="astronomical" selected>Astronomical</option>
+                  <option value="sci_fi_survey">Sci-Fi Survey</option>
+                  <option value="whimsical">Whimsical</option>
+                </select>
+              </label>
+              <label>Planets
+                <input id="new-game-planets" type="number" min="12" max="1000" value="96" />
+              </label>
+              <label>Empires
+                <input id="new-game-empires" type="number" min="2" max="16" value="2" />
+              </label>
+              <label>AI Difficulty
+                <select id="new-game-ai-difficulty">
+                  <option value="passive">Passive (Sandbox)</option>
+                  <option value="easy">Easy</option>
+                  <option value="standard" selected>Standard</option>
+                  <option value="hard">Hard</option>
+                  <option value="expert">Expert</option>
+                </select>
               </label>
             </div>
+            <label class="rw-inline-check lobby-map-check" style="margin-bottom:8px;">
+              <input id="new-game-public-spectate" type="checkbox" checked />
+              Allow Public Spectating (resolved turns visible to guests)
+            </label>
+            <div class="row-actions" style="flex-wrap:wrap;gap:8px;">
+              <button id="btn-create-game" class="btn btn-primary">Launch New Game</button>
+              <button id="btn-create-mp-lobby" class="btn btn-secondary" type="button" title="Configure custom solo or multiplayer seats, teams, AI races, and AI strategies">Custom Game / Multiplayer</button>
+              <span id="new-game-ap-warn" class="muted small-note"></span>
+            </div>
           </div>
-          <div id="saved-games-list" class="saved-games-list"></div>
+
+          <div id="games-race-wizard-host">
+            <div id="race-wizard-root" class="panel-box"></div>
+          </div>
+
+          <div class="panel-box">
+            <h3>Milestone Playthrough Scenarios</h3>
+            <div id="scenarios-list" class="saved-games-list"></div>
+          </div>
+        </div>
+
+        <div id="games-tab-public" class="games-tab-panel hidden">
+          <div class="panel-box">
+            <div class="row-between" style="gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+              <div class="row-actions" style="gap:10px;flex-wrap:wrap;">
+                <div class="quick-list" role="group" aria-label="Filter by Status">
+                  <button type="button" class="quick-chip active" data-pub-status="all">All</button>
+                  <button type="button" class="quick-chip" data-pub-status="active">Ongoing</button>
+                  <button type="button" class="quick-chip" data-pub-status="finished">Finished</button>
+                </div>
+                <div class="quick-list" role="group" aria-label="Filter by Type">
+                  <button type="button" class="quick-chip active" data-pub-type="all">All Types</button>
+                  <button type="button" class="quick-chip" data-pub-type="multi">Multiplayer</button>
+                  <button type="button" class="quick-chip" data-pub-type="solo">Solo vs AI</button>
+                </div>
+              </div>
+              <button id="btn-refresh-public-games" class="btn btn-secondary btn-sm" type="button">Refresh</button>
+            </div>
+            <div id="public-games-list" class="saved-games-list"></div>
+          </div>
         </div>
       </div>
     </div>
@@ -492,6 +572,11 @@
             <button id="btn-auth-continue" class="btn btn-primary" type="button">Continue to Game</button>
           </div>
         </div>
+
+        <div class="panel-box row-between" style="gap:8px;flex-wrap:wrap;">
+          <span class="muted small-note">Just browsing? Watch ongoing or finished public matches without an account.</span>
+          <button id="btn-auth-watch-public" class="btn btn-secondary btn-sm" type="button">Watch Public Games (Guest)</button>
+        </div>
       </div>
     </div>
   </div>
@@ -599,6 +684,10 @@
             <label class="rw-inline-check lobby-map-check">
               <input id="lobby-cfg-public-scores" type="checkbox" />
               Public Scores (Galactic Graphs)
+            </label>
+            <label class="rw-inline-check lobby-map-check">
+              <input id="lobby-cfg-public-spectate" type="checkbox" checked />
+              Allow Public Spectating (resolved turns visible to guests)
             </label>
           </div>
         </div>

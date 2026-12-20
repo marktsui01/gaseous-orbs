@@ -2,6 +2,7 @@ import {
   api,
   armTwoClickConfirm,
   buildTimelineNavigation,
+  canTogglePublicSpectate,
   chartIconSvg,
   computePreTurnAlerts,
   computeTimelineSparklineBars,
@@ -18,10 +19,12 @@ import {
   isTeammate,
   lastGameStorageKey,
   loadSavedAccounts,
+  parseSpectateGameIdFromSearch,
   removeSavedAccount,
   resolveBattleLocationTarget,
   resolveLogEntryTarget,
   setActiveAuthToken,
+  spectateShareUrl,
   upsertSavedAccount,
 } from "./api.js";
 import { DesignerController } from "./designer.js";
@@ -140,10 +143,54 @@ const state = {
   lobbyQueue: Promise.resolve(),
   mpPollTimer: null,
   mpPollBusy: false,
+  gamesModalTab: "my",
+  renamingGameId: null,
+  publicFilterStatus: "all",
+  publicFilterType: "all",
+  publicGamesLoading: false,
+  spectatorGameId: null,
+  spectatorPov: "omniscient",
+  spectatorFocusEmpireId: 1,
+  spectatorListFilter: "all",
+  spectatorFollowLive: false,
+  spectatorPollTimer: null,
+  spectatorPollBusy: false,
+  spectatorPendingLatest: null,
 };
 
 const els = {
   hudGameName: document.getElementById("hud-game-name"),
+  hudPublicBadge: document.getElementById("hud-public-badge"),
+  mobPublicBadge: document.getElementById("mob-public-badge"),
+  hudResearchBox: document.getElementById("hud-research-box"),
+  hudSpectatorBox: document.getElementById("hud-spectator-box"),
+  hudSpectatorPov: document.getElementById("hud-spectator-pov"),
+  hudSpectatorFollowWrap: document.getElementById("hud-spectator-follow-wrap"),
+  hudSpectatorFollow: document.getElementById("hud-spectator-follow"),
+  btnSpectatorCopyLink: document.getElementById("btn-spectator-copy-link"),
+  btnSpectatorScores: document.getElementById("btn-spectator-scores"),
+  btnSpectatorExit: document.getElementById("btn-spectator-exit"),
+  mobileSpectatorBar: document.getElementById("mobile-spectator-bar"),
+  mobBarSpectatorPov: document.getElementById("mob-bar-spectator-pov"),
+  btnMobBarSpectatorExit: document.getElementById("btn-mob-bar-spectator-exit"),
+  spectatorNewTurnBanner: document.getElementById("spectator-new-turn-banner"),
+  spectatorNewTurnText: document.getElementById("spectator-new-turn-text"),
+  btnSpectatorJumpLive: document.getElementById("btn-spectator-jump-live"),
+  mobResearchBox: document.getElementById("mob-research-box"),
+  mobSpectatorControls: document.getElementById("mob-spectator-controls"),
+  mobMenuSpectatorPov: document.getElementById("mob-menu-spectator-pov"),
+  mobSpectatorFollowWrap: document.getElementById("mob-spectator-follow-wrap"),
+  mobSpectatorFollow: document.getElementById("mob-spectator-follow"),
+  btnMobSpectatorCopyLink: document.getElementById("btn-mob-spectator-copy-link"),
+  btnMobSpectatorExit: document.getElementById("btn-mob-spectator-exit"),
+  gamesModalTabs: document.getElementById("games-modal-tabs"),
+  gamesTabMy: document.getElementById("games-tab-my"),
+  gamesTabNew: document.getElementById("games-tab-new"),
+  gamesTabPublic: document.getElementById("games-tab-public"),
+  newGamePublicSpectate: document.getElementById("new-game-public-spectate"),
+  publicGamesList: document.getElementById("public-games-list"),
+  btnRefreshPublicGames: document.getElementById("btn-refresh-public-games"),
+  btnAuthWatchPublic: document.getElementById("btn-auth-watch-public"),
   hudStatYear: document.getElementById("hud-stat-year"),
   hudBranchLbl: document.getElementById("hud-branch-lbl"),
   hudYear: document.getElementById("hud-year"),
@@ -270,6 +317,7 @@ const els = {
   lobbyCfgNameTheme: document.getElementById("lobby-cfg-name-theme"),
   lobbyCfgSeed: document.getElementById("lobby-cfg-seed"),
   lobbyCfgPublicScores: document.getElementById("lobby-cfg-public-scores"),
+  lobbyCfgPublicSpectate: document.getElementById("lobby-cfg-public-spectate"),
   lobbyTeamsSummary: document.getElementById("lobby-teams-summary"),
   btnLobbyAddHuman: document.getElementById("btn-lobby-add-human"),
   btnLobbyAddSeat: document.getElementById("btn-lobby-add-seat"),
@@ -653,7 +701,7 @@ function enqueueOrdersSave(gameId, turnId, payload, seq) {
 }
 
 function updateOrders(mutator) {
-  if (!state.gameState || isServerBusy()) return;
+  if (!state.gameState || isServerBusy() || isSpectating()) return;
   const orders = state.gameState.staged_orders || emptyOrders();
   mutator(orders);
   state.gameState.staged_orders = orders;
@@ -689,6 +737,7 @@ function updateOrders(mutator) {
 }
 
 async function flushPendingOrders() {
+  if (isSpectating()) return;
   if (state.saveTimer && state.gameState) {
     cancelPendingSave();
     const gameId = state.gameState.game_id;
@@ -712,6 +761,7 @@ async function runMutation(fn) {
 }
 
 function plotFleetWaypoint(fleetId, pt) {
+  if (isSpectating()) return;
   const fleet = state.gameState?.view?.owned_fleets?.find((f) => f.id === fleetId);
   if (!fleet) return;
   const curWps =
@@ -778,6 +828,9 @@ const starmap = new StarmapView(
 
 const designer = new DesignerController(document.getElementById("designer-body"), {
   beforeMutate: async () => {
+    if (isSpectating()) {
+      throw new Error("Blueprint editing is disabled in Spectator Mode.");
+    }
     if (isServerBusy()) {
       throw new Error("Another turn or fleet operation is in progress.");
     }
@@ -785,6 +838,11 @@ const designer = new DesignerController(document.getElementById("designer-body")
   },
   onStateUpdated: (nextState) => applyLoadedGame(nextState, true),
   onToast: toast,
+  getSpectatorFocusEmpireId: () => state.spectatorFocusEmpireId,
+  onSelectSpectatorFocusEmpire: (eid) => {
+    state.spectatorFocusEmpireId = eid;
+    if (state.gameState) designer.open(state.gameState, state.catalog);
+  },
 });
 
 const vcrViewer = new VcrViewerController(document.getElementById("vcr-body"));
@@ -835,6 +893,11 @@ let lobbyRaceAutoSave = () => {};
 const techTree = new TechTreeController(document.getElementById("tech-modal-body"), {
   updateOrders,
   onToast: toast,
+  getSpectatorFocusEmpireId: () => state.spectatorFocusEmpireId,
+  onSelectSpectatorFocusEmpire: (eid) => {
+    state.spectatorFocusEmpireId = eid;
+    if (state.gameState) techTree.open(state.gameState, state.catalog);
+  },
 });
 
 const reports = new ReportsController(document.getElementById("reports-modal-body"), {
@@ -854,6 +917,11 @@ const reports = new ReportsController(document.getElementById("reports-modal-bod
   onOpenScores: () => {
     closeModal("modal-reports");
     openVictoryModal();
+  },
+  getSpectatorListFilter: () => state.spectatorListFilter,
+  onSpectatorListFilter: (val) => {
+    state.spectatorListFilter = val;
+    if (state.gameState) renderCurrentInspector();
   },
 });
 
@@ -887,7 +955,13 @@ async function openVictoryModal({ focusVictoryTab = false, branch = null, fullBr
   openModal("modal-victory");
   try {
     const activeBranch = branch || state.preferredBranch || gs.timeline?.branch_name || null;
-    const scoreData = await api.getScoreHistory(gs.game_id, activeBranch, fullBranch);
+    const scoreData = isSpectating()
+      ? await api.getPublicScoreHistory(gs.game_id, {
+          branch: activeBranch,
+          fullBranch,
+          turnId: gs.timeline?.current_turn_id ?? null,
+        })
+      : await api.getScoreHistory(gs.game_id, activeBranch, fullBranch);
     if (state.gameState?.game_id !== gs.game_id) return;
     victoryModal.open(scoreData, { focusVictoryTab, isMultiplayer: gs.mode === "multi" });
   } catch (err) {
@@ -919,7 +993,9 @@ function focusFleet(fleetId, { center = true, openSheetHalf = false } = {}) {
   if (openSheetHalf && isMobileLayout()) setMobileSheet("half");
   starmap.setSelection(state.selection);
   if (center) {
-    const f = state.gameState?.view?.owned_fleets?.find((x) => x.id === fleetId);
+    const f =
+      state.gameState?.view?.owned_fleets?.find((x) => x.id === fleetId) ||
+      state.gameState?.omniscient?.fleets?.find((x) => x.id === fleetId);
     if (f) starmap.centerOn(f.x, f.y);
   }
 }
@@ -1099,7 +1175,11 @@ async function refreshTimelineHistory() {
     return;
   }
   try {
-    const res = await api.getHistory(gid);
+    const res = isSpectating()
+      ? await api.getPublicHistory(gid, {
+          pov: state.spectatorPov === "omniscient" ? null : state.spectatorPov,
+        })
+      : await api.getHistory(gid);
     if (reqSeq !== state.historyReqSeq || state.gameState?.game_id !== gid) return;
     state.historyGameId = gid;
     state.historyNodes = res.nodes || [];
@@ -1109,6 +1189,288 @@ async function refreshTimelineHistory() {
     }
   } catch {
     if (reqSeq === state.historyReqSeq) syncTimelineControls();
+  }
+}
+
+function isSpectating() {
+  return Boolean(state.gameState?.spectator);
+}
+
+function stopSpectatorPolling() {
+  if (state.spectatorPollTimer != null) {
+    clearInterval(state.spectatorPollTimer);
+    state.spectatorPollTimer = null;
+  }
+  state.spectatorPollBusy = false;
+}
+
+function renderSpectatorNewTurnBanner() {
+  const pending = state.spectatorPendingLatest;
+  const show = Boolean(isSpectating() && pending && !state.replayActive);
+  els.spectatorNewTurnBanner?.classList.toggle("hidden", !show);
+  if (show && els.spectatorNewTurnText) {
+    els.spectatorNewTurnText.textContent = `New turn resolved (Yr ${pending.year})`;
+  }
+}
+
+function setSpectateUrlParam(gameId) {
+  try {
+    const url = new URL(window.location.href);
+    if (gameId != null) url.searchParams.set("spectate", String(gameId));
+    else url.searchParams.delete("spectate");
+    window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+  } catch {
+    // ignore restricted history environments
+  }
+}
+
+function startSpectatorPolling() {
+  stopSpectatorPolling();
+  if (!isSpectating() || state.gameState?.status !== "active") return;
+  state.spectatorPollTimer = window.setInterval(() => {
+    pollSpectatorStatus().catch(() => {});
+  }, 8000);
+}
+
+async function pollSpectatorStatus() {
+  if (!isSpectating() || state.spectatorPollBusy) return;
+  if (document.visibilityState !== "visible") return;
+  const gid = state.spectatorGameId || state.gameState?.game_id;
+  if (!gid) return;
+  state.spectatorPollBusy = true;
+  try {
+    const st = await api.getPublicGameStatus(gid);
+    if (!isSpectating() || (state.spectatorGameId || state.gameState?.game_id) !== gid) return;
+    const curTid = state.gameState?.timeline?.current_turn_id ?? 0;
+    if (st.latest_turn_id && st.latest_turn_id !== curTid) {
+      const canAutoAdvance =
+        state.spectatorFollowLive &&
+        !state.replayActive &&
+        !anyModalOpen() &&
+        Boolean(state.gameState?.timeline?.is_leaf);
+      if (canAutoAdvance) {
+        state.spectatorPendingLatest = null;
+        renderSpectatorNewTurnBanner();
+        await checkoutTurnId(st.latest_turn_id, { keepReplay: false });
+        toast(`Live update: Year ${st.year}`);
+      } else {
+        state.spectatorPendingLatest = st;
+        renderSpectatorNewTurnBanner();
+      }
+    }
+    if (st.status === "finished" && state.gameState?.status !== "finished") {
+      state.gameState.status = "finished";
+      stopSpectatorPolling();
+      renderHud();
+    }
+  } catch (err) {
+    if (err?.status === 404) {
+      toast("This sector is no longer publicly viewable.", true);
+      await exitSpectatorMode();
+    }
+  } finally {
+    state.spectatorPollBusy = false;
+  }
+}
+
+async function enterSpectatorMode(
+  gameId,
+  { startReplayFromBeginning = false, pov = "omniscient", turnId = null } = {}
+) {
+  try {
+    try {
+      await flushPendingOrders();
+    } catch {}
+    cancelPendingSave();
+    stopMpPolling();
+    stopLobbyPolling();
+    stopReplay(false);
+    let initialTurnId = turnId;
+    let prefetchedHistory = null;
+    if (startReplayFromBeginning && initialTurnId == null) {
+      prefetchedHistory = await api.getPublicHistory(gameId, {
+        pov: pov === "omniscient" ? null : pov,
+      });
+      initialTurnId = prefetchedHistory?.nodes?.[0]?.id ?? null;
+    }
+    const gs = await api.getPublicGame(gameId, {
+      pov,
+      turnId: initialTurnId,
+    });
+    state.spectatorGameId = Number(gameId);
+    state.spectatorPov = pov;
+    state.spectatorFocusEmpireId = gs.spectator_empires?.[0]?.id ?? 1;
+    state.spectatorListFilter = "all";
+    state.spectatorFollowLive = false;
+    state.spectatorPendingLatest = null;
+    setSpectateUrlParam(gameId);
+    closeModal("modal-auth");
+    closeModal("modal-games");
+    closeModal("modal-lobby");
+    applyLoadedGame(gs, false, { clearLastGame: false });
+    if (prefetchedHistory?.nodes) {
+      state.historyGameId = Number(gameId);
+      state.historyNodes = prefetchedHistory.nodes;
+      syncTimelineControls();
+    }
+    startSpectatorPolling();
+    if (startReplayFromBeginning) {
+      await startReplay(initialTurnId);
+    } else {
+      toast(`Spectating "${gs.name}" (Yr ${gs.game_status.year})`);
+    }
+  } catch (err) {
+    setSpectateUrlParam(null);
+    toast(`Cannot spectate game: ${err.message}`, true);
+    if (!state.authUser && !state.gameState) {
+      openGamesModal("public");
+    }
+  }
+}
+
+async function switchSpectatorPov(nextPov) {
+  if (!isSpectating()) return;
+  const gid = state.spectatorGameId || state.gameState?.game_id;
+  const turnId = state.gameState?.timeline?.current_turn_id ?? null;
+  if (!gid) return;
+  try {
+    const gs = await api.getPublicGame(gid, { pov: nextPov, turnId });
+    state.spectatorPov = nextPov;
+    state.turnReplaysCache.clear();
+    if (nextPov.startsWith("empire:")) {
+      state.spectatorFocusEmpireId = Number(nextPov.slice(7)) || 1;
+    }
+    applyLoadedGame(gs, false, { clearLastGame: false });
+    await refreshTimelineHistory();
+  } catch (err) {
+    toast(`Failed to switch perspective: ${err.message}`, true);
+  }
+}
+
+async function exitSpectatorMode() {
+  stopSpectatorPolling();
+  stopReplay(false);
+  vcrViewer.stop();
+  setSpectateUrlParam(null);
+  state.spectatorGameId = null;
+  state.spectatorPov = "omniscient";
+  state.spectatorPendingLatest = null;
+  state.spectatorFollowLive = false;
+  renderSpectatorNewTurnBanner();
+  if (state.authUser) {
+    try {
+      await loadInitialGameForCurrentUser();
+      return;
+    } catch {}
+  }
+  applyLoadedGame(null, false, { clearLastGame: false });
+  await openGamesModal("public");
+}
+
+function setGamesModalTab(tab) {
+  const valid = tab === "new" || tab === "public" ? tab : "my";
+  state.gamesModalTab = valid;
+  els.gamesModalTabs?.querySelectorAll("[data-games-tab]").forEach((btn) => {
+    const act = btn.dataset.gamesTab === valid;
+    btn.classList.toggle("active", act);
+    btn.setAttribute("aria-selected", String(act));
+  });
+  els.gamesTabMy?.classList.toggle("hidden", valid !== "my");
+  els.gamesTabNew?.classList.toggle("hidden", valid !== "new");
+  els.gamesTabPublic?.classList.toggle("hidden", valid !== "public");
+}
+
+async function openGamesModal(defaultTab = null) {
+  mountRaceWizard(els.gamesRaceWizardHost);
+  syncAuthUi();
+  const nextTab = defaultTab || (state.authUser ? "my" : "public");
+  setGamesModalTab(nextTab);
+  openModal("modal-games");
+  if (nextTab === "public") {
+    await refreshPublicGamesList();
+  }
+  if (state.authUser) {
+    await refreshSavedGamesList();
+  } else if (els.savedGamesList) {
+    els.savedGamesList.innerHTML = `<div class="muted">Sign in to view, create, or manage your saved sectors. Guests can browse the <strong>Public Games</strong> tab anytime!</div>`;
+  }
+}
+
+function formatPublicUpdatedLabel(ts) {
+  if (!ts) return "";
+  const iso = String(ts).includes("T") ? String(ts) : `${String(ts).replace(" ", "T")}Z`;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(ts);
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+async function refreshPublicGamesList() {
+  if (!els.publicGamesList) return;
+  state.publicGamesLoading = true;
+  els.publicGamesList.innerHTML = `<div class="muted">Loading public games...</div>`;
+  try {
+    const list = await api.listPublicGames({
+      status: state.publicFilterStatus,
+      type: state.publicFilterType,
+    });
+    if (!list.length) {
+      els.publicGamesList.innerHTML = `<div class="muted">No public games match the current filters.</div>`;
+      return;
+    }
+    els.publicGamesList.innerHTML = list
+      .map((g) => {
+        const isFinished = g.status === "finished";
+        const statusBadge = isFinished
+          ? `<span class="badge badge-ok">Finished • Yr ${g.year}</span>`
+          : `<span class="badge badge-info">Ongoing • Yr ${g.year}</span>`;
+        const typeBadge =
+          Number(g.human_count || 0) >= 2
+            ? `<span class="badge">Multiplayer (${g.human_count}H)</span>`
+            : `<span class="badge">Solo vs AI</span>`;
+        const players = (g.human_players || []).length
+          ? g.human_players.join(", ")
+          : g.host_username || "Unknown";
+        const updated = formatPublicUpdatedLabel(g.updated_at);
+        return `<div class="public-game-row">
+          <div class="public-game-meta">
+            <div class="public-game-title-line">
+              <strong>${escHtml(g.name)}</strong>
+              ${statusBadge}
+              ${typeBadge}
+            </div>
+            <div class="muted small-note mono">
+              Players: ${escHtml(players)} • ${g.num_empires} empires • ${g.turn_count} turns${updated ? ` • Updated ${escHtml(updated)}` : ""}
+            </div>
+          </div>
+          <div class="row-actions" style="gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm btn-primary" data-pub-spectate="${g.id}">Spectate</button>
+            ${isFinished ? `<button type="button" class="btn btn-sm btn-secondary" data-pub-replay="${g.id}">▶ Replay</button>` : ""}
+            <button type="button" class="btn btn-sm btn-secondary" data-pub-copy="${g.id}">Copy Link</button>
+          </div>
+        </div>`;
+      })
+      .join("");
+
+    els.publicGamesList.querySelectorAll("[data-pub-spectate]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        enterSpectatorMode(Number(btn.dataset.pubSpectate));
+      })
+    );
+    els.publicGamesList.querySelectorAll("[data-pub-replay]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        enterSpectatorMode(Number(btn.dataset.pubReplay), { startReplayFromBeginning: true });
+      })
+    );
+    els.publicGamesList.querySelectorAll("[data-pub-copy]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const url = spectateShareUrl(Number(btn.dataset.pubCopy), window.location.origin);
+        copyTextWithFeedback(url, btn);
+      })
+    );
+  } catch (err) {
+    els.publicGamesList.innerHTML = `<div class="muted">Failed to load public games: ${escHtml(err.message)}</div>`;
+  } finally {
+    state.publicGamesLoading = false;
   }
 }
 
@@ -1130,7 +1492,8 @@ function syncTimelineControls() {
     renderMpHud();
     return;
   }
-  const isMp = gs.mode === "multi";
+  const isSpec = isSpectating();
+  const isMp = gs.mode === "multi" && !isSpec;
   const tl = gs.timeline;
   const nav = getTimelineNav();
   const busy = state.resolvingTurn || state.checkingOut;
@@ -1149,24 +1512,28 @@ function syncTimelineControls() {
     els.hudBranchLbl.textContent = bName === "Main" ? "Year" : bName.slice(0, 12);
     els.hudBranchLbl.title = `Active timeline branch: ${bName}`;
   }
-  const isPast = !isMp && (tl ? !tl.is_leaf : false);
+  const isPast = !isMp && !isSpec && (tl ? !tl.is_leaf : false);
   els.hudStatYear?.classList.toggle("past-mode", isPast);
   if (els.btnEndTurn) {
-    if (isMp) {
-      const sub = Boolean(gs.viewer_submitted);
-      els.btnEndTurn.textContent = sub ? "Submitted ✓" : "Submit Turn";
-      els.btnEndTurn.classList.toggle("btn-submitted", sub);
-      els.btnEndTurn.title = sub
-        ? "Orders submitted — click to unsubmit before turn resolves"
-        : "Submit Orders & Mark Turn Ready (Space)";
-    } else {
-      els.btnEndTurn.classList.remove("btn-submitted");
-      els.btnEndTurn.textContent = isPast ? "Fork Turn +" : "End Turn ▶";
-      els.btnEndTurn.title = isPast
-        ? "Resolve turn from this past year as a new non-destructive fork"
-        : "Submit Orders & Advance Year (Space)";
+    els.btnEndTurn.classList.toggle("hidden", isSpec);
+    if (!isSpec) {
+      if (isMp) {
+        const sub = Boolean(gs.viewer_submitted);
+        els.btnEndTurn.textContent = sub ? "Submitted ✓" : "Submit Turn";
+        els.btnEndTurn.classList.toggle("btn-submitted", sub);
+        els.btnEndTurn.title = sub
+          ? "Orders submitted — click to unsubmit before turn resolves"
+          : "Submit Orders & Mark Turn Ready (Space)";
+      } else {
+        els.btnEndTurn.classList.remove("btn-submitted");
+        els.btnEndTurn.textContent = isPast ? "Fork Turn +" : "End Turn ▶";
+        els.btnEndTurn.title = isPast
+          ? "Resolve turn from this past year as a new non-destructive fork"
+          : "Submit Orders & Advance Year (Space)";
+      }
     }
   }
+  renderSpectatorNewTurnBanner();
   if (els.pastTurnBanner) {
     const showBanner = isPast && !state.replayActive;
     els.pastTurnBanner.classList.toggle("hidden", !showBanner);
@@ -1203,17 +1570,28 @@ async function checkoutTurnId(turnId, { keepReplay = false, keepBranch = null } 
   syncTimelineControls();
   setSync("Loading turn...", "dirty");
   try {
-    if (gs.timeline?.is_leaf) {
-      try {
-        await flushPendingOrders();
-      } catch {
-        // Proceed with checkout even if leaf flush fails
+    const isSpec = isSpectating();
+    if (!isSpec) {
+      if (gs.timeline?.is_leaf) {
+        try {
+          await flushPendingOrders();
+        } catch {
+          // Proceed with checkout even if leaf flush fails
+        }
+      } else {
+        cancelPendingSave();
+        await state.saveChain.catch(() => {});
       }
-    } else {
-      cancelPendingSave();
-      await state.saveChain.catch(() => {});
     }
-    const nextState = await api.checkoutTurn(gs.game_id, turnId);
+    const nextState = isSpec
+      ? await api.getPublicGame(gs.game_id, {
+          turnId,
+          pov: state.spectatorPov,
+        })
+      : await api.checkoutTurn(gs.game_id, turnId);
+    if (isSpec && nextState.timeline?.is_leaf) {
+      state.spectatorPendingLatest = null;
+    }
     if (!keepBranch && nextState.timeline?.branch_name) {
       const navAfter = buildTimelineNavigation(
         state.historyNodes,
@@ -1224,7 +1602,7 @@ async function checkoutTurnId(turnId, { keepReplay = false, keepBranch = null } 
         state.preferredBranch = nextState.timeline.branch_name;
       }
     }
-    applyLoadedGame(nextState, true);
+    applyLoadedGame(nextState, true, { clearLastGame: false });
   } catch (err) {
     if (state.replayActive) stopReplay();
     setSync("Error", "error");
@@ -1254,7 +1632,11 @@ async function openHistoricalTurnVcr(turnId, replayIndex = 0) {
     if (state.loadingTurnVcrKey === cacheKey) return;
     state.loadingTurnVcrKey = cacheKey;
     try {
-      const res = await api.getTurnReplays(gs.game_id, turnId);
+      const res = isSpectating()
+        ? await api.getPublicTurnReplays(gs.game_id, turnId, {
+            pov: state.spectatorPov === "omniscient" ? null : state.spectatorPov,
+          })
+        : await api.getTurnReplays(gs.game_id, turnId);
       replays = res.replays || [];
       state.turnReplaysCache.set(cacheKey, replays);
     } catch (err) {
@@ -1276,7 +1658,8 @@ function renderTimelineModal() {
   const body = els.timelineModalBody;
   const gs = state.gameState;
   if (!body || !gs) return;
-  const isMp = gs.mode === "multi";
+  const isSpec = isSpectating();
+  const isMp = gs.mode === "multi" && !isSpec;
   const prevNodesScroll = body.querySelector(".timeline-nodes-list")?.scrollTop ?? null;
   const nav = getTimelineNav();
   const path = nav.branchPath || [];
@@ -1337,7 +1720,11 @@ function renderTimelineModal() {
           : "Original timeline";
       const renameBlock = isMp
         ? `<span class="badge">Locked</span>`
-        : state.renamingBranch === b.name
+        : isSpec
+          ? `<span class="row-actions" style="gap:4px;">
+              <button type="button" class="btn btn-sm ${isActive ? "btn-primary" : ""}" data-switch-branch="${escHtml(b.name)}" data-branch-tip="${b.latestTurnId}">${isActive ? "Active" : "Switch"}</button>
+            </span>`
+          : state.renamingBranch === b.name
           ? `<span class="row-actions" style="gap:4px;">
               <input id="rename-branch-input" type="text" value="${escHtml(b.name)}" maxlength="48" class="input-sm" style="width:130px;" />
               <button type="button" class="btn btn-sm btn-primary" data-save-branch="${escHtml(b.name)}">Save</button>
@@ -1652,8 +2039,45 @@ function renderHud() {
   const emp = gs.view.empire;
   const st = gs.game_status;
 
+  const isSpec = Boolean(gs.spectator);
   els.hudGameName.textContent = gs.name;
   els.hudGameName.title = gs.name;
+  const showPubBadge = !isSpec && Boolean(gs.public_spectate);
+  els.hudPublicBadge?.classList.toggle("hidden", !showPubBadge);
+  els.mobPublicBadge?.classList.toggle("hidden", !showPubBadge);
+
+  els.hudResearchBox?.classList.toggle("hidden", isSpec);
+  els.hudSpectatorBox?.classList.toggle("hidden", !isSpec);
+  els.btnSpectatorScores?.classList.toggle("hidden", !isSpec);
+  els.btnSpectatorExit?.classList.toggle("hidden", !isSpec);
+  els.mobileSpectatorBar?.classList.toggle("hidden", !isSpec);
+  els.mobResearchBox?.classList.toggle("hidden", isSpec);
+  els.mobSpectatorControls?.classList.toggle("hidden", !isSpec);
+  if (isSpec) {
+    const povOptions = [
+      `<option value="omniscient">Omniscient (All Empires)</option>`,
+      ...(gs.spectator_empires || []).map(
+        (e) =>
+          `<option value="empire:${e.id}">E${e.id}: ${escHtml(e.name)} (${escHtml(e.prt_label)})</option>`
+      ),
+    ].join("");
+    const curPov = state.spectatorPov || "omniscient";
+    for (const sel of [els.hudSpectatorPov, els.mobBarSpectatorPov, els.mobMenuSpectatorPov]) {
+      if (!sel) continue;
+      if (sel.innerHTML !== povOptions) sel.innerHTML = povOptions;
+      sel.value = curPov;
+    }
+    const showFollow = gs.status === "active";
+    els.hudSpectatorFollowWrap?.classList.toggle("hidden", !showFollow);
+    els.mobSpectatorFollowWrap?.classList.toggle("hidden", !showFollow);
+    if (els.hudSpectatorFollow) els.hudSpectatorFollow.checked = Boolean(state.spectatorFollowLive);
+    if (els.mobSpectatorFollow) els.mobSpectatorFollow.checked = Boolean(state.spectatorFollowLive);
+    els.btnForceTurn?.classList.add("hidden");
+    els.hudMpStatus?.classList.add("hidden");
+    els.mobMpControls?.classList.add("hidden");
+    els.btnEndTurn?.classList.add("hidden");
+  }
+
   els.hudYear.textContent = String(st.year);
   els.hudPlanets.textContent = String(st.owned_planets);
   els.hudPop.textContent = formatCompactPop(st.total_pop);
@@ -1726,24 +2150,30 @@ function renderHud() {
     `;
   }
 
-  const alertsDigest = computePreTurnAlerts(gs, state.catalog);
-  state.lastAlertsDigest = alertsDigest;
-  if (els.btnHudAlerts) {
-    const nAl = alertsDigest.alerts.length;
-    els.btnHudAlerts.textContent = `! ${nAl}`;
-    els.btnHudAlerts.title =
-      nAl > 0
-        ? `${nAl} pre-turn alert(s): ${alertsDigest.dangerCount} risk, ${alertsDigest.warnCount} check, ${alertsDigest.infoCount} info`
-        : "No pending pre-turn alerts";
-    els.btnHudAlerts.classList.toggle("hidden", nAl === 0);
-    els.btnHudAlerts.classList.toggle("alert-danger", alertsDigest.dangerCount > 0);
-    els.btnHudAlerts.classList.toggle(
-      "alert-warn",
-      alertsDigest.dangerCount === 0 && alertsDigest.warnCount > 0
-    );
-    if (nAl === 0) closeAlertsPopover();
+  if (isSpec) {
+    if (els.btnHudAlerts) els.btnHudAlerts.classList.add("hidden");
+    closeAlertsPopover();
+    if (els.mobAlertsList) els.mobAlertsList.innerHTML = "";
+  } else {
+    const alertsDigest = computePreTurnAlerts(gs, state.catalog);
+    state.lastAlertsDigest = alertsDigest;
+    if (els.btnHudAlerts) {
+      const nAl = alertsDigest.alerts.length;
+      els.btnHudAlerts.textContent = `! ${nAl}`;
+      els.btnHudAlerts.title =
+        nAl > 0
+          ? `${nAl} pre-turn alert(s): ${alertsDigest.dangerCount} risk, ${alertsDigest.warnCount} check, ${alertsDigest.infoCount} info`
+          : "No pending pre-turn alerts";
+      els.btnHudAlerts.classList.toggle("hidden", nAl === 0);
+      els.btnHudAlerts.classList.toggle("alert-danger", alertsDigest.dangerCount > 0);
+      els.btnHudAlerts.classList.toggle(
+        "alert-warn",
+        alertsDigest.dangerCount === 0 && alertsDigest.warnCount > 0
+      );
+      if (nAl === 0) closeAlertsPopover();
+    }
+    renderAlertsContainers();
   }
-  renderAlertsContainers();
   applyMobileSheetState();
 }
 
@@ -1868,9 +2298,26 @@ function renderCurrentInspector() {
       state.selection = { type: "fleet", id: fid };
       setScannedFleet(null);
       starmap.setSelection(state.selection);
-      const f = state.gameState?.view?.owned_fleets?.find((x) => x.id === fid);
+      const f =
+        state.gameState?.view?.owned_fleets?.find((x) => x.id === fid) ||
+        state.gameState?.omniscient?.fleets?.find((x) => x.id === fid);
       if (f) starmap.centerOn(f.x, f.y);
       renderCurrentInspector();
+    },
+    spectatorFocusEmpireId: state.spectatorFocusEmpireId,
+    spectatorListFilter: state.spectatorListFilter,
+    onSelectSpectatorFocusEmpire: (eid) => {
+      state.spectatorFocusEmpireId = eid;
+      renderCurrentInspector();
+    },
+    onSpectatorListFilter: (val) => {
+      state.spectatorListFilter = val;
+      renderCurrentInspector();
+    },
+    onOpenTechTree: () => {
+      if (!state.gameState) return;
+      techTree.open(state.gameState, state.catalog);
+      openModal("modal-tech");
     },
     onJumpToFleet: (fid) => focusFleet(fid, { center: true }),
     onClearScannedFleet: () => {
@@ -2140,10 +2587,22 @@ function applyLoadedGame(nextState, keepSelection = false, { clearLastGame = tru
     els.hudShips.textContent = "0";
     els.hudRes.textContent = "0";
     els.hudVictoryBadge.className = "badge hidden";
+    els.hudPublicBadge?.classList.add("hidden");
+    els.mobPublicBadge?.classList.add("hidden");
+    els.hudResearchBox?.classList.remove("hidden");
+    els.hudSpectatorBox?.classList.add("hidden");
+    els.btnSpectatorScores?.classList.add("hidden");
+    els.btnSpectatorExit?.classList.add("hidden");
+    els.mobileSpectatorBar?.classList.add("hidden");
+    els.mobResearchBox?.classList.remove("hidden");
+    els.mobSpectatorControls?.classList.add("hidden");
+    els.spectatorNewTurnBanner?.classList.add("hidden");
+    els.btnEndTurn?.classList.remove("hidden");
     els.btnHudAlerts?.classList.add("hidden");
     closeAlertsPopover();
     els.vcrCountBadge.classList.add("hidden");
     stopMpPolling();
+    stopSpectatorPolling();
     renderMpHud();
     starmap.setState(null, state.selection);
     renderCurrentInspector();
@@ -2170,8 +2629,13 @@ function applyLoadedGame(nextState, keepSelection = false, { clearLastGame = tru
     if (!state.preferredBranch) state.preferredBranch = nextState.timeline.branch_name;
   }
   state.gameState = nextState;
-  if (state.authUser) {
-    localStorage.setItem(lastGameStorageKey(state.authUser.id), String(nextState.game_id));
+  if (!nextState.spectator) {
+    stopSpectatorPolling();
+    state.spectatorGameId = null;
+    state.spectatorPendingLatest = null;
+    if (state.authUser) {
+      localStorage.setItem(lastGameStorageKey(state.authUser.id), String(nextState.game_id));
+    }
   }
 
   if (!keepSelection || prevId !== nextState.game_id) {
@@ -2295,6 +2759,8 @@ async function refreshSavedGamesList() {
       .map((g) => {
         const isMp = g.mode === "multi";
         const isLobby = g.status === "lobby";
+        const isHost = g.is_host !== false;
+        const isPub = Boolean(g.public_spectate);
         const badge = isLobby
           ? g.human_count === 1
             ? `<span class="badge badge-info">Custom Setup</span>`
@@ -2302,27 +2768,116 @@ async function refreshSavedGamesList() {
           : isMp
             ? `<span class="badge">${g.status === "finished" ? "MP Done" : `MP ${g.submitted_count}/${g.human_count}`}</span>`
             : "";
+        const pubBadge = isPub
+          ? `<span class="badge badge-info">Public</span>`
+          : `<span class="badge">Private</span>`;
         const actionBtn = isLobby
           ? `<button class="btn btn-sm btn-primary" data-open-lobby="${g.id}">${g.human_count === 1 ? "Open Setup" : "Open Lobby"}</button>`
           : `<button class="btn btn-sm btn-primary" data-load-gid="${g.id}">Load</button>`;
-        const delBtn =
-          g.is_host !== false
-            ? `<button class="btn btn-sm btn-danger" data-del-gid="${g.id}">Delete</button>`
-            : isLobby
-              ? `<button class="btn btn-sm btn-danger" data-leave-lobby="${g.id}">Leave</button>`
-              : "";
+        const toggleInfo = canTogglePublicSpectate(g);
+        const spectateBtn = isHost
+          ? `<button class="btn btn-sm btn-secondary" data-toggle-spec-gid="${g.id}" data-spec-next="${toggleInfo.nextValue ? "1" : "0"}" ${!toggleInfo.allowed ? `disabled title="${escHtml(toggleInfo.reason)}"` : `title="${isPub ? "Set Private (hide from Public Games)" : "Publish to Public Games"}"`}>${isPub ? "Make Private" : "Make Public"}</button>`
+          : "";
+        const copyLinkBtn =
+          !isLobby && isPub
+            ? `<button class="btn btn-sm btn-secondary" data-copy-spec-gid="${g.id}" title="Copy shareable spectate link">Copy Link</button>`
+            : "";
+        const renameBtn =
+          isHost && state.renamingGameId !== g.id
+            ? `<button class="btn btn-sm btn-secondary" data-start-rename-gid="${g.id}">Rename</button>`
+            : "";
+        const delBtn = isHost
+          ? `<button class="btn btn-sm btn-danger" data-del-gid="${g.id}">Delete</button>`
+          : isLobby
+            ? `<button class="btn btn-sm btn-danger" data-leave-lobby="${g.id}">Leave</button>`
+            : "";
+        const titleBlock =
+          state.renamingGameId === g.id
+            ? `<div class="game-rename-inline">
+                <input id="rename-game-input-${g.id}" type="text" maxlength="60" value="${escHtml(g.name)}" class="input-sm" />
+                <button type="button" class="btn btn-sm btn-primary" data-save-rename-gid="${g.id}">Save</button>
+                <button type="button" class="btn btn-sm btn-secondary" data-cancel-rename-gid="1">Cancel</button>
+              </div>`
+            : `<strong>${escHtml(g.name)}</strong> ${badge} ${pubBadge}`;
         return `<div class="saved-game-row">
           <div>
-            <strong>${escHtml(g.name)}</strong> ${badge}
+            ${titleBlock}
             <span class="mono muted"> • Yr ${g.year} • Seed ${g.seed} • ${g.num_empires} Empires</span>
           </div>
-          <div class="row-actions">
+          <div class="row-actions" style="flex-wrap:wrap;gap:6px;">
             ${actionBtn}
+            ${spectateBtn}
+            ${copyLinkBtn}
+            ${renameBtn}
             ${delBtn}
           </div>
         </div>`;
       })
       .join("");
+
+    els.savedGamesList.querySelectorAll("[data-start-rename-gid]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        state.renamingGameId = Number(btn.dataset.startRenameGid);
+        refreshSavedGamesList().then(() => {
+          document.getElementById(`rename-game-input-${state.renamingGameId}`)?.focus();
+        });
+      })
+    );
+    els.savedGamesList.querySelectorAll("[data-cancel-rename-gid]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        state.renamingGameId = null;
+        refreshSavedGamesList();
+      })
+    );
+    els.savedGamesList.querySelectorAll("[data-save-rename-gid]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        const gid = Number(btn.dataset.saveRenameGid);
+        const nextName = document.getElementById(`rename-game-input-${gid}`)?.value?.trim() || "";
+        if (!nextName) {
+          toast("Game name cannot be empty.", true);
+          return;
+        }
+        try {
+          const res = await api.renameGame(gid, nextName);
+          state.renamingGameId = null;
+          if (state.gameState?.game_id === gid) {
+            state.gameState.name = res.name;
+            renderHud();
+          }
+          toast(`Renamed sector to "${res.name}".`);
+          await refreshSavedGamesList();
+        } catch (err) {
+          toast(`Rename failed: ${err.message}`, true);
+        }
+      })
+    );
+    els.savedGamesList.querySelectorAll("[data-toggle-spec-gid]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        const gid = Number(btn.dataset.toggleSpecGid);
+        const nextVal = btn.dataset.specNext === "1";
+        try {
+          const res = await api.setGameSpectate(gid, nextVal);
+          if (state.gameState?.game_id === gid) {
+            state.gameState.public_spectate = Boolean(res.public_spectate);
+            renderHud();
+          }
+          toast(
+            res.public_spectate
+              ? "Public spectating enabled."
+              : "Sector set to private (hidden from Public Games)."
+          );
+          await refreshSavedGamesList();
+        } catch (err) {
+          toast(err.message, true);
+        }
+      })
+    );
+    els.savedGamesList.querySelectorAll("[data-copy-spec-gid]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const url = spectateShareUrl(Number(btn.dataset.copySpecGid), window.location.origin);
+        copyTextWithFeedback(url, btn);
+      })
+    );
 
     els.savedGamesList.querySelectorAll("[data-open-lobby]").forEach((btn) =>
       btn.addEventListener("click", () =>
@@ -2700,7 +3255,8 @@ function formatLobbyMapSummary(cfg) {
   const theme = THEME_DISPLAY_LABELS[cfg.name_theme] || cfg.name_theme || "Astronomical";
   const seed = cfg.seed != null ? `Seed ${cfg.seed}` : "Random seed";
   const scores = cfg.public_scores !== false ? "Public Scores" : "Private Scores";
-  return `${sz} (${dims}) • ${den} • ${cfg.num_planets} planets • ${theme} • ${seed} • ${scores}`;
+  const spec = cfg.public_spectate !== false ? "Public Spectate" : "Private Spectate";
+  return `${sz} (${dims}) • ${den} • ${cfg.num_planets} planets • ${theme} • ${seed} • ${scores} • ${spec}`;
 }
 
 function syncLobbyMapInputsFromState(lobby, { force = false } = {}) {
@@ -2716,6 +3272,7 @@ function syncLobbyMapInputsFromState(lobby, { force = false } = {}) {
   if (els.lobbyCfgNameTheme) els.lobbyCfgNameTheme.value = cfg.name_theme || "astronomical";
   if (els.lobbyCfgSeed) els.lobbyCfgSeed.value = cfg.seed != null ? String(cfg.seed) : "";
   if (els.lobbyCfgPublicScores) els.lobbyCfgPublicScores.checked = cfg.public_scores !== false;
+  if (els.lobbyCfgPublicSpectate) els.lobbyCfgPublicSpectate.checked = cfg.public_spectate !== false;
 }
 
 function readLobbyMapPayloadFromDom() {
@@ -2732,6 +3289,7 @@ function readLobbyMapPayloadFromDom() {
   const clear_seed = seedStr === "";
   const seed = !clear_seed && Number.isFinite(parsedSeed) ? Math.max(0, Math.floor(parsedSeed)) : undefined;
   const public_scores = Boolean(els.lobbyCfgPublicScores?.checked);
+  const public_spectate = Boolean(els.lobbyCfgPublicSpectate?.checked);
   return {
     name: nameRaw || undefined,
     universe_size,
@@ -2741,6 +3299,7 @@ function readLobbyMapPayloadFromDom() {
     clear_seed,
     seed,
     public_scores,
+    public_spectate,
   };
 }
 
@@ -2757,7 +3316,8 @@ function readLobbyMapPayloadIfChanged(lobby) {
     p.name_theme !== cfg.name_theme ||
     p.num_planets !== cfg.num_planets ||
     nextSeed !== (cfg.seed ?? null) ||
-    p.public_scores !== (cfg.public_scores !== false);
+    p.public_scores !== (cfg.public_scores !== false) ||
+    p.public_spectate !== (cfg.public_spectate !== false);
   return changed ? p : null;
 }
 
@@ -3104,7 +3664,7 @@ async function handleForceTurn(btn) {
 }
 
 async function handleEndTurn() {
-  if (isServerBusy() || !state.gameState) return;
+  if (isServerBusy() || !state.gameState || isSpectating()) return;
   if (state.replayActive) stopReplay(false);
   const prevVictoryState = state.gameState.game_status?.victory_state || "Playing";
   const isMp = state.gameState.mode === "multi";
@@ -3179,10 +3739,82 @@ function wireStaticControls() {
   );
 
   document.getElementById("btn-games-modal")?.addEventListener("click", async () => {
-    mountRaceWizard(els.gamesRaceWizardHost);
-    syncAuthUi();
-    await refreshSavedGamesList();
-    openModal("modal-games");
+    await openGamesModal();
+  });
+
+  els.gamesModalTabs?.querySelectorAll("[data-games-tab]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const tab = btn.dataset.gamesTab;
+      setGamesModalTab(tab);
+      if (tab === "public") await refreshPublicGamesList();
+      else if (tab === "my" && state.authUser) await refreshSavedGamesList();
+    })
+  );
+
+  els.gamesTabPublic?.querySelectorAll("[data-pub-status]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      state.publicFilterStatus = btn.dataset.pubStatus || "all";
+      els.gamesTabPublic?.querySelectorAll("[data-pub-status]").forEach((b) =>
+        b.classList.toggle("active", b.dataset.pubStatus === state.publicFilterStatus)
+      );
+      refreshPublicGamesList();
+    })
+  );
+  els.gamesTabPublic?.querySelectorAll("[data-pub-type]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      state.publicFilterType = btn.dataset.pubType || "all";
+      els.gamesTabPublic?.querySelectorAll("[data-pub-type]").forEach((b) =>
+        b.classList.toggle("active", b.dataset.pubType === state.publicFilterType)
+      );
+      refreshPublicGamesList();
+    })
+  );
+  els.btnRefreshPublicGames?.addEventListener("click", () => refreshPublicGamesList());
+
+  els.btnAuthWatchPublic?.addEventListener("click", async () => {
+    closeModal("modal-auth");
+    await openGamesModal("public");
+  });
+
+  for (const sel of [els.hudSpectatorPov, els.mobBarSpectatorPov, els.mobMenuSpectatorPov]) {
+    sel?.addEventListener("change", (e) => {
+      switchSpectatorPov(e.target.value);
+    });
+  }
+  for (const chk of [els.hudSpectatorFollow, els.mobSpectatorFollow]) {
+    chk?.addEventListener("change", (e) => {
+      state.spectatorFollowLive = Boolean(e.target.checked);
+      if (els.hudSpectatorFollow) els.hudSpectatorFollow.checked = state.spectatorFollowLive;
+      if (els.mobSpectatorFollow) els.mobSpectatorFollow.checked = state.spectatorFollowLive;
+      if (state.spectatorFollowLive && state.spectatorPendingLatest) {
+        const targetTid = state.spectatorPendingLatest.latest_turn_id;
+        state.spectatorPendingLatest = null;
+        renderSpectatorNewTurnBanner();
+        checkoutTurnId(targetTid, { keepReplay: false });
+      }
+    });
+  }
+  els.btnSpectatorCopyLink?.addEventListener("click", () => {
+    const gid = state.spectatorGameId || state.gameState?.game_id;
+    copyTextWithFeedback(spectateShareUrl(gid, window.location.origin), els.btnSpectatorCopyLink);
+  });
+  els.btnMobSpectatorCopyLink?.addEventListener("click", () => {
+    const gid = state.spectatorGameId || state.gameState?.game_id;
+    copyTextWithFeedback(spectateShareUrl(gid, window.location.origin), els.btnMobSpectatorCopyLink);
+  });
+  els.btnSpectatorScores?.addEventListener("click", () => openVictoryModal());
+  els.btnSpectatorExit?.addEventListener("click", () => exitSpectatorMode());
+  els.btnMobBarSpectatorExit?.addEventListener("click", () => exitSpectatorMode());
+  els.btnMobSpectatorExit?.addEventListener("click", () => {
+    closeModal("modal-mobile-menu");
+    exitSpectatorMode();
+  });
+  els.btnSpectatorJumpLive?.addEventListener("click", () => {
+    if (!state.spectatorPendingLatest?.latest_turn_id) return;
+    const tid = state.spectatorPendingLatest.latest_turn_id;
+    state.spectatorPendingLatest = null;
+    renderSpectatorNewTurnBanner();
+    checkoutTurnId(tid, { keepReplay: false });
   });
 
   wireAuthAndAccountControls();
@@ -3218,6 +3850,7 @@ function wireStaticControls() {
       const num_empires = Number(document.getElementById("new-game-empires").value || 2);
       const ai_difficulty = document.getElementById("new-game-ai-difficulty")?.value || "standard";
       const race = raceWizard.getRaceConfig() || undefined;
+      const public_spectate = els.newGamePublicSpectate ? Boolean(els.newGamePublicSpectate.checked) : true;
       try {
         try { await flushPendingOrders(); } catch {}
         const gs = await api.createGame({
@@ -3230,6 +3863,7 @@ function wireStaticControls() {
           num_empires,
           ai_difficulty,
           race,
+          public_spectate,
         });
         applyLoadedGame(gs, false);
         closeModal("modal-games");
@@ -3523,10 +4157,7 @@ function wireStaticControls() {
     vcrViewer.open(state.gameState?.view?.recent_replays || [], 0, state.catalog);
   });
   bindMobMenuModal("btn-mob-games", async () => {
-    mountRaceWizard(els.gamesRaceWizardHost);
-    syncAuthUi();
-    await refreshSavedGamesList();
-    openModal("modal-games");
+    await openGamesModal();
   });
   document.getElementById("btn-mob-text-scale")?.addEventListener("click", () => {
     const idx = TEXT_SCALES.indexOf(state.textScale);
@@ -3626,7 +4257,7 @@ function wireStaticControls() {
         state.replayPaused = !state.replayPaused;
         syncTimelineControls();
         if (!state.replayPaused) scheduleReplayTick();
-      } else {
+      } else if (!isSpectating()) {
         handleEndTurn();
       }
       return;
@@ -3634,7 +4265,7 @@ function wireStaticControls() {
 
     if (e.key === "Enter" && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
-      handleEndTurn();
+      if (!isSpectating()) handleEndTurn();
       return;
     }
 
@@ -3667,7 +4298,7 @@ function wireStaticControls() {
     } else if (e.key === "m" || e.key === "M") {
       els.btnRulerMode?.click();
     } else if (e.key === "p" || e.key === "P") {
-      els.btnPlotMode?.click();
+      if (!isSpectating()) els.btnPlotMode?.click();
     } else if (e.key === "/") {
       e.preventDefault();
       openJumpPicker();
@@ -4196,6 +4827,7 @@ function wireMpControls() {
       const num_empires = Math.max(2, Math.min(16, rawEmpires));
       const ai_difficulty = document.getElementById("new-game-ai-difficulty")?.value || "standard";
       const race = raceWizard.getRaceConfig() || undefined;
+      const public_spectate = els.newGamePublicSpectate ? Boolean(els.newGamePublicSpectate.checked) : true;
       try {
         try { await flushPendingOrders(); } catch {}
         const lobby = await api.createLobby({
@@ -4209,6 +4841,7 @@ function wireMpControls() {
           num_empires,
           ai_difficulty,
           race,
+          public_spectate,
         });
         closeModal("modal-games");
         initializeLobbyModalState(lobby);
@@ -4366,6 +4999,7 @@ function wireMpControls() {
   });
   els.lobbyCfgNameTheme?.addEventListener("change", () => saveLobbyConfigNow());
   els.lobbyCfgPublicScores?.addEventListener("change", () => saveLobbyConfigNow());
+  els.lobbyCfgPublicSpectate?.addEventListener("change", () => saveLobbyConfigNow());
   els.lobbyCfgName?.addEventListener("input", scheduleLobbyConfigSave);
   els.lobbyCfgName?.addEventListener("change", saveLobbyConfigNow);
   els.lobbyCfgPlanets?.addEventListener("input", scheduleLobbyConfigSave);
@@ -4880,7 +5514,22 @@ function wireAuthAndAccountControls() {
 
 async function bootAuth() {
   syncAuthUi();
+  const spectateId = parseSpectateGameIdFromSearch(window.location.search);
   const tabToken = getActiveAuthToken();
+  if (spectateId != null) {
+    if (tabToken) {
+      try {
+        const { user } = await api.authMe(tabToken);
+        state.authUser = user;
+        state.authToken = tabToken;
+        syncAuthUi();
+      } catch {
+        setActiveAuthToken(null);
+      }
+    }
+    await enterSpectatorMode(spectateId);
+    return;
+  }
   if (tabToken) {
     try {
       const { user } = await api.authMe(tabToken);

@@ -884,6 +884,174 @@ pub fn build_player_view(universe: &UniverseState, empire_id: EmpireId) -> Optio
     })
 }
 
+pub fn build_omniscient_view(
+    universe: &UniverseState,
+    focus_empire_id: EmpireId,
+) -> Option<PlayerView> {
+    let (resolved_focus_id, empire) = universe
+        .empires
+        .get(&focus_empire_id)
+        .map(|e| (focus_empire_id, e.clone()))
+        .or_else(|| universe.empires.iter().next().map(|(&id, e)| (id, e.clone())))?;
+
+    let planet_reports = universe
+        .planets
+        .iter()
+        .map(|p| {
+            let owner_emp = p.owner.and_then(|o| universe.empires.get(&o));
+            let hab_emp = owner_emp.unwrap_or(&empire);
+            let hab_now = planet_habitability(p.env, &hab_emp.race);
+            let terraformed_env =
+                best_terraformed_env(p.env, p.original_env, &hab_emp.tech, &hab_emp.race);
+            let hab_after_terraform = planet_habitability(terraformed_env, &hab_emp.race);
+            let max_pop = owner_emp.map(|oe| planet_max_pop(p, oe));
+            let intel = PlanetIntel {
+                planet_id: p.id,
+                last_seen_year: universe.year,
+                owner: p.owner,
+                env: Some(p.env),
+                original_env: Some(p.original_env),
+                concentrations: Some(p.concentrations),
+                surface: Some(p.surface),
+                estimated_pop: Some(p.population),
+                has_starbase: p.starbase.is_some(),
+                is_orbital_colony: p.is_orbital_colony,
+                defenses: Some(p.defenses),
+            };
+            PlanetReportView {
+                id: p.id,
+                name: p.name.clone(),
+                x: p.x,
+                y: p.y,
+                intel: Some(intel),
+                in_scanner_range: true,
+                hab_now: Some(hab_now),
+                hab_after_terraform: Some(hab_after_terraform),
+                terraformed_env: Some(terraformed_env),
+                max_pop,
+            }
+        })
+        .collect();
+
+    let mut scanned_fleets = Vec::new();
+    for f in universe.fleets.values() {
+        if f.total_ships() == 0 {
+            continue;
+        }
+        let Some(owner_emp) = universe.empires.get(&f.owner) else {
+            continue;
+        };
+        let mut ships_by_design: Vec<(ShipDesign, u32)> = Vec::new();
+        let mut est_mass = 0u32;
+        for (&did, &cnt) in &f.ships {
+            if cnt == 0 {
+                continue;
+            }
+            if let Some(d) = owner_emp.designs.iter().find(|d| d.id == did) {
+                est_mass += compute_design_stats_for_race(d, &owner_emp.tech, &owner_emp.race)
+                    .mass
+                    * cnt;
+                ships_by_design.push((d.clone(), cnt));
+            }
+        }
+        let motion = universe
+            .fleet_motion
+            .get(&f.id)
+            .copied()
+            .unwrap_or_default();
+        scanned_fleets.push(ScannedFleet {
+            id: f.id,
+            owner: f.owner,
+            name: f.name.clone(),
+            x: f.x,
+            y: f.y,
+            total_ships: f.total_ships(),
+            ships_by_design,
+            estimated_mass: est_mass,
+            warp: motion.warp,
+            heading_dx: motion.dx,
+            heading_dy: motion.dy,
+        });
+    }
+
+    let visible_minefields = universe.minefields.values().cloned().collect();
+    let visible_packets = universe
+        .packets
+        .values()
+        .filter(|pkt| pkt.minerals.total() > 0)
+        .cloned()
+        .collect();
+    let visible_salvage = universe
+        .salvage
+        .values()
+        .filter(|s| s.minerals.total() > 0)
+        .cloned()
+        .collect();
+    let recent_replays = universe.replays.clone();
+    let identity_replay_map: BTreeMap<usize, usize> =
+        (0..universe.replays.len()).map(|i| (i, i)).collect();
+
+    let turn_log = universe
+        .turn_logs
+        .get(&resolved_focus_id)
+        .map(|evs| {
+            evs.iter()
+                .map(|ev| {
+                    crate::turn_log::render_turn_event(
+                        universe,
+                        resolved_focus_id,
+                        universe.year,
+                        ev,
+                        Some(&identity_replay_map),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let log_history = universe
+        .log_history
+        .get(&resolved_focus_id)
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|entry| {
+                    let rmap = if entry.year == universe.year {
+                        Some(&identity_replay_map)
+                    } else {
+                        None
+                    };
+                    crate::turn_log::render_turn_event(
+                        universe,
+                        resolved_focus_id,
+                        entry.year,
+                        &entry.event,
+                        rmap,
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Some(PlayerView {
+        year: universe.year,
+        width: universe.width,
+        height: universe.height,
+        empire,
+        teams: universe.teams.clone(),
+        ally_stargates: BTreeMap::new(),
+        owned_planets: Vec::new(),
+        planet_reports,
+        owned_fleets: Vec::new(),
+        scanned_fleets,
+        visible_minefields,
+        visible_packets,
+        visible_salvage,
+        recent_replays,
+        turn_log,
+        log_history,
+    })
+}
+
 pub fn lookup_design(designs: &[ShipDesign], id: DesignId) -> Option<&ShipDesign> {
     designs.iter().find(|d| d.id == id)
 }
@@ -1790,5 +1958,128 @@ mod tests {
         let v1 = build_player_view(&g, 1).unwrap();
         assert!(v1.visible_salvage.iter().any(|s| s.id == 701));
         assert!(!v1.visible_salvage.iter().any(|s| s.id == 702));
+    }
+
+    #[test]
+    fn omniscient_view_exposes_all_planets_cloaked_fleets_hazards_and_replays() {
+        use crate::state::{
+            BattleReplay, Fleet, MineType, Minefield, MineralPacket, Minerals, Salvage,
+        };
+        let mut g = generate_galaxy(21, 20, 3);
+        // Move empires apart so normal fog-of-war hides empires 2 and 3
+        for p in &mut g.planets {
+            match p.owner {
+                Some(1) => {
+                    p.x = 5.0;
+                    p.y = 5.0;
+                }
+                Some(2) => {
+                    p.x = g.width - 5.0;
+                    p.y = g.height - 5.0;
+                    p.population = 42_000;
+                    p.defenses = 17;
+                }
+                Some(3) => {
+                    p.x = 5.0;
+                    p.y = g.height - 5.0;
+                    p.population = 33_000;
+                }
+                _ => {}
+            }
+        }
+        // Give empire 2 a heavily cloaked far-away fleet
+        let cloaked_id = 9991;
+        let emp2_did = g.empires[&2].designs[0].id;
+        g.fleets.insert(
+            cloaked_id,
+            Fleet {
+                id: cloaked_id,
+                owner: 2,
+                name: "Ghost Wing".to_string(),
+                x: g.width - 10.0,
+                y: 10.0,
+                ships: [(emp2_did, 3)].into_iter().collect(),
+                fuel: 50,
+                cargo_minerals: Minerals::default(),
+                cargo_colonists: 0,
+                waypoints: Vec::new(),
+                repeat_orders: false,
+                battle_plan: Default::default(),
+                armor_damage: BTreeMap::new(),
+            },
+        );
+        // Add far-away minefield, packet, salvage, and a battle between empires 2 & 3 (excluding empire 1)
+        g.minefields.insert(
+            8101,
+            Minefield {
+                id: 8101,
+                owner: 2,
+                mine_type: MineType::Standard,
+                x: g.width - 20.0,
+                y: g.height - 20.0,
+                mines: 2500,
+            },
+        );
+        let p3_id = g.planets.iter().find(|p| p.owner == Some(3)).unwrap().id;
+        g.packets.insert(
+            8102,
+            MineralPacket {
+                id: 8102,
+                owner: 2,
+                x: g.width * 0.5,
+                y: g.height - 15.0,
+                dest_planet_id: p3_id,
+                warp: 8,
+                safe_warp: 7,
+                minerals: Minerals::new(80, 0, 20),
+            },
+        );
+        g.salvage.insert(
+            8103,
+            Salvage {
+                id: 8103,
+                x: g.width - 3.0,
+                y: 3.0,
+                minerals: Minerals::new(30, 40, 50),
+            },
+        );
+        g.replays.push(BattleReplay {
+            year: g.year,
+            location_x: g.width - 5.0,
+            location_y: g.height - 5.0,
+            planet_name: Some("Far World".to_string()),
+            participants: vec![2, 3],
+            initial_stacks: Vec::new(),
+            events: Vec::new(),
+            winner_empire: Some(2),
+            salvage: Minerals::default(),
+        });
+
+        let omni = build_omniscient_view(&g, 1).unwrap();
+        assert!(omni.owned_planets.is_empty());
+        assert!(omni.owned_fleets.is_empty());
+        assert_eq!(omni.planet_reports.len(), g.planets.len());
+        assert!(omni.planet_reports.iter().all(|r| r.in_scanner_range && r.intel.is_some()));
+
+        let p2_rep = omni
+            .planet_reports
+            .iter()
+            .find(|r| r.intel.as_ref().and_then(|i| i.owner) == Some(2))
+            .unwrap();
+        let p2_intel = p2_rep.intel.as_ref().unwrap();
+        assert_eq!(p2_intel.estimated_pop, Some(42_000));
+        assert_eq!(p2_intel.defenses, Some(17));
+        assert_eq!(p2_intel.last_seen_year, g.year);
+        assert!(p2_rep.max_pop.is_some());
+
+        let sf = omni.scanned_fleets.iter().find(|f| f.id == cloaked_id).unwrap();
+        assert_eq!(sf.owner, 2);
+        assert_eq!(sf.total_ships, 3);
+        assert!(!sf.ships_by_design.is_empty());
+
+        assert!(omni.visible_minefields.iter().any(|m| m.id == 8101));
+        assert!(omni.visible_packets.iter().any(|p| p.id == 8102));
+        assert!(omni.visible_salvage.iter().any(|s| s.id == 8103));
+        assert_eq!(omni.recent_replays.len(), 1);
     }
 }

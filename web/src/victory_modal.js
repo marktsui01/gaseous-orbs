@@ -102,6 +102,7 @@ export class VictoryModalController {
       humanEntry,
       humanScore,
       kdTxt,
+      ranked,
     });
 
     const pastToggleHtml = d.is_past_turn
@@ -139,6 +140,29 @@ export class VictoryModalController {
   renderHeroBanner(d, meta) {
     const vs = d.victory_state;
     const tp = d.turning_point_battle;
+    if (d.spectator) {
+      const leader = meta.ranked?.[0] || meta.humanEntry;
+      const leaderName = leader?.emp?.name || "—";
+      const isFinished = vs !== "Playing";
+      return `
+        <div class="victory-hero ${isFinished ? "victory-hero-win" : "victory-hero-live"}">
+          <div>
+            <div class="victory-kicker">${isFinished ? "SPECTATOR OVERVIEW • MATCH CONCLUDED" : "SPECTATOR OVERVIEW • GALACTIC CURVES (F10)"}</div>
+            <h3 class="victory-title">${escHtml(d.game_name)} — Year ${meta.lastYear}</h3>
+            <div class="victory-sub mono">
+              ${isFinished ? `Winner: <strong>${escHtml(leaderName)}</strong>` : `Leader: <strong>${escHtml(leaderName)}</strong>`} •
+              Score <strong class="accent">${(leader?.stat?.score || 0).toLocaleString()}</strong> •
+              Empires <strong>${meta.totalEmpires}</strong> •
+              Battles <strong>${d.war_totals?.total_battles || 0}</strong>
+            </div>
+          </div>
+          <div class="row-actions" style="gap:6px;">
+            ${tp ? `<button type="button" class="btn btn-sm btn-primary" data-vic-watch-vcr="${tp.turn_id}:${tp.replay_index}">▶ Watch Major Clash VCR</button>` : ""}
+            <button type="button" class="btn btn-sm" data-vic-open-timeline="1">Turn Timeline</button>
+          </div>
+        </div>
+      `;
+    }
     const empName = meta.humanEntry?.emp?.name || "Your Empire";
     if (vs === "Victory") {
       return `
@@ -229,9 +253,13 @@ export class VictoryModalController {
         const isHidden = this.hiddenEmpires.has(emp.id);
         const val = extractEmpireScoreMetric(inspectMap.get(emp.id), this.metricKey);
         const elimTag = emp.eliminated_year ? ` (Elim ${emp.eliminated_year})` : "";
-        const isSelf = emp.id === d.human_empire_id;
+        const isSelf = !d.spectator && emp.id === d.human_empire_id;
         const isAlly =
-          !isSelf && viewerTeamId != null && emp.team_id != null && emp.team_id === viewerTeamId;
+          !d.spectator &&
+          !isSelf &&
+          viewerTeamId != null &&
+          emp.team_id != null &&
+          emp.team_id === viewerTeamId;
         const roleTag = isSelf ? " (You)" : isAlly ? " (Ally)" : "";
         return `<button type="button" class="victory-emp-chip ${isHidden ? "dimmed" : ""}" data-vic-toggle-emp="${emp.id}" title="Click to show/hide ${escHtml(emp.name)} on chart">
           <span class="victory-emp-dot" style="background:${col};"></span>
@@ -428,19 +456,33 @@ export class VictoryModalController {
       `;
     }
 
+    const empNameMap = new Map((d.empires || []).map((e) => [e.id, e.name]));
+    const isSpec = Boolean(d.spectator);
+    const winnerName =
+      tp.winner_empire != null
+        ? empNameMap.get(tp.winner_empire) || `Empire #${tp.winner_empire}`
+        : null;
     const won = this.isWonByViewerTeam(d, tp.winner_empire);
     const draw = tp.winner_empire == null;
-    const outcomeBadge = won
-      ? '<span class="badge badge-ok">Decisive Victory</span>'
-      : draw
+    const outcomeBadge = isSpec
+      ? draw
         ? '<span class="badge">Standoff / Draw</span>'
-        : '<span class="badge badge-danger">Costly Setback</span>';
-    const sbBadges = [
-      tp.enemy_starbase_lost ? '<span class="badge badge-ok">+Enemy Starbase Destroyed</span>' : "",
-      tp.friendly_starbase_lost ? '<span class="badge badge-danger">-Friendly Starbase Lost</span>' : "",
-    ]
-      .filter(Boolean)
-      .join(" ");
+        : `<span class="badge badge-ok">Winner: ${escHtml(winnerName)}</span>`
+      : won
+        ? '<span class="badge badge-ok">Decisive Victory</span>'
+        : draw
+          ? '<span class="badge">Standoff / Draw</span>'
+          : '<span class="badge badge-danger">Costly Setback</span>';
+    const sbBadges = isSpec
+      ? tp.enemy_starbase_lost || tp.friendly_starbase_lost
+        ? '<span class="badge badge-warn">Starbase Destroyed</span>'
+        : ""
+      : [
+          tp.enemy_starbase_lost ? '<span class="badge badge-ok">+Enemy Starbase Destroyed</span>' : "",
+          tp.friendly_starbase_lost ? '<span class="badge badge-danger">-Friendly Starbase Lost</span>' : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
 
     const totKt = Math.max(1, tp.enemy_kt_lost + tp.friendly_kt_lost);
     const enemySharePct =
@@ -473,8 +515,11 @@ export class VictoryModalController {
             </div>
             <h3 style="margin:4px 0 2px;">Year ${tp.year} — Battle of ${escHtml(tp.location_label)}</h3>
             <div class="mono small-note muted">
-              Forces Engaged: <strong>${tp.initial_friendly_ships}</strong> friendly vs <strong>${tp.initial_enemy_ships}</strong> hostile ships •
-              Total Wreckage: <strong>${escHtml(formatCompactMass(tp.total_kt_lost))}</strong>
+              ${
+                isSpec
+                  ? `Ships Engaged: <strong>${tp.initial_friendly_ships + tp.initial_enemy_ships}</strong> • Ships Lost: <strong>${tp.enemy_ships_lost + tp.friendly_ships_lost}</strong> • Total Wreckage: <strong>${escHtml(formatCompactMass(tp.total_kt_lost))}</strong>`
+                  : `Forces Engaged: <strong>${tp.initial_friendly_ships}</strong> friendly vs <strong>${tp.initial_enemy_ships}</strong> hostile ships • Total Wreckage: <strong>${escHtml(formatCompactMass(tp.total_kt_lost))}</strong>`
+              }
             </div>
           </div>
           <button type="button" id="btn-watch-turning-point-vcr" class="btn btn-primary" data-vic-watch-vcr="${tp.turn_id}:${tp.replay_index}">
@@ -482,16 +527,20 @@ export class VictoryModalController {
           </button>
         </div>
 
-        <div class="victory-tug-wrap">
-          <div class="row-between mono small-note" style="margin-bottom:4px;">
-            <span class="accent">Enemy Destroyed: <strong>${tp.enemy_ships_lost} ships (${escHtml(formatCompactMass(tp.enemy_kt_lost))})</strong></span>
-            <span class="${tp.friendly_ships_lost > 0 ? "danger-txt" : "muted"}">Yours Lost: <strong>${tp.friendly_ships_lost} ships (${escHtml(formatCompactMass(tp.friendly_kt_lost))})</strong></span>
-          </div>
-          <div class="victory-tug-bar">
-            <div class="victory-tug-enemy" style="width:${enemySharePct}%;" title="Enemy tonnage destroyed (${enemySharePct}%)"></div>
-            <div class="victory-tug-friendly" style="width:${friendlySharePct}%;" title="Friendly tonnage lost (${friendlySharePct}%)"></div>
-          </div>
-        </div>
+        ${
+          isSpec
+            ? ""
+            : `<div class="victory-tug-wrap">
+                <div class="row-between mono small-note" style="margin-bottom:4px;">
+                  <span class="accent">Enemy Destroyed: <strong>${tp.enemy_ships_lost} ships (${escHtml(formatCompactMass(tp.enemy_kt_lost))})</strong></span>
+                  <span class="${tp.friendly_ships_lost > 0 ? "danger-txt" : "muted"}">Yours Lost: <strong>${tp.friendly_ships_lost} ships (${escHtml(formatCompactMass(tp.friendly_kt_lost))})</strong></span>
+                </div>
+                <div class="victory-tug-bar">
+                  <div class="victory-tug-enemy" style="width:${enemySharePct}%;" title="Enemy tonnage destroyed (${enemySharePct}%)"></div>
+                  <div class="victory-tug-friendly" style="width:${friendlySharePct}%;" title="Friendly tonnage lost (${friendlySharePct}%)"></div>
+                </div>
+              </div>`
+        }
         ${runnersHtml}
       </div>
     `;
@@ -513,8 +562,12 @@ export class VictoryModalController {
               : "Active Rival";
         const totShips =
           (stat.unarmed_ships || 0) + (stat.escort_ships || 0) + (stat.capital_ships || 0);
-        const isSelf = emp.id === d.human_empire_id;
-        const isAlly = !isSelf && viewerTeamId != null && emp.team_id === viewerTeamId;
+        const isSelf = !d.spectator && emp.id === d.human_empire_id;
+        const isAlly =
+          !d.spectator &&
+          !isSelf &&
+          viewerTeamId != null &&
+          emp.team_id === viewerTeamId;
         const teamTag =
           hasSharedTeam && emp.team_id != null ? ` <span class="badge">T${emp.team_id}</span>` : "";
         return `<tr>
@@ -534,9 +587,28 @@ export class VictoryModalController {
       })
       .join("");
 
+    const empNameMap = new Map((d.empires || []).map((e) => [e.id, e.name]));
     const wt = d.war_totals || {};
     const topRows = (d.top_battles || [])
       .map((b, idx) => {
+        if (d.spectator) {
+          const wName =
+            b.winner_empire != null
+              ? empNameMap.get(b.winner_empire) || `Empire #${b.winner_empire}`
+              : null;
+          const outBadge = wName
+            ? `<span class="badge badge-ok">${escHtml(wName)}</span>`
+            : '<span class="badge">Draw</span>';
+          return `<tr>
+            <td class="mono">#${idx + 1}</td>
+            <td class="mono">Yr ${b.year}</td>
+            <td><strong>${escHtml(b.location_label)}</strong></td>
+            <td>${outBadge}</td>
+            <td class="mono">${b.initial_friendly_ships + b.initial_enemy_ships}</td>
+            <td class="mono">${b.enemy_ships_lost + b.friendly_ships_lost} (${escHtml(formatCompactMass(b.total_kt_lost))})</td>
+            <td><button type="button" class="btn btn-sm btn-primary" data-vic-watch-vcr="${b.turn_id}:${b.replay_index}">Watch VCR</button></td>
+          </tr>`;
+        }
         const won = this.isWonByViewerTeam(d, b.winner_empire);
         const outBadge = won
           ? '<span class="badge badge-ok">Won</span>'
@@ -585,10 +657,11 @@ export class VictoryModalController {
         <div class="row-between" style="flex-wrap:wrap;gap:8px;margin-bottom:8px;">
           <h3 style="margin:0;">Campaign War Ledger</h3>
           <span class="mono small-note muted">
-            Battles: <strong>${wt.total_battles || 0}</strong> (${wt.battles_won || 0}W / ${wt.battles_lost || 0}L) •
-            Killed: <strong class="accent">${wt.enemy_ships_lost || 0} ships (${escHtml(formatCompactMass(wt.enemy_kt_lost || 0))})</strong> •
-            Lost: <strong class="${(wt.friendly_ships_lost || 0) > 0 ? "danger-txt" : ""}">${wt.friendly_ships_lost || 0} ships (${escHtml(formatCompactMass(wt.friendly_kt_lost || 0))})</strong> •
-            SB Kills: <strong>${wt.enemy_starbases_destroyed || 0}</strong>
+            ${
+              d.spectator
+                ? `Battles: <strong>${wt.total_battles || 0}</strong> • Total Lost: <strong>${(wt.enemy_ships_lost || 0) + (wt.friendly_ships_lost || 0)} ships (${escHtml(formatCompactMass((wt.enemy_kt_lost || 0) + (wt.friendly_kt_lost || 0)))})</strong> • SB Lost: <strong>${(wt.enemy_starbases_destroyed || 0) + (wt.friendly_starbases_lost || 0)}</strong>`
+                : `Battles: <strong>${wt.total_battles || 0}</strong> (${wt.battles_won || 0}W / ${wt.battles_lost || 0}L) • Killed: <strong class="accent">${wt.enemy_ships_lost || 0} ships (${escHtml(formatCompactMass(wt.enemy_kt_lost || 0))})</strong> • Lost: <strong class="${(wt.friendly_ships_lost || 0) > 0 ? "danger-txt" : ""}">${wt.friendly_ships_lost || 0} ships (${escHtml(formatCompactMass(wt.friendly_kt_lost || 0))})</strong> • SB Kills: <strong>${wt.enemy_starbases_destroyed || 0}</strong>`
+            }
           </span>
         </div>
         ${
@@ -596,7 +669,11 @@ export class VictoryModalController {
             ? `<div class="report-table-wrap">
                 <table class="report-table">
                   <thead><tr>
-                    <th>#</th><th>Year</th><th>Location</th><th>Result</th><th>Engaged</th><th>Enemy Killed</th><th>Yours Lost</th><th>VCR</th>
+                    ${
+                      d.spectator
+                        ? "<th>#</th><th>Year</th><th>Location</th><th>Winner</th><th>Ships</th><th>Total Lost</th><th>VCR</th>"
+                        : "<th>#</th><th>Year</th><th>Location</th><th>Result</th><th>Engaged</th><th>Enemy Killed</th><th>Yours Lost</th><th>VCR</th>"
+                    }
                   </tr></thead>
                   <tbody>${topRows}</tbody>
                 </table>

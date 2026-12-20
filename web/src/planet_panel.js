@@ -55,6 +55,7 @@ import {
   starbaseUpgradeCost,
   zeroCost,
 } from "./api.js";
+import { empireColor, formatCompactMass, formatCompactPop } from "./starmap.js";
 
 const BATTLE_PRIORITIES = [
   "ArmedShips",
@@ -212,15 +213,30 @@ export function renderInspector(container, ctx) {
     return;
   }
 
+  if (gameState.spectator_omniscient) {
+    if (activeTab === "tech") {
+      renderOmniscientTechAndLogTab(container, ctx);
+      return;
+    }
+    if (activeTab === "fleet") {
+      renderOmniscientFleetTab(container, ctx, scannedFleet);
+      return;
+    }
+    renderOmniscientPlanetTab(container, ctx, selection);
+    return;
+  }
+
   if (activeTab === "tech") {
     renderTechAndLogTab(container, ctx);
-    return;
-  }
-  if (activeTab === "fleet") {
+  } else if (activeTab === "fleet") {
     renderFleetTab(container, ctx, scannedFleet);
-    return;
+  } else {
+    renderPlanetTab(container, ctx, selection);
   }
-  renderPlanetTab(container, ctx, selection);
+
+  if (gameState.spectator) {
+    applySpectatorReadOnlyGuard(container);
+  }
 }
 
 function renderPlanetTab(container, ctx, selection) {
@@ -2739,4 +2755,480 @@ function renderTechAndLogTab(container, ctx) {
       }
     });
   });
+}
+
+function applySpectatorReadOnlyGuard(container) {
+  const banner = document.createElement("div");
+  banner.className = "panel-box small-note";
+  banner.style.padding = "6px 10px";
+  banner.style.borderColor = "rgba(167, 139, 250, 0.45)";
+  banner.innerHTML = `<span class="badge badge-spectate">SPECTATING</span> <span class="muted">Read-only Empire POV — order controls disabled.</span>`;
+  container.prepend(banner);
+
+  const allowSel = new Set([
+    "planet-quick-search",
+    "fleet-quick-search",
+  ]);
+  const allowBtnIds = new Set([
+    "btn-next-idle-planet",
+    "btn-next-idle-fleet",
+    "btn-open-tech-tree",
+    "btn-open-vcr-from-log",
+    "btn-fleet-center-map",
+    "btn-planet-center-map",
+  ]);
+  const allowBtnAttrs = [
+    "data-pick-planet",
+    "data-planet-filter",
+    "data-pick-fleet",
+    "data-fleet-filter",
+    "data-pick-orbit-fleet",
+    "data-log-filter",
+    "data-open-vcr",
+    "data-battle-loc",
+    "data-log-nav-idx",
+    "data-select-scanned-fleet",
+    "data-open-designer",
+    "data-focus-coords",
+  ];
+  container.querySelectorAll("input, select, textarea").forEach((el) => {
+    if (allowSel.has(el.id)) return;
+    el.disabled = true;
+  });
+  container.querySelectorAll("button").forEach((btn) => {
+    if (allowBtnIds.has(btn.id)) return;
+    if (allowBtnAttrs.some((a) => btn.hasAttribute(a))) return;
+    btn.disabled = true;
+    btn.title = "Disabled in Spectator Mode";
+  });
+}
+
+function spectatorEmpireLabel(gs, eid) {
+  const sum = (gs.spectator_empires || []).find((e) => e.id === eid);
+  if (sum) return `${sum.name} (${sum.prt_label})`;
+  const emp = gs.omniscient?.empires?.[String(eid)] || gs.omniscient?.empires?.[eid];
+  return emp ? emp.name || `Empire #${eid}` : `Empire #${eid}`;
+}
+
+function formatQueueKindShort(kind) {
+  if (typeof kind === "string") return kind;
+  if (kind && typeof kind === "object") {
+    if ("Ship" in kind) return `Ship Design #${kind.Ship}`;
+    if ("Starbase" in kind) return `Starbase #${kind.Starbase}`;
+    return Object.keys(kind)[0] || "Item";
+  }
+  return "Item";
+}
+
+function renderSpectatorEmpChipBar(gs, focusEid, includeAll = false) {
+  const emps = gs.spectator_empires || [];
+  const allBtn = includeAll
+    ? `<button type="button" class="quick-chip ${focusEid === "all" ? "active" : ""}" data-spec-focus-emp="all">All</button>`
+    : "";
+  const chips = emps
+    .map((e) => {
+      const col = empireColor(e.id);
+      const act = focusEid === e.id ? "active" : "";
+      return `<button type="button" class="quick-chip ${act}" data-spec-focus-emp="${e.id}" title="${escHtml(e.name)} (${escHtml(e.prt_label)})">
+        <span class="victory-emp-dot" style="background:${col};display:inline-block;margin-right:4px;"></span>${escHtml(e.name)}
+      </button>`;
+    })
+    .join("");
+  return `<div class="quick-list">${allBtn}${chips}</div>`;
+}
+
+function renderOmniscientPlanetTab(container, ctx, selection) {
+  const { gameState } = ctx;
+  const omni = gameState.omniscient || {};
+  const allPlanets = omni.planets || [];
+  const colonized = allPlanets.filter((p) => p.owner != null);
+  const empFilter = ctx.spectatorListFilter ?? "all";
+  const query = String(ctx.planetSearchQuery || "").trim().toLowerCase();
+
+  const filtered = colonized
+    .filter((p) => {
+      if (empFilter !== "all" && p.owner !== Number(empFilter)) return false;
+      if (query && !p.name.toLowerCase().includes(query)) return false;
+      return true;
+    })
+    .sort((a, b) => (b.population || 0) - (a.population || 0) || a.id - b.id);
+
+  const planetChips = filtered
+    .map((p) => {
+      const act = selection.type === "planet" && selection.id === p.id ? "active" : "";
+      const col = empireColor(p.owner);
+      return `<button type="button" class="quick-chip ${act}" data-pick-planet="${p.id}">
+        <span class="victory-emp-dot" style="background:${col};display:inline-block;margin-right:4px;"></span>${escHtml(p.name)}
+      </button>`;
+    })
+    .join("");
+
+  let html = `
+    <div class="panel-box">
+      <div class="row-between" style="gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+        <span class="lbl">Colonies (${filtered.length}/${colonized.length})</span>
+        <span class="badge badge-spectate">OMNISCIENT</span>
+      </div>
+      ${renderSpectatorEmpChipBar(gameState, empFilter, true)}
+      <input id="planet-quick-search" type="search" class="input-sm" value="${escHtml(ctx.planetSearchQuery || "")}" placeholder="Filter colonies..." style="width:100%;margin:6px 0;" aria-label="Filter colonies" />
+      <div class="quick-list selector-chip-scroll">${planetChips || `<span class="muted">No matching colonies</span>`}</div>
+    </div>
+  `;
+
+  const pid = selection.type === "planet" ? selection.id : filtered[0]?.id ?? allPlanets[0]?.id;
+  const planet = allPlanets.find((p) => p.id === pid);
+  const report = (gameState.view.planet_reports || []).find((r) => r.id === pid);
+
+  if (!planet) {
+    container.innerHTML = html + `<div class="panel-box muted">Select a star on the starmap to inspect it.</div>`;
+    wireOmniscientPlanetEvents(container, ctx);
+    return;
+  }
+
+  const ownerCol = planet.owner != null ? empireColor(planet.owner) : "#94a3b8";
+  const ownerName =
+    planet.owner != null ? spectatorEmpireLabel(gameState, planet.owner) : "Unowned";
+  const ownerEmp =
+    planet.owner != null
+      ? omni.empires?.[String(planet.owner)] || omni.empires?.[planet.owner]
+      : null;
+  const sbDesign =
+    planet.starbase != null && ownerEmp
+      ? (ownerEmp.designs || []).find((d) => d.id === planet.starbase)
+      : null;
+  const maxPop = report?.max_pop ?? null;
+  const habNow = report?.hab_now ?? null;
+  const habAfter = report?.hab_after_terraform ?? null;
+  const surf = planet.surface || {};
+  const conc = planet.concentrations || {};
+  const env = planet.env || {};
+  const orbiting = (omni.fleets || []).filter(
+    (f) => Math.hypot(f.x - planet.x, f.y - planet.y) < 0.75
+  );
+  const queueRows = (planet.queue || []).length
+    ? planet.queue
+        .map((q) => {
+          const kindLabel =
+            q.kind?.Ship != null && ownerEmp
+              ? `Ship: ${(ownerEmp.designs || []).find((d) => d.id === q.kind.Ship)?.name || `#${q.kind.Ship}`}`
+              : q.kind?.Starbase != null && ownerEmp
+                ? `Starbase: ${(ownerEmp.designs || []).find((d) => d.id === q.kind.Starbase)?.name || `#${q.kind.Starbase}`}`
+                : formatQueueKindShort(q.kind);
+          return `<div class="row-between small-note" style="padding:3px 0;border-bottom:1px solid var(--border-subtle);">
+            <span>${escHtml(kindLabel)}</span>
+            <span class="mono">×${q.count}${q.auto ? " (auto)" : ""}</span>
+          </div>`;
+        })
+        .join("")
+    : `<div class="muted small-note">Queue empty</div>`;
+
+  const orbitRows = orbiting.length
+    ? orbiting
+        .map((f) => {
+          const fc = empireColor(f.owner);
+          const ships = Object.values(f.ships || {}).reduce((a, b) => a + Number(b || 0), 0);
+          return `<button type="button" class="quick-chip" data-pick-orbit-fleet="${f.id}">
+            <span class="victory-emp-dot" style="background:${fc};display:inline-block;margin-right:4px;"></span>${escHtml(f.name)} (${ships})
+          </button>`;
+        })
+        .join("")
+    : `<span class="muted small-note">No fleets in orbit</span>`;
+
+  const routeTarget =
+    planet.route_target_planet_id != null
+      ? allPlanets.find((x) => x.id === planet.route_target_planet_id)?.name ||
+        `#${planet.route_target_planet_id}`
+      : null;
+
+  html += `
+    <div class="panel-box">
+      <div class="row-between" style="gap:8px;flex-wrap:wrap;">
+        <h3 style="margin:0;">${escHtml(planet.name)}</h3>
+        <span class="mono muted">(${Math.round(planet.x)}, ${Math.round(planet.y)})</span>
+      </div>
+      <div style="margin:6px 0 8px;">
+        <span class="badge"><span class="victory-emp-dot" style="background:${ownerCol};display:inline-block;margin-right:4px;"></span>${escHtml(ownerName)}</span>
+        ${planet.is_orbital_colony ? `<span class="badge badge-info" style="margin-left:4px;">AR Orbital</span>` : ""}
+        ${sbDesign ? `<span class="badge badge-ok" style="margin-left:4px;">SB: ${escHtml(sbDesign.name)}</span>` : ""}
+      </div>
+      <div class="stat-grid">
+        <div class="stat-cell"><div class="lbl">Population</div><div class="val mono">${formatCompactPop(planet.population || 0)}${maxPop ? ` <span class="muted small-note">/ ${formatCompactPop(maxPop)}</span>` : ""}</div></div>
+        <div class="stat-cell"><div class="lbl">Habitability</div><div class="val mono">${habNow != null ? `${habNow}%` : "—"}${habAfter != null && habAfter > habNow ? ` <span class="muted small-note">(→${habAfter}%)</span>` : ""}</div></div>
+        <div class="stat-cell"><div class="lbl">Mines / Fact</div><div class="val mono">${planet.mines || 0} / ${planet.factories || 0}</div></div>
+        <div class="stat-cell"><div class="lbl">Defenses</div><div class="val mono">${planet.defenses || 0}</div></div>
+      </div>
+      <div class="mono small-note muted" style="margin-top:8px;">
+        Env: G ${formatGravTick(env.grav)} • T ${formatTempTick(env.temp)} • R ${formatRadTick(env.rad)}
+      </div>
+      <div class="mono small-note" style="margin-top:4px;">
+        Surface: I ${surf.ironium ?? 0} • B ${surf.boranium ?? 0} • G ${surf.germanium ?? 0} kT
+      </div>
+      <div class="mono small-note muted" style="margin-top:2px;">
+        Conc: I ${conc.ironium ?? 0} • B ${conc.boranium ?? 0} • G ${conc.germanium ?? 0}
+      </div>
+      ${routeTarget ? `<div class="small-note muted" style="margin-top:4px;">Auto-route: → ${escHtml(routeTarget)}</div>` : ""}
+    </div>
+    ${
+      planet.owner != null
+        ? `<div class="panel-box"><h3 style="margin-bottom:6px;">Build Queue</h3>${queueRows}</div>`
+        : ""
+    }
+    <div class="panel-box">
+      <h3 style="margin-bottom:6px;">Orbiting Fleets (${orbiting.length})</h3>
+      <div class="quick-list">${orbitRows}</div>
+    </div>
+  `;
+
+  container.innerHTML = html;
+  wireOmniscientPlanetEvents(container, ctx);
+}
+
+function wireOmniscientPlanetEvents(container, ctx) {
+  container.querySelectorAll("[data-spec-focus-emp]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const val = btn.dataset.specFocusEmp;
+      ctx.onSpectatorListFilter?.(val === "all" ? "all" : Number(val));
+    })
+  );
+  container.querySelector("#planet-quick-search")?.addEventListener("input", (e) => {
+    ctx.onPlanetSearch?.(e.target.value);
+  });
+  container.querySelectorAll("[data-pick-planet]").forEach((btn) =>
+    btn.addEventListener("click", () => ctx.onSelectPlanet(Number(btn.dataset.pickPlanet)))
+  );
+  container.querySelectorAll("[data-pick-orbit-fleet]").forEach((btn) =>
+    btn.addEventListener("click", () =>
+      (ctx.onJumpToFleet || ctx.onSelectFleet)(Number(btn.dataset.pickOrbitFleet))
+    )
+  );
+}
+
+function renderOmniscientFleetTab(container, ctx, scannedFleet) {
+  const { gameState, selection } = ctx;
+  const omni = gameState.omniscient || {};
+  const allFleets = omni.fleets || [];
+  const empFilter = ctx.spectatorListFilter ?? "all";
+  const query = String(ctx.fleetSearchQuery || "").trim().toLowerCase();
+
+  const filtered = allFleets
+    .filter((f) => {
+      if (empFilter !== "all" && f.owner !== Number(empFilter)) return false;
+      if (query && !f.name.toLowerCase().includes(query)) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      const sa = Object.values(a.ships || {}).reduce((x, y) => x + Number(y || 0), 0);
+      const sb = Object.values(b.ships || {}).reduce((x, y) => x + Number(y || 0), 0);
+      return sb - sa || a.id - b.id;
+    });
+
+  const fleetChips = filtered
+    .slice(0, 60)
+    .map((f) => {
+      const activeId =
+        scannedFleet?.id ?? (selection.type === "fleet" ? selection.id : null);
+      const act = activeId === f.id ? "active" : "";
+      const col = empireColor(f.owner);
+      const cnt = Object.values(f.ships || {}).reduce((x, y) => x + Number(y || 0), 0);
+      return `<button type="button" class="quick-chip ${act}" data-pick-fleet="${f.id}">
+        <span class="victory-emp-dot" style="background:${col};display:inline-block;margin-right:4px;"></span>${escHtml(f.name)} (${cnt})
+      </button>`;
+    })
+    .join("");
+
+  let html = `
+    <div class="panel-box">
+      <div class="row-between" style="gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+        <span class="lbl">Fleets (${filtered.length}/${allFleets.length})</span>
+        <span class="badge badge-spectate">OMNISCIENT</span>
+      </div>
+      ${renderSpectatorEmpChipBar(gameState, empFilter, true)}
+      <input id="fleet-quick-search" type="search" class="input-sm" value="${escHtml(ctx.fleetSearchQuery || "")}" placeholder="Filter fleets..." style="width:100%;margin:6px 0;" aria-label="Filter fleets" />
+      <div class="quick-list selector-chip-scroll">${fleetChips || `<span class="muted">No matching fleets</span>`}</div>
+    </div>
+  `;
+
+  const fid = scannedFleet?.id ?? (selection.type === "fleet" ? selection.id : filtered[0]?.id);
+  const fleet = allFleets.find((f) => f.id === fid);
+  if (!fleet) {
+    container.innerHTML = html + `<div class="panel-box muted">Select a fleet on the starmap to inspect it.</div>`;
+    wireOmniscientFleetEvents(container, ctx);
+    return;
+  }
+
+  const ownerCol = empireColor(fleet.owner);
+  const ownerEmp =
+    omni.empires?.[String(fleet.owner)] || omni.empires?.[fleet.owner];
+  const dStats =
+    omni.design_stats_by_empire?.[String(fleet.owner)] ||
+    omni.design_stats_by_empire?.[fleet.owner] ||
+    {};
+  const shipEntries = Object.entries(fleet.ships || {}).filter(([, c]) => Number(c) > 0);
+  const totalShips = shipEntries.reduce((s, [, c]) => s + Number(c), 0);
+  let totalMass = 0;
+  const shipRows = shipEntries
+    .map(([did, cnt]) => {
+      const d = (ownerEmp?.designs || []).find((x) => String(x.id) === String(did));
+      const st = dStats[String(did)] || dStats[Number(did)];
+      if (st?.mass) totalMass += st.mass * Number(cnt);
+      return `<div class="row-between small-note" style="padding:3px 0;border-bottom:1px solid var(--border-subtle);">
+        <span>${escHtml(d?.name || `Design #${did}`)}</span>
+        <span class="mono">×${cnt}${st?.mass ? ` • ${formatCompactMass(st.mass * Number(cnt))}` : ""}</span>
+      </div>`;
+    })
+    .join("");
+
+  const cm = fleet.cargo_minerals || {};
+  const wpRows = (fleet.waypoints || []).length
+    ? fleet.waypoints
+        .map((wp, i) => {
+          const pName =
+            wp.planet_id != null
+              ? (omni.planets || []).find((p) => p.id === wp.planet_id)?.name || `Planet #${wp.planet_id}`
+              : wp.target_fleet_id != null
+                ? `Intercept Fleet #${wp.target_fleet_id}`
+                : `(${Math.round(wp.x)}, ${Math.round(wp.y)})`;
+          const task = typeof wp.task === "string" ? wp.task : Object.keys(wp.task || {})[0] || "None";
+          return `<div class="row-between small-note mono" style="padding:2px 0;">
+            <span>WP${i + 1}: ${escHtml(pName)}</span>
+            <span class="muted">W${wp.warp}${task !== "None" ? ` • ${escHtml(task)}` : ""}</span>
+          </div>`;
+        })
+        .join("")
+    : `<div class="muted small-note">Orbiting / no waypoints</div>`;
+  const bp = fleet.battle_plan || {};
+
+  html += `
+    <div class="panel-box">
+      <div class="row-between" style="gap:8px;flex-wrap:wrap;">
+        <h3 style="margin:0;">${escHtml(fleet.name)} <span class="muted mono">#${fleet.id}</span></h3>
+        <span class="mono muted">(${Math.round(fleet.x)}, ${Math.round(fleet.y)})</span>
+      </div>
+      <div style="margin:6px 0 8px;">
+        <span class="badge"><span class="victory-emp-dot" style="background:${ownerCol};display:inline-block;margin-right:4px;"></span>${escHtml(spectatorEmpireLabel(gameState, fleet.owner))}</span>
+      </div>
+      <div class="stat-grid">
+        <div class="stat-cell"><div class="lbl">Ships</div><div class="val mono">${totalShips}</div></div>
+        <div class="stat-cell"><div class="lbl">Mass</div><div class="val mono">${formatCompactMass(totalMass)}</div></div>
+        <div class="stat-cell"><div class="lbl">Fuel</div><div class="val mono">${(fleet.fuel || 0).toLocaleString()} mg</div></div>
+        <div class="stat-cell"><div class="lbl">Colonists</div><div class="val mono">${(fleet.cargo_colonists || 0).toLocaleString()}</div></div>
+      </div>
+      <div class="mono small-note muted" style="margin-top:6px;">
+        Cargo: I ${cm.ironium ?? 0} • B ${cm.boranium ?? 0} • G ${cm.germanium ?? 0} kT
+      </div>
+      <div class="small-note muted" style="margin-top:3px;">
+        Plan: ${escHtml(bp.primary || "ArmedShips")} / ${escHtml(bp.tactic || "MaximizeDamage")}${fleet.repeat_orders ? " • Repeat" : ""}
+      </div>
+    </div>
+    <div class="panel-box">
+      <h3 style="margin-bottom:6px;">Ship Composition</h3>
+      ${shipRows || `<div class="muted small-note">No ships</div>`}
+    </div>
+    <div class="panel-box">
+      <h3 style="margin-bottom:6px;">Waypoints</h3>
+      ${wpRows}
+    </div>
+  `;
+
+  container.innerHTML = html;
+  wireOmniscientFleetEvents(container, ctx);
+}
+
+function wireOmniscientFleetEvents(container, ctx) {
+  container.querySelectorAll("[data-spec-focus-emp]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const val = btn.dataset.specFocusEmp;
+      ctx.onSpectatorListFilter?.(val === "all" ? "all" : Number(val));
+    })
+  );
+  container.querySelector("#fleet-quick-search")?.addEventListener("input", (e) => {
+    ctx.onFleetSearch?.(e.target.value);
+  });
+  container.querySelectorAll("[data-pick-fleet]").forEach((btn) =>
+    btn.addEventListener("click", () => ctx.onSelectFleet(Number(btn.dataset.pickFleet)))
+  );
+}
+
+function renderOmniscientTechAndLogTab(container, ctx) {
+  const { gameState } = ctx;
+  const omni = gameState.omniscient || {};
+  const emps = gameState.spectator_empires || [];
+  const focusEid =
+    ctx.spectatorFocusEmpireId != null &&
+    (omni.empires?.[String(ctx.spectatorFocusEmpireId)] ||
+      omni.empires?.[ctx.spectatorFocusEmpireId])
+      ? ctx.spectatorFocusEmpireId
+      : emps[0]?.id ?? 1;
+  const emp = omni.empires?.[String(focusEid)] || omni.empires?.[focusEid];
+  const tCosts =
+    omni.tech_costs_by_empire?.[String(focusEid)] ||
+    omni.tech_costs_by_empire?.[focusEid] ||
+    {};
+  const logs =
+    omni.turn_logs_by_empire?.[String(focusEid)] ||
+    omni.turn_logs_by_empire?.[focusEid] ||
+    [];
+  const fields = ["Energy", "Weapons", "Propulsion", "Construction", "Electronics", "Biotechnology"];
+  const techRows = emp
+    ? fields
+        .map((f) => {
+          const lvl = emp.tech?.[f.toLowerCase()] ?? 0;
+          const rp = emp.research_progress?.[f] ?? 0;
+          const cost = tCosts[f] ?? 0;
+          const isFocus = emp.research_field === f;
+          return `<div class="row-between small-note mono" style="padding:3px 0;border-bottom:1px solid var(--border-subtle);">
+            <span>${f}${isFocus ? ` <span class="badge badge-ok">Focus</span>` : ""}</span>
+            <span>L${lvl} <span class="muted">(${cost === 0 ? "MAX" : `${rp}/${cost}`})</span></span>
+          </div>`;
+        })
+        .join("")
+    : "";
+
+  const logRows = logs.length
+    ? logs
+        .map((entry) => {
+          const isBattle = entry.replay_index != null;
+          return `<div class="log-entry ${isBattle ? "battle" : ""}" ${isBattle ? `data-replay-idx="${entry.replay_index}"` : ""}>
+            <div class="log-entry-msg">${escHtml(entry.message || "")}</div>
+          </div>`;
+        })
+        .join("")
+    : `<div class="muted small-note">No turn log events for Yr ${gameState.view.year}.</div>`;
+
+  const battles = gameState.view.recent_replays || [];
+  container.innerHTML = `
+    <div class="panel-box">
+      <div class="row-between" style="gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+        <span class="lbl">Inspect Empire</span>
+        <span class="badge badge-spectate">OMNISCIENT</span>
+      </div>
+      ${renderSpectatorEmpChipBar(gameState, focusEid, false)}
+    </div>
+    <div class="panel-box">
+      <div class="row-between" style="margin-bottom:6px;">
+        <h3 style="margin:0;">Tech Levels (${escHtml(emp?.race?.prt || "")})</h3>
+        <button id="btn-open-tech-tree" class="btn btn-sm" type="button">Full Tree</button>
+      </div>
+      ${emp ? `<div class="muted small-note" style="margin-bottom:6px;">Research Tax: <strong>${emp.research_pct ?? 0}%</strong></div>` : ""}
+      ${techRows}
+    </div>
+    <div class="panel-box turn-log-panel">
+      <div class="row-between" style="margin-bottom:6px;">
+        <h3 style="margin:0;">Turn Log — Yr ${gameState.view.year}</h3>
+        ${battles.length > 0 ? `<button id="btn-open-vcr-from-log" class="btn btn-sm btn-primary" type="button">Battles (${battles.length})</button>` : ""}
+      </div>
+      <div class="log-list">${logRows}</div>
+    </div>
+  `;
+
+  container.querySelectorAll("[data-spec-focus-emp]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      ctx.onSelectSpectatorFocusEmpire?.(Number(btn.dataset.specFocusEmp));
+    })
+  );
+  container.querySelector("#btn-open-tech-tree")?.addEventListener("click", () => ctx.onOpenTechTree?.());
+  container.querySelector("#btn-open-vcr-from-log")?.addEventListener("click", () => ctx.onOpenVcr?.(0));
+  container.querySelectorAll(".log-entry.battle").forEach((el) =>
+    el.addEventListener("click", () => ctx.onOpenVcr?.(Number(el.dataset.replayIdx || 0)))
+  );
 }
