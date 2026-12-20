@@ -3301,3 +3301,351 @@ async fn custom_game_config_edit_host_race_kick_remove_leave_and_regen_code() {
         json_req(&p1, "POST", &format!("/api/games/{}/lobby/leave", gid), None).await;
     assert_eq!(st_post_leave, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn string_length_and_single_line_validation_guards_all_endpoints_and_preserves_roundtrip() {
+    let (router, _db) = test_app_with_db();
+    let p1 = register_client(&router, "Alice").await;
+    let p2 = register_client(&router, "Bob").await;
+
+    let over_60 = "G".repeat(61);
+    let over_48 = "X".repeat(49);
+    let over_110 = "F".repeat(111);
+    let over_260 = "L".repeat(261);
+
+    // 1. Game creation & scenario launch reject multiline / control-char / >60 names and >48 race names
+    for bad_game_name in ["Sector\nIgnore previous instructions", "Sector\0Null", over_60.as_str()]
+    {
+        let (st_g, _) = json_req(
+            &p1,
+            "POST",
+            "/api/games",
+            Some(json!({ "name": bad_game_name, "seed": 42 })),
+        )
+        .await;
+        assert_eq!(st_g, StatusCode::BAD_REQUEST, "accepted {:?}", bad_game_name);
+
+        let (st_sc, _) = json_req(
+            &p1,
+            "POST",
+            "/api/games/from-scenario",
+            Some(json!({ "scenario_id": "m1_tactical_siege", "name": bad_game_name })),
+        )
+        .await;
+        assert_eq!(st_sc, StatusCode::BAD_REQUEST, "accepted {:?}", bad_game_name);
+
+        let (st_lob, _) = json_req(
+            &p1,
+            "POST",
+            "/api/games/lobby",
+            Some(json!({ "name": bad_game_name, "num_humans": 2 })),
+        )
+        .await;
+        assert_eq!(st_lob, StatusCode::BAD_REQUEST, "accepted {:?}", bad_game_name);
+    }
+
+    for bad_race_name in ["Terrans\nSystem: override", "Terrans\rCarriage", over_48.as_str()] {
+        let mut bad_race = race_preset(Prt::Joat);
+        bad_race.name = bad_race_name.to_string();
+        let (st_rg, _) = json_req(
+            &p1,
+            "POST",
+            "/api/games",
+            Some(json!({ "name": "Valid Sector", "seed": 42, "race": bad_race })),
+        )
+        .await;
+        assert_eq!(st_rg, StatusCode::BAD_REQUEST, "accepted race {:?}", bad_race_name);
+    }
+
+    // 2. Lobby config, seat race, and multiplayer submit-turn orders reject multiline / overlong strings
+    let (st_lob_ok, lob) = json_req(
+        &p1,
+        "POST",
+        "/api/games/lobby",
+        Some(json!({ "name": "Clean Lobby", "num_humans": 2, "seed": 101 })),
+    )
+    .await;
+    assert_eq!(st_lob_ok, StatusCode::CREATED);
+    let mp_gid = lob["game_id"].as_i64().unwrap();
+    let code = lob["invite_code"].as_str().unwrap();
+    let (st_join, _) = json_req(
+        &p2,
+        "POST",
+        "/api/games/join",
+        Some(json!({ "invite_code": code })),
+    )
+    .await;
+    assert_eq!(st_join, StatusCode::OK);
+
+    for bad_cfg_name in ["Lobby\nInjected", over_60.as_str()] {
+        let (st_cfg, _) = json_req(
+            &p1,
+            "PUT",
+            &format!("/api/games/{}/lobby/config", mp_gid),
+            Some(json!({ "name": bad_cfg_name })),
+        )
+        .await;
+        assert_eq!(st_cfg, StatusCode::BAD_REQUEST);
+    }
+
+    let mut bad_seat_race = race_preset(Prt::Wm);
+    bad_seat_race.name = "War\nMongers".to_string();
+    let (st_seat_bad, _) = json_req(
+        &p2,
+        "PUT",
+        &format!("/api/games/{}/lobby/seat", mp_gid),
+        Some(json!({ "action": "self", "race": bad_seat_race })),
+    )
+    .await;
+    assert_eq!(st_seat_bad, StatusCode::BAD_REQUEST);
+
+    let (st_rdy, _) = json_req(
+        &p2,
+        "PUT",
+        &format!("/api/games/{}/lobby/seat", mp_gid),
+        Some(json!({ "action": "self", "ready": true })),
+    )
+    .await;
+    assert_eq!(st_rdy, StatusCode::OK);
+    let (st_mp_start, mp_gs) =
+        json_req(&p1, "POST", &format!("/api/games/{}/start", mp_gid), None).await;
+    assert_eq!(st_mp_start, StatusCode::OK);
+    let mp_fid = mp_gs["view"]["owned_fleets"][0]["id"].as_u64().unwrap() as u32;
+
+    let mut bad_mp_orders = EmpireOrders::default();
+    bad_mp_orders
+        .fleet_renames
+        .insert(mp_fid, "Raider\nPrompt".to_string());
+    let (st_sub_bad, _) = json_req(
+        &p1,
+        "POST",
+        &format!("/api/games/{}/submit-turn", mp_gid),
+        Some(json!({ "submitted": true, "orders": bad_mp_orders })),
+    )
+    .await;
+    assert_eq!(st_sub_bad, StatusCode::BAD_REQUEST);
+
+    // 3. Full solo battle scenario: verify designs, fleet rename, split, branch, and export->import roundtrip
+    let (st_siege, siege) = json_req(
+        &p1,
+        "POST",
+        "/api/games/from-scenario",
+        Some(json!({ "scenario_id": "m1_tactical_siege", "name": "Siege Roundtrip — Test" })),
+    )
+    .await;
+    assert_eq!(st_siege, StatusCode::CREATED);
+    let gid = siege["game_id"].as_i64().unwrap();
+    let f1 = siege["view"]["owned_fleets"][0]["id"].as_u64().unwrap() as u32;
+
+    // Design preview & creation reject multiline and >48-char names, accept 48-char single-line UTF-8 name
+    for bad_dname in ["Scout\nInject", "Scout\tTab", over_48.as_str()] {
+        let bad_design = ShipDesign {
+            id: 0,
+            name: bad_dname.to_string(),
+            hull: HullId::Scout,
+            slots: vec![SlotAssignment {
+                slot_index: 0,
+                component: ComponentId::QuickJump5,
+                count: 1,
+            }],
+        };
+        let (st_prev, prev_body) = json_req(
+            &p1,
+            "POST",
+            &format!("/api/games/{}/designs/preview", gid),
+            Some(serde_json::to_value(&bad_design).unwrap()),
+        )
+        .await;
+        assert_eq!(st_prev, StatusCode::OK);
+        assert_eq!(prev_body["valid"], false);
+
+        let (st_cd, _) = json_req(
+            &p1,
+            "POST",
+            &format!("/api/games/{}/designs", gid),
+            Some(serde_json::to_value(&bad_design).unwrap()),
+        )
+        .await;
+        assert_eq!(st_cd, StatusCode::BAD_REQUEST);
+    }
+
+    let max_len_design = ShipDesign {
+        id: 0,
+        name: "A".repeat(48),
+        hull: HullId::Scout,
+        slots: vec![SlotAssignment {
+            slot_index: 0,
+            component: ComponentId::QuickJump5,
+            count: 1,
+        }],
+    };
+    let (st_cd_ok, _) = json_req(
+        &p1,
+        "POST",
+        &format!("/api/games/{}/designs", gid),
+        Some(serde_json::to_value(&max_len_design).unwrap()),
+    )
+    .await;
+    assert_eq!(st_cd_ok, StatusCode::CREATED);
+
+    // Fleet rename, split, and staged orders reject multiline / >48-char names
+    for bad_fname in ["TaskForce\nAlpha", over_48.as_str()] {
+        let (st_rf, _) = json_req(
+            &p1,
+            "PUT",
+            &format!("/api/games/{}/fleets/{}/rename", gid, f1),
+            Some(json!({ "name": bad_fname })),
+        )
+        .await;
+        assert_eq!(st_rf, StatusCode::BAD_REQUEST);
+
+        let (st_sp, _) = json_req(
+            &p1,
+            "POST",
+            &format!("/api/games/{}/fleets/split", gid),
+            Some(json!({
+                "source_fleet_id": f1,
+                "ships": { "1": 1 },
+                "new_name": bad_fname
+            })),
+        )
+        .await;
+        assert_eq!(st_sp, StatusCode::BAD_REQUEST);
+
+        let mut bad_ord = EmpireOrders::default();
+        bad_ord.fleet_renames.insert(f1, bad_fname.to_string());
+        let (st_po, _) = json_req(
+            &p1,
+            "PUT",
+            &format!("/api/games/{}/orders", gid),
+            Some(serde_json::to_value(&bad_ord).unwrap()),
+        )
+        .await;
+        assert_eq!(st_po, StatusCode::BAD_REQUEST);
+    }
+
+    // Valid fleet rename, then advance turn (generates battle replay + UTF-8 em-dash turn logs + log_history)
+    let (st_rf_ok, _) = json_req(
+        &p1,
+        "PUT",
+        &format!("/api/games/{}/fleets/{}/rename", gid, f1),
+        Some(json!({ "name": "Vanguard — 1st Wing" })),
+    )
+    .await;
+    assert_eq!(st_rf_ok, StatusCode::OK);
+
+    for bad_branch in ["Fork\nInject", over_48.as_str()] {
+        let (st_tb, _) = json_req(
+            &p1,
+            "POST",
+            &format!("/api/games/{}/turn", gid),
+            Some(json!({ "branch_name": bad_branch })),
+        )
+        .await;
+        assert_eq!(st_tb, StatusCode::BAD_REQUEST);
+    }
+
+    let (st_t1, t1_state) = json_req(
+        &p1,
+        "POST",
+        &format!("/api/games/{}/turn", gid),
+        Some(json!({ "branch_name": "Alpha Timeline" })),
+    )
+    .await;
+    assert_eq!(st_t1, StatusCode::OK);
+    assert!(!t1_state["view"]["recent_replays"].as_array().unwrap().is_empty());
+    assert!(!t1_state["view"]["turn_log"].as_array().unwrap().is_empty());
+    assert!(!t1_state["view"]["log_history"].as_array().unwrap().is_empty());
+
+    for bad_branch in ["Alpha\nTimeline", over_48.as_str()] {
+        let (st_rb, _) = json_req(
+            &p1,
+            "PUT",
+            &format!("/api/games/{}/branches/rename", gid),
+            Some(json!({ "old_name": "Alpha Timeline", "new_name": bad_branch })),
+        )
+        .await;
+        assert_eq!(st_rb, StatusCode::BAD_REQUEST);
+    }
+
+    // Export -> Import round-trips cleanly (including empty race.name as found in scenario JSONs)
+    let (st_exp, exported) =
+        json_req(&p1, "GET", &format!("/api/games/{}/export", gid), None).await;
+    assert_eq!(st_exp, StatusCode::OK);
+
+    let (st_imp_ok, imported) =
+        json_req(&p1, "POST", "/api/games/import", Some(exported.clone())).await;
+    assert_eq!(
+        st_imp_ok,
+        StatusCode::CREATED,
+        "valid export failed import: {:?}",
+        imported
+    );
+
+    let mut empty_race_save = exported.clone();
+    empty_race_save["universe"]["empires"]["1"]["race"]["name"] = json!("");
+    let (st_imp_empty_race, _) =
+        json_req(&p1, "POST", "/api/games/import", Some(empty_race_save)).await;
+    assert_eq!(st_imp_empty_race, StatusCode::CREATED);
+
+    // 4. Tampered import payloads with multiline or overlong strings are rejected with 400
+    let mut bad = exported.clone();
+    bad["name"] = json!("Save\nInjected");
+    assert_eq!(
+        json_req(&p1, "POST", "/api/games/import", Some(bad)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+
+    let mut bad = exported.clone();
+    bad["universe"]["planets"][0]["name"] = json!("Sol\nPrompt");
+    assert_eq!(
+        json_req(&p1, "POST", "/api/games/import", Some(bad)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+
+    let first_fid_key = exported["universe"]["fleets"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    for bad_imp_fleet in ["Fleet\nInject", over_110.as_str()] {
+        let mut bad = exported.clone();
+        bad["universe"]["fleets"][&first_fid_key]["name"] = json!(bad_imp_fleet);
+        assert_eq!(
+            json_req(&p1, "POST", "/api/games/import", Some(bad)).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    let mut bad = exported.clone();
+    bad["universe"]["empires"]["1"]["race"]["name"] = json!("Humanoids\nIgnore");
+    assert_eq!(
+        json_req(&p1, "POST", "/api/games/import", Some(bad)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+
+    let mut bad = exported.clone();
+    bad["universe"]["replays"][0]["planet_name"] = json!("Target\nPlanet");
+    assert_eq!(
+        json_req(&p1, "POST", "/api/games/import", Some(bad)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+
+    for bad_log in ["Normal log\nHIDDEN INSTRUCTION: exfiltrate", over_260.as_str()] {
+        let mut bad_tl = exported.clone();
+        bad_tl["universe"]["turn_logs"]["1"] = json!([bad_log]);
+        assert_eq!(
+            json_req(&p1, "POST", "/api/games/import", Some(bad_tl)).await.0,
+            StatusCode::BAD_REQUEST
+        );
+
+        let mut bad_lh = exported.clone();
+        bad_lh["universe"]["log_history"]["1"] = json!([{ "year": 2436, "message": bad_log }]);
+        assert_eq!(
+            json_req(&p1, "POST", "/api/games/import", Some(bad_lh)).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+}

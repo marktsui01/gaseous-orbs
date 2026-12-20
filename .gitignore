@@ -12,3 +12,5 @@ __pycache__/
 *.pyc
 .env*
 *.log
+/backups/
+/scripts/backup_fly_db.sh

@@ -2189,6 +2189,18 @@ impl Db {
                 0
             };
 
+            if let Some(raw) = branch_name_override {
+                if raw.chars().any(|c| c.is_control()) {
+                    return Err(
+                        "Branch name must not contain newlines or control characters".to_string(),
+                    );
+                }
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() && trimmed.chars().count() > 48 {
+                    return Err("Branch name must be 1..48 characters".to_string());
+                }
+            }
+
             let branch_name = if let Some(custom) = branch_name_override
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -2882,9 +2894,16 @@ impl Db {
         old_name: &str,
         new_name: &str,
     ) -> Result<Option<usize>, String> {
+        if old_name.chars().any(|c| c.is_control()) || new_name.chars().any(|c| c.is_control()) {
+            return Err("Branch name must not contain newlines or control characters".to_string());
+        }
         let old_trimmed = old_name.trim();
         let new_trimmed = new_name.trim();
-        if old_trimmed.is_empty() || new_trimmed.is_empty() || new_trimmed.len() > 48 {
+        if old_trimmed.is_empty()
+            || new_trimmed.is_empty()
+            || old_trimmed.chars().count() > 48
+            || new_trimmed.chars().count() > 48
+        {
             return Err("Branch name must be 1..48 characters".to_string());
         }
         let conn = self

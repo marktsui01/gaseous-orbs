@@ -4105,8 +4105,15 @@ fn validate_design_inner(
     race: &RaceConfig,
     strict_required_slots: bool,
 ) -> Result<(), String> {
-    if design.name.trim().is_empty() {
+    if design.name.chars().any(|c| c.is_control()) {
+        return Err("Design name must not contain newlines or control characters".to_string());
+    }
+    let trimmed_name = design.name.trim();
+    if trimmed_name.is_empty() {
         return Err("Design name must not be empty".to_string());
+    }
+    if trimmed_name.chars().count() > 48 {
+        return Err("Design name must be 1..48 characters".to_string());
     }
     trait_req_satisfied(&hull_trait_req(design.hull), race)
         .map_err(|e| format!("Hull {}: {}", hull_spec(design.hull).name, e))?;

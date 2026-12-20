@@ -532,9 +532,15 @@ pub fn rename_fleet(
     fleet_id: FleetId,
     new_name: &str,
 ) -> Result<(), String> {
+    if new_name.chars().any(|c| c.is_control()) {
+        return Err("Fleet name must not contain newlines or control characters".to_string());
+    }
     let trimmed = new_name.trim();
     if trimmed.is_empty() {
         return Err("Fleet name cannot be empty".to_string());
+    }
+    if trimmed.chars().count() > 48 {
+        return Err("Fleet name must be 1..48 characters".to_string());
     }
     let f = universe
         .fleets
@@ -543,7 +549,7 @@ pub fn rename_fleet(
     if f.owner != empire_id {
         return Err("Cannot rename another empire's fleet".to_string());
     }
-    f.name = trimmed.chars().take(48).collect();
+    f.name = trimmed.to_string();
     Ok(())
 }
 
@@ -715,6 +721,17 @@ pub fn apply_fleet_op(
             cargo_minerals,
             new_name,
         } => {
+            if let Some(raw) = new_name.as_deref() {
+                if raw.chars().any(|c| c.is_control()) {
+                    return Err(
+                        "Fleet name must not contain newlines or control characters".to_string(),
+                    );
+                }
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() && trimmed.chars().count() > 48 {
+                    return Err("Fleet name must be 1..48 characters".to_string());
+                }
+            }
             let emp = universe
                 .empires
                 .get(&empire_id)
@@ -761,16 +778,19 @@ pub fn apply_fleet_op(
                 }
             }
 
-            let truncated_name = new_name
+            let split_name = new_name
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(|s| s.chars().take(48).collect::<String>())
-                .unwrap_or_else(|| format!("{} Split", src.name));
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    let base: String = src.name.chars().take(42).collect();
+                    format!("{} Split", base.trim_end())
+                });
 
             let mut new_fleet = Fleet {
                 id: universe.next_fleet_id,
-                name: truncated_name,
+                name: split_name,
                 owner: empire_id,
                 x: src.x,
                 y: src.y,

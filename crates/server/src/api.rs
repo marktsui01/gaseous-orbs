@@ -33,9 +33,9 @@ use sim_core::rules::{
 };
 use sim_core::scenarios::{all_scenario_metas, build_scenario, ScenarioMeta};
 use sim_core::state::{
-    AiCheeseStrategy, AiDifficulty, ComponentId, ComputedShipStats, Cost, DesignId, EmpireId,
-    EmpireOrders, EmpireTurnStats, Fleet, FleetId, FleetOp, HullId, Minerals, PlanetId, PlayerView,
-    Prt, QueueItemKind, RaceConfig, ShipDesign, TechField, TechLevels, UniverseState,
+    AiCheeseStrategy, AiDifficulty, BattleEvent, ComponentId, ComputedShipStats, Cost, DesignId,
+    EmpireId, EmpireOrders, EmpireTurnStats, Fleet, FleetId, FleetOp, HullId, Minerals, PlanetId,
+    PlayerView, Prt, QueueItemKind, RaceConfig, ShipDesign, TechField, TechLevels, UniverseState,
 };
 use sim_core::turn::{
     apply_fleet_op, fleet_cargo_capacity, proportional_cargo_split, rename_fleet, resolve_turn,
@@ -897,11 +897,115 @@ fn map_db_error(err: String) -> ApiError {
         || err.contains("solo team")
         || err.contains("Invite code")
         || err.contains("only be edited")
+        || err.contains("Branch name")
+        || err.contains("already exists")
     {
         ApiError(StatusCode::BAD_REQUEST, err)
     } else {
         ApiError(StatusCode::INTERNAL_SERVER_ERROR, err)
     }
+}
+
+const MAX_GAME_NAME_CHARS: usize = 60;
+const MAX_BRANCH_NAME_CHARS: usize = 48;
+const MAX_ENTITY_NAME_CHARS: usize = 48;
+const MAX_SEEN_DESIGN_KEY_CHARS: usize = 32;
+const MAX_IMPORTED_FLEET_NAME_CHARS: usize = 110;
+const MAX_IMPORTED_LOG_LINE_CHARS: usize = 260;
+const MAX_IMPORTED_TURN_LOGS_PER_EMPIRE: usize = 1_024;
+const MAX_IMPORTED_LOG_HISTORY_PER_EMPIRE: usize = 256;
+const MAX_IMPORTED_REPLAYS: usize = 512;
+const MAX_IMPORTED_REPLAY_EVENTS: usize = 8_192;
+
+fn validate_single_line_str(
+    raw: &str,
+    label: &str,
+    allow_empty: bool,
+    max_chars: usize,
+) -> Result<String, String> {
+    if raw.chars().any(|c| c.is_control()) {
+        return Err(format!(
+            "{} must not contain newlines or control characters",
+            label
+        ));
+    }
+    let trimmed = raw.trim();
+    if !allow_empty && trimmed.is_empty() {
+        return Err(format!("{} must not be empty", label));
+    }
+    if trimmed.chars().count() > max_chars {
+        return Err(format!(
+            "{} must be at most {} characters",
+            label, max_chars
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_optional_single_line(
+    opt: Option<&str>,
+    label: &str,
+    max_chars: usize,
+) -> Result<Option<String>, ApiError> {
+    let Some(raw) = opt else {
+        return Ok(None);
+    };
+    if raw.chars().any(|c| c.is_control()) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!("{} must not contain newlines or control characters", label),
+        ));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > max_chars {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!("{} must be at most {} characters", label, max_chars),
+        ));
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+fn validate_and_normalize_race(race: &mut RaceConfig) -> Result<(), ApiError> {
+    let pts = evaluate_race_points(race);
+    if !pts.is_valid {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "Custom race exceeds 1,650 Advantage Point budget (remaining: {})",
+                pts.remaining
+            ),
+        ));
+    }
+    match validate_optional_single_line(Some(&race.name), "Race name", MAX_ENTITY_NAME_CHARS)? {
+        Some(clean) => race.name = clean,
+        None => race.name = race_preset(race.prt).name,
+    }
+    Ok(())
+}
+
+fn validate_orders_strings(orders: &EmpireOrders) -> Result<(), ApiError> {
+    for name in orders.fleet_renames.values() {
+        validate_single_line_str(name, "Fleet name", false, MAX_ENTITY_NAME_CHARS)
+            .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+    }
+    for op in &orders.fleet_ops {
+        if let FleetOp::Split {
+            new_name: Some(name),
+            ..
+        } = op
+        {
+            validate_optional_single_line(Some(name.as_str()), "Fleet name", MAX_ENTITY_NAME_CHARS)?;
+        }
+    }
+    for d in &orders.new_designs {
+        validate_single_line_str(&d.name, "Design name", false, MAX_ENTITY_NAME_CHARS)
+            .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+    }
+    Ok(())
 }
 
 fn generate_invite_code() -> String {
@@ -1032,13 +1136,12 @@ async fn create_from_scenario(
             format!("Scenario '{}' not found", req.scenario_id),
         )
     })?;
-    let game_name = req
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(built.meta.name)
-        .to_string();
+    let game_name = validate_optional_single_line(
+        req.name.as_deref(),
+        "Game name",
+        MAX_GAME_NAME_CHARS,
+    )?
+    .unwrap_or_else(|| built.meta.name.to_string());
 
     let (game_id, timeline) = state
         .db
@@ -1167,11 +1270,12 @@ async fn create_game(
         .num_planets
         .unwrap_or_else(|| planet_count_for(size_preset, density_preset))
         .clamp(12, 1000);
-    let name = req
-        .name
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| format!("Sector {}", seed % 10_000));
+    let name = validate_optional_single_line(
+        req.name.as_deref(),
+        "Game name",
+        MAX_GAME_NAME_CHARS,
+    )?
+    .unwrap_or_else(|| format!("Sector {}", seed % 10_000));
 
     let human_empire_id: EmpireId = 1;
     let ai_difficulty = match req
@@ -1199,21 +1303,7 @@ async fn create_game(
         },
     };
     let custom_race = if let Some(mut race) = req.race {
-        let pts = evaluate_race_points(&race);
-        if !pts.is_valid {
-            return Err(ApiError(
-                StatusCode::BAD_REQUEST,
-                format!(
-                    "Custom race exceeds 1,650 Advantage Point budget (remaining: {})",
-                    pts.remaining
-                ),
-            ));
-        }
-        if race.name.trim().is_empty() {
-            race.name = race_preset(race.prt).name;
-        } else {
-            race.name = race.name.trim().to_string();
-        }
+        validate_and_normalize_race(&mut race)?;
         Some(race)
     } else {
         None
@@ -1398,21 +1488,7 @@ async fn create_lobby_handler(
     let default_diff = parse_ai_difficulty_opt(req.ai_difficulty.as_deref())?;
     let default_diff_str = format!("{:?}", default_diff);
     let host_race = if let Some(mut r) = req.race {
-        let pts = evaluate_race_points(&r);
-        if !pts.is_valid {
-            return Err(ApiError(
-                StatusCode::BAD_REQUEST,
-                format!(
-                    "Custom race exceeds 1,650 Advantage Point budget (remaining: {})",
-                    pts.remaining
-                ),
-            ));
-        }
-        if r.name.trim().is_empty() {
-            r.name = race_preset(r.prt).name;
-        } else {
-            r.name = r.name.trim().to_string();
-        }
+        validate_and_normalize_race(&mut r)?;
         Some(r)
     } else {
         None
@@ -1507,19 +1583,18 @@ async fn create_lobby_handler(
 
     let human_total = seats.iter().filter(|s| s.is_human).count();
     let invite_code = generate_invite_code();
-    let name = req
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            if human_total >= 2 {
-                format!("MP Sector {}", &invite_code[..4])
-            } else {
-                format!("Custom Sector {}", &invite_code[..4])
-            }
-        });
+    let name = validate_optional_single_line(
+        req.name.as_deref(),
+        "Game name",
+        MAX_GAME_NAME_CHARS,
+    )?
+    .unwrap_or_else(|| {
+        if human_total >= 2 {
+            format!("MP Sector {}", &invite_code[..4])
+        } else {
+            format!("Custom Sector {}", &invite_code[..4])
+        }
+    });
 
     let lobby = state
         .db
@@ -1581,21 +1656,7 @@ async fn update_lobby_seat_handler(
             let race_opt = if req.clear_race.unwrap_or(false) {
                 Some(None)
             } else if let Some(mut r) = req.race {
-                let pts = evaluate_race_points(&r);
-                if !pts.is_valid {
-                    return Err(ApiError(
-                        StatusCode::BAD_REQUEST,
-                        format!(
-                            "Custom race exceeds 1,650 Advantage Point budget (remaining: {})",
-                            pts.remaining
-                        ),
-                    ));
-                }
-                if r.name.trim().is_empty() {
-                    r.name = race_preset(r.prt).name;
-                } else {
-                    r.name = r.name.trim().to_string();
-                }
+                validate_and_normalize_race(&mut r)?;
                 Some(Some(r))
             } else {
                 None
@@ -1804,10 +1865,12 @@ async fn update_lobby_config_handler(
     };
     let public_scores = req.public_scores.unwrap_or(lobby.config.public_scores);
 
-    let next_name = match req.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(trimmed) => trimmed.chars().take(60).collect::<String>(),
-        None => lobby.name.clone(),
-    };
+    let next_name = validate_optional_single_line(
+        req.name.as_deref(),
+        "Game name",
+        MAX_GAME_NAME_CHARS,
+    )?
+    .unwrap_or_else(|| lobby.name.clone());
     let next_config = LobbyConfig {
         seed,
         universe_size: size_str.to_string(),
@@ -2144,6 +2207,7 @@ async fn put_orders(
     Json(mut orders): Json<EmpireOrders>,
 ) -> Result<Json<StagedOrdersResponse>, ApiError> {
     let _guard = state.lock_game(game_id).await;
+    validate_orders_strings(&orders)?;
     if let Some(rp) = orders.research_pct.as_mut() {
         *rp = (*rp).min(100);
     }
@@ -2363,6 +2427,11 @@ async fn split_fleet(
     Json(req): Json<SplitFleetRequest>,
 ) -> Result<(StatusCode, Json<SplitFleetResponse>), ApiError> {
     let _guard = state.lock_game(game_id).await;
+    let clean_new_name = validate_optional_single_line(
+        req.new_name.as_deref(),
+        "Fleet name",
+        MAX_ENTITY_NAME_CHARS,
+    )?;
     let mut stored = state
         .db
         .load_game(game_id, user.id)
@@ -2422,7 +2491,7 @@ async fn split_fleet(
             ships: req.ships,
             cargo_colonists,
             cargo_minerals,
-            new_name: req.new_name,
+            new_name: clean_new_name,
         },
     )
     .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?
@@ -2618,6 +2687,7 @@ fn resolve_game_turn_sync(
     for seat in &stored.seats {
         if seat.is_human {
             let orders = staged_by_empire.remove(&seat.empire_id).unwrap_or_default();
+            validate_orders_strings(&orders)?;
             if !orders.new_designs.is_empty() {
                 let emp = stored
                     .universe
@@ -2691,7 +2761,15 @@ async fn advance_turn(
     } else {
         let req: TurnRequest = serde_json::from_slice(&body)
             .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("Invalid JSON: {}", e)))?;
-        (req.orders, req.branch_name)
+        if let Some(ref ord) = req.orders {
+            validate_orders_strings(ord)?;
+        }
+        let clean_branch = validate_optional_single_line(
+            req.branch_name.as_deref(),
+            "Branch name",
+            MAX_BRANCH_NAME_CHARS,
+        )?;
+        (req.orders, clean_branch)
     };
 
     let db = state.db.clone();
@@ -2743,6 +2821,10 @@ async fn submit_turn_handler(
         serde_json::from_slice(&body)
             .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("Invalid JSON: {}", e)))?
     };
+
+    if let Some(ref orders) = req.orders {
+        validate_orders_strings(orders)?;
+    }
 
     let db = state.db.clone();
     let viewer_uid = user.id;
@@ -2960,6 +3042,40 @@ fn validate_import_universe(u: &UniverseState, human_empire_id: EmpireId) -> Res
     }
 
     for emp in u.empires.values() {
+        validate_single_line_str(
+            &emp.name,
+            &format!("Empire {} name", emp.id),
+            false,
+            MAX_ENTITY_NAME_CHARS,
+        )?;
+        validate_single_line_str(
+            &emp.race.name,
+            &format!("Empire {} race name", emp.id),
+            true,
+            MAX_ENTITY_NAME_CHARS,
+        )?;
+        for d in &emp.designs {
+            validate_single_line_str(
+                &d.name,
+                &format!("Empire {} design {} name", emp.id, d.id),
+                false,
+                MAX_ENTITY_NAME_CHARS,
+            )?;
+        }
+        for (key, d) in &emp.seen_designs {
+            validate_single_line_str(
+                key,
+                &format!("Empire {} seen_designs key", emp.id),
+                false,
+                MAX_SEEN_DESIGN_KEY_CHARS,
+            )?;
+            validate_single_line_str(
+                &d.name,
+                &format!("Empire {} seen design name", emp.id),
+                false,
+                MAX_ENTITY_NAME_CHARS,
+            )?;
+        }
         for h in [emp.race.grav, emp.race.temp, emp.race.rad] {
             if h.min < 0 || h.max > 100 || h.min > h.max {
                 return Err(format!("Empire {} has invalid habitability range", emp.id));
@@ -2982,6 +3098,12 @@ fn validate_import_universe(u: &UniverseState, human_empire_id: EmpireId) -> Res
     }
 
     for p in &u.planets {
+        validate_single_line_str(
+            &p.name,
+            &format!("Planet {} name", p.id),
+            false,
+            MAX_ENTITY_NAME_CHARS,
+        )?;
         if !p.x.is_finite() || !p.y.is_finite() {
             return Err(format!("Planet {} has non-finite coordinates", p.id));
         }
@@ -3009,6 +3131,12 @@ fn validate_import_universe(u: &UniverseState, human_empire_id: EmpireId) -> Res
     }
 
     for f in u.fleets.values() {
+        validate_single_line_str(
+            &f.name,
+            &format!("Fleet {} name", f.id),
+            false,
+            MAX_IMPORTED_FLEET_NAME_CHARS,
+        )?;
         if !f.x.is_finite()
             || !f.y.is_finite()
             || f.waypoints
@@ -3044,6 +3172,90 @@ fn validate_import_universe(u: &UniverseState, human_empire_id: EmpireId) -> Res
         }
     }
 
+    if u.replays.len() > MAX_IMPORTED_REPLAYS {
+        return Err(format!(
+            "Save universe has too many replays ({} > {})",
+            u.replays.len(),
+            MAX_IMPORTED_REPLAYS
+        ));
+    }
+    for (idx, rep) in u.replays.iter().enumerate() {
+        if let Some(ref pn) = rep.planet_name {
+            validate_single_line_str(
+                pn,
+                &format!("Replay {} planet name", idx),
+                false,
+                MAX_ENTITY_NAME_CHARS,
+            )?;
+        }
+        for st in &rep.initial_stacks {
+            validate_single_line_str(
+                &st.design.name,
+                &format!("Replay {} stack design name", idx),
+                false,
+                MAX_ENTITY_NAME_CHARS,
+            )?;
+        }
+        if rep.events.len() > MAX_IMPORTED_REPLAY_EVENTS {
+            return Err(format!(
+                "Replay {} has too many events ({} > {})",
+                idx,
+                rep.events.len(),
+                MAX_IMPORTED_REPLAY_EVENTS
+            ));
+        }
+        for ev in &rep.events {
+            if let BattleEvent::FireBeam { weapon_name, .. }
+            | BattleEvent::FireTorpedo { weapon_name, .. } = ev
+            {
+                validate_single_line_str(
+                    weapon_name,
+                    &format!("Replay {} weapon name", idx),
+                    false,
+                    MAX_ENTITY_NAME_CHARS,
+                )?;
+            }
+        }
+    }
+
+    for (&eid, logs) in &u.turn_logs {
+        if logs.len() > MAX_IMPORTED_TURN_LOGS_PER_EMPIRE {
+            return Err(format!(
+                "Empire {} has too many turn log entries ({} > {})",
+                eid,
+                logs.len(),
+                MAX_IMPORTED_TURN_LOGS_PER_EMPIRE
+            ));
+        }
+        for line in logs {
+            validate_single_line_str(
+                line,
+                &format!("Empire {} turn log entry", eid),
+                true,
+                MAX_IMPORTED_LOG_LINE_CHARS,
+            )?;
+        }
+    }
+
+    for (&eid, hist) in &u.log_history {
+        if hist.len() > MAX_IMPORTED_LOG_HISTORY_PER_EMPIRE {
+            return Err(format!(
+                "Empire {} has too many log history entries ({} > {})",
+                eid,
+                hist.len(),
+                MAX_IMPORTED_LOG_HISTORY_PER_EMPIRE
+            ));
+        }
+        for entry in hist {
+            validate_single_line_str(
+                &entry.message,
+                &format!("Empire {} log history entry", eid),
+                true,
+                MAX_IMPORTED_LOG_LINE_CHARS,
+            )?;
+        }
+    }
+
     Ok(())
 }
 
@@ -3058,14 +3270,15 @@ async fn import_game(
             format!("Unsupported save format '{}'", payload.format),
         ));
     }
+    let clean_name = validate_optional_single_line(
+        Some(&payload.name),
+        "Game name",
+        MAX_GAME_NAME_CHARS,
+    )?
+    .unwrap_or_else(|| "Imported Sector".to_string());
+    validate_orders_strings(&payload.staged_orders)?;
     validate_import_universe(&payload.universe, payload.human_empire_id)
         .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
-
-    let clean_name = if payload.name.trim().is_empty() {
-        "Imported Sector".to_string()
-    } else {
-        payload.name.trim().to_string()
-    };
 
     let db = state.db.clone();
     let owner_user_id = user.id;
@@ -3399,10 +3612,24 @@ async fn rename_branch_handler(
     Path(game_id): Path<i64>,
     Json(req): Json<RenameBranchRequest>,
 ) -> Result<Json<HistoryResponse>, ApiError> {
+    let old_clean = validate_single_line_str(
+        &req.old_name,
+        "Branch name",
+        false,
+        MAX_BRANCH_NAME_CHARS,
+    )
+    .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+    let new_clean = validate_single_line_str(
+        &req.new_name,
+        "Branch name",
+        false,
+        MAX_BRANCH_NAME_CHARS,
+    )
+    .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
     let _guard = state.lock_game(game_id).await;
     state
         .db
-        .rename_branch(game_id, user.id, &req.old_name, &req.new_name)
+        .rename_branch(game_id, user.id, &old_clean, &new_clean)
         .map_err(map_db_error)?
         .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id)))?;
     let (current_turn_id, nodes) = state
