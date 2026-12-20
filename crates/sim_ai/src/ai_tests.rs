@@ -544,7 +544,7 @@ fn p1_p6_doctrine_rush_memory_scrap_gates_and_tachyon_upgrades() {
         .or_default()
         .push(sim_core::state::TurnLogEntry {
             year: g.year,
-            message: "Enemy stealth ship stole minerals!".into(),
+            event: sim_core::state::TurnEvent::StealthRaidersStoleCargo { planet_id: 1 },
         });
     let v2_large = build_player_view(&g, 2).unwrap();
     crate::ai_t2::ensure_modern_designs_for_view_t2(&v2_large, &prof_hard, &mut designs);
@@ -1052,7 +1052,7 @@ fn wave2_ar_research_unblock_lr_scout_preserve_tachyon_cap_and_defenses() {
         .or_default()
         .push(sim_core::state::TurnLogEntry {
             year: 2450,
-            message: "Enemy stealth cruiser detected".into(),
+            event: sim_core::state::TurnEvent::StealthRaidersStoleCargo { planet_id: 1 },
         });
     let v_sup = build_player_view(&g, 2).unwrap();
     crate::ai_t2::ensure_modern_designs_for_view_t2(&v_sup, &prof_hard, &mut sup_designs);
@@ -2864,7 +2864,13 @@ fn cycle5_two_tier_starbase_ar_economy_packet_catcher_and_hygiene() {
         .or_default()
         .push(sim_core::state::TurnLogEntry {
             year: g_pkt.year,
-            message: "Hostile mass packet inbound!".into(),
+            event: sim_core::state::TurnEvent::PacketStruckOwnPlanet {
+                planet_id: 1,
+                warp: 10,
+                pop_lost: 500,
+                defenses_lost: 2,
+                salvaged: sim_core::state::Minerals::zero(),
+            },
         });
     let pkt_view = build_player_view(&g_pkt, 2).unwrap();
     let mut pkt_designs = Vec::new();
@@ -5325,7 +5331,7 @@ fn it_prioritizes_weapons_over_excess_biotech_and_avoids_early_ultrastation_hull
 
 #[test]
 fn is_gr_research_prioritizes_weapons_and_electronics_vs_cloak() {
-    use sim_core::state::{TechField, TechLevels, TurnLogEntry};
+    use sim_core::state::{TechField, TechLevels, TurnEvent, TurnLogEntry};
     let mut g = generate_galaxy(9603, 24, 2);
     g.year = 2450;
     {
@@ -5352,7 +5358,7 @@ fn is_gr_research_prioritizes_weapons_and_electronics_vs_cloak() {
     // When cloak threat is detected at El 10 / E10, IS rushes Electronics to unlock TachyonDetector (El 14).
     g.log_history.entry(2).or_default().push(TurnLogEntry {
         year: 2450,
-        message: "Enemy SS stole minerals with cloaked ships!".into(),
+        event: TurnEvent::StealthRaidersStoleCargo { planet_id: 1 },
     });
     let view = build_player_view(&g, 2).unwrap();
     let threats = crate::ai_t2::analyze_seen_threats_from_view(&view, true);
@@ -5375,7 +5381,7 @@ fn is_gr_research_prioritizes_weapons_and_electronics_vs_cloak() {
 
 #[test]
 fn is_mounts_tachyon_on_lighthub_and_support_dd_and_upgrades_hub_vs_cloak() {
-    use sim_core::state::{TechLevels, TurnLogEntry};
+    use sim_core::state::{TechLevels, TurnEvent, TurnLogEntry};
     let mut g = generate_galaxy(9604, 24, 2);
     g.year = 2460;
     let old_sb_id = {
@@ -5390,7 +5396,7 @@ fn is_mounts_tachyon_on_lighthub_and_support_dd_and_upgrades_hub_vs_cloak() {
     };
     g.log_history.entry(2).or_default().push(TurnLogEntry {
         year: 2460,
-        message: "Cloaked enemy raider spotted!".into(),
+        event: TurnEvent::StealthRaidersStoleCargo { planet_id: 1 },
     });
     let v1 = build_player_view(&g, 2).unwrap();
     let prof = profile_for(AiArchetype::Standard(AiDifficulty::Expert), Prt::Is);

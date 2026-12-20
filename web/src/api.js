@@ -727,49 +727,17 @@ export function resolveWaypointTarget(gameState, wp) {
   return { x: Number(wp?.x || 0), y: Number(wp?.y || 0), fleet: null, isOwned: false };
 }
 
-export function isOrderWarningLog(msg) {
-  const s = String(msg || "").toLowerCase();
-  return (
-    s.includes("cannot colonize") ||
-    s.includes("cannot bombard") ||
-    s.includes("cannot lay") ||
-    s.includes("cannot invade") ||
-    s.includes("cannot complete cargo") ||
-    s.includes("cannot load cargo") ||
-    s.includes("cargo order failed") ||
-    s.includes("lost track of target") ||
-    s.includes("ran out of fuel") ||
-    s.includes("ground invasion of ") ||
-    s.includes("fell to empire") ||
-    (s.includes("enemy forces swept") && s.includes("minefield")) ||
-    (s.includes("minefield") && (s.includes("struck an enemy") || s.includes("hit a ")))
-  );
+export function isOrderWarningLog(entry) {
+  return entry?.category === "Warning";
 }
 
-export function isInvasionSuccessLog(msg) {
-  return String(msg || "").toLowerCase().includes("ground invasion captured");
-}
-
-function escapeRegexLiteral(str) {
-  return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function findEntityMention(msg, list, keyFn) {
-  if (!Array.isArray(list) || !list.length) return null;
-  const sorted = [...list]
-    .filter((item) => item && item.name)
-    .sort((a, b) => b.name.length - a.name.length || (keyFn(a) - keyFn(b)));
-  for (const item of sorted) {
-    const escaped = escapeRegexLiteral(item.name);
-    const re = new RegExp(`(?<![A-Za-z0-9_#])${escaped}(?![A-Za-z0-9_])`);
-    if (re.test(msg)) return item;
-  }
-  return null;
+export function isInvasionSuccessLog(entry) {
+  return entry?.category === "Success";
 }
 
 /**
- * Resolve a turn log entry message to an actionable navigation target.
- * Returns null if the message has no recognizable target.
+ * Resolve a structured turn log entry to an actionable navigation target.
+ * Returns null if the entry has no target.
  */
 export function formatGravTick(tick) {
   const t = Math.max(0, Math.min(100, Number(tick ?? 50)));
@@ -793,35 +761,37 @@ export function formatEnvSummary(env) {
   return `${formatGravTick(env.grav)} • ${formatTempTick(env.temp)} • ${formatRadTick(env.rad)}`;
 }
 
-export function resolveLogEntryTarget(gameState, message) {
-  const msg = String(message || "");
-  if (!msg) return null;
+export function resolveLogEntryTarget(gameState, entry) {
+  const tgt = entry?.target;
+  if (!tgt) return null;
 
-  if (/^Research complete:/i.test(msg)) {
+  if (tgt === "Tech") {
     return { kind: "tech", label: "Tech Tree" };
   }
-
-  const fleets = gameState?.view?.owned_fleets || [];
-  const fleet = findEntityMention(msg, fleets, (f) => f.id);
-  if (fleet) {
-    return { kind: "fleet", fleetId: fleet.id, x: fleet.x, y: fleet.y, label: fleet.name };
+  if (typeof tgt === "object" && tgt.Fleet != null) {
+    const fid = Number(tgt.Fleet);
+    const fleet = (gameState?.view?.owned_fleets || []).find((f) => Number(f.id) === fid);
+    if (fleet) {
+      return { kind: "fleet", fleetId: fleet.id, x: fleet.x, y: fleet.y, label: fleet.name };
+    }
+    return null;
   }
-
-  const planets = gameState?.view?.planet_reports || gameState?.view?.owned_planets || [];
-  const planet = findEntityMention(msg, planets, (p) => p.id);
-  if (planet) {
-    return { kind: "planet", planetId: planet.id, x: planet.x, y: planet.y, label: planet.name };
+  if (typeof tgt === "object" && tgt.Planet != null) {
+    const pid = Number(tgt.Planet);
+    const planets = gameState?.view?.planet_reports || gameState?.view?.owned_planets || [];
+    const planet = planets.find((p) => Number(p.id) === pid);
+    if (planet) {
+      return { kind: "planet", planetId: planet.id, x: planet.x, y: planet.y, label: planet.name };
+    }
+    return null;
   }
-
-  const coordMatch = msg.match(/\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)/);
-  if (coordMatch) {
-    const x = Number(coordMatch[1]);
-    const y = Number(coordMatch[2]);
+  if (typeof tgt === "object" && tgt.Coords) {
+    const x = Number(tgt.Coords.x);
+    const y = Number(tgt.Coords.y);
     if (Number.isFinite(x) && Number.isFinite(y)) {
       return { kind: "coords", x, y, label: `(${Math.round(x)}, ${Math.round(y)})` };
     }
   }
-
   return null;
 }
 

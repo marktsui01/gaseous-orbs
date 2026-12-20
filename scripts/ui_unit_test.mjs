@@ -616,26 +616,14 @@ async function main() {
       false
     );
 
-    assert.equal(
-      isOrderWarningLog("Mayflower #1 cannot colonize Sol: already occupied by Empire #2."),
-      true
-    );
-    assert.equal(isOrderWarningLog("Scout #1 cannot lay mines: no minelayer modules in fleet."), true);
-    assert.equal(isOrderWarningLog("Scout #1 ran out of fuel en route and slowed to Warp 1."), true);
-    assert.equal(isOrderWarningLog("Colonized Vega with 2500 colonists."), false);
-    assert.equal(
-      isOrderWarningLog("Ground invasion of Antares was repelled! Your 4000 troops killed 2000 of 10000 defenders."),
-      true
-    );
-    assert.equal(
-      isOrderWarningLog("Freighter #1 cannot invade Antares: enemy starbase blocks ground invasion."),
-      true
-    );
-    assert.equal(
-      isInvasionSuccessLog("Ground invasion captured Antares! Sent 15000 troops, defeated 5000 defenders."),
-      true
-    );
-    assert.equal(isInvasionSuccessLog("Ground invasion of Antares was repelled!"), false);
+    assert.equal(isOrderWarningLog({ category: "Warning", message: "Mayflower #1 cannot colonize Sol." }), true);
+    assert.equal(isOrderWarningLog({ category: "Warning", message: "Scout #1 cannot lay mines." }), true);
+    assert.equal(isOrderWarningLog({ category: "Warning", message: "Scout #1 ran out of fuel." }), true);
+    assert.equal(isOrderWarningLog({ category: "Info", message: "Colonized Vega with 2500 colonists." }), false);
+    assert.equal(isOrderWarningLog({ category: "Warning", message: "Ground invasion repelled." }), true);
+    assert.equal(isOrderWarningLog({ category: "Warning", message: "Enemy starbase blocks invasion." }), true);
+    assert.equal(isInvasionSuccessLog({ category: "Success", message: "Ground invasion captured Antares!" }), true);
+    assert.equal(isInvasionSuccessLog({ category: "Warning", message: "Ground invasion repelled!" }), false);
 
     // 12. Validate planetHabVisual size & contrast scaling
     const h10 = planetHabVisual(10, false);
@@ -671,27 +659,27 @@ async function main() {
       },
     };
     assert.deepEqual(
-      resolveLogEntryTarget(logTestGs, "Research complete: Weapons reached level 4!"),
+      resolveLogEntryTarget(logTestGs, { target: "Tech", message: "Research complete: Weapons reached level 4!" }),
       { kind: "tech", label: "Tech Tree" }
     );
     assert.deepEqual(
-      resolveLogEntryTarget(logTestGs, "Scout #10 cannot colonize Sol Frontier: already occupied."),
+      resolveLogEntryTarget(logTestGs, { target: { Fleet: 110 }, message: "Scout #10 cannot colonize Sol Frontier." }),
       { kind: "fleet", fleetId: 110, x: 330, y: 440, label: "Scout #10" }
     );
     assert.deepEqual(
-      resolveLogEntryTarget(logTestGs, "Lost Destroyer #9 cannot colonize Vega: hostile surface."),
+      resolveLogEntryTarget(logTestGs, { target: { Planet: 3 }, message: "Lost Destroyer #9 cannot colonize Vega." }),
       { kind: "planet", planetId: 3, x: 250, y: 300, label: "Vega" }
     );
     assert.deepEqual(
-      resolveLogEntryTarget(logTestGs, "Surveyed Sol Frontier: rich minerals detected."),
+      resolveLogEntryTarget(logTestGs, { target: { Planet: 2 }, message: "Surveyed Sol Frontier." }),
       { kind: "planet", planetId: 2, x: 140, y: 180, label: "Sol Frontier" }
     );
     assert.deepEqual(
-      resolveLogEntryTarget(logTestGs, "Our Standard minefield at (412, 189) struck an enemy fleet (2 ship(s) lost)!"),
+      resolveLogEntryTarget(logTestGs, { target: { Coords: { x: 412, y: 189 } }, message: "Minefield hit!" }),
       { kind: "coords", x: 412, y: 189, label: "(412, 189)" }
     );
     assert.equal(
-      resolveLogEntryTarget(logTestGs, "Colonists arrived cleanly in transport."),
+      resolveLogEntryTarget(logTestGs, { target: null, message: "Colonists arrived cleanly in transport." }),
       null
     );
 
@@ -839,11 +827,19 @@ async function main() {
     assert.equal(cleanTpl[2].count, 999);
 
     // 18. Mine-sweep & mine-hit logs flag as warnings and resolve (x, y) jump targets
-    const sweepMsg = "Enemy forces swept 224 mines from our Standard minefield (70 left) at (620, 640)!";
-    const clearMsg = "Enemy forces swept and cleared our Heavy minefield (-180 mines) at (315, 480)!";
-    assert.equal(isOrderWarningLog(sweepMsg), true);
-    assert.equal(isOrderWarningLog(clearMsg), true);
-    const sweepTarget = resolveLogEntryTarget({ view: { owned_fleets: [], planet_reports: [] } }, sweepMsg);
+    const sweepEntry = {
+      category: "Warning",
+      target: { Coords: { x: 620, y: 640 } },
+      message: "Enemy forces swept 224 mines from our Standard minefield (70 left) at (620, 640)!",
+    };
+    const clearEntry = {
+      category: "Warning",
+      target: { Coords: { x: 315, y: 480 } },
+      message: "Enemy forces swept and cleared our Heavy minefield (-180 mines) at (315, 480)!",
+    };
+    assert.equal(isOrderWarningLog(sweepEntry), true);
+    assert.equal(isOrderWarningLog(clearEntry), true);
+    const sweepTarget = resolveLogEntryTarget({ view: { owned_fleets: [], planet_reports: [] } }, sweepEntry);
     assert.deepEqual(sweepTarget, { kind: "coords", x: 620, y: 640, label: "(620, 640)" });
 
     // 19. Enemy velocity vector heading & warp formatting helpers

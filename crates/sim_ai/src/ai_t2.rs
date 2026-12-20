@@ -60,10 +60,13 @@ pub fn analyze_seen_threats_from_view(
             accumulate_seen_design_threat(&view.empire, d, &mut prof);
         }
     }
-    if view.log_history.iter().rev().take(24).any(|e| {
-        let m = e.message.to_ascii_lowercase();
-        m.contains("stole") || m.contains("steal") || m.contains("cloaked") || m.contains("stealth")
-    }) {
+    if view
+        .log_history
+        .iter()
+        .rev()
+        .take(24)
+        .any(|e| matches!(e.event, sim_core::state::TurnEvent::StealthRaidersStoleCargo { .. }))
+    {
         prof.enemy_has_cloak = true;
     }
     if view
@@ -75,7 +78,7 @@ pub fn analyze_seen_threats_from_view(
             .iter()
             .rev()
             .take(24)
-            .any(|e| e.message.to_ascii_lowercase().contains("packet"))
+            .any(|e| matches!(e.event, sim_core::state::TurnEvent::PacketStruckOwnPlanet { .. }))
     {
         prof.enemy_has_packets = true;
     }

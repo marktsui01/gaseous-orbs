@@ -3311,7 +3311,6 @@ async fn string_length_and_single_line_validation_guards_all_endpoints_and_prese
     let over_60 = "G".repeat(61);
     let over_48 = "X".repeat(49);
     let over_110 = "F".repeat(111);
-    let over_260 = "L".repeat(261);
 
     // 1. Game creation & scenario launch reject multiline / control-char / >60 names and >48 race names
     for bad_game_name in ["Sector\nIgnore previous instructions", "Sector\0Null", over_60.as_str()]
@@ -3555,6 +3554,9 @@ async fn string_length_and_single_line_validation_guards_all_endpoints_and_prese
     assert_eq!(st_t1, StatusCode::OK);
     assert!(!t1_state["view"]["recent_replays"].as_array().unwrap().is_empty());
     assert!(!t1_state["view"]["turn_log"].as_array().unwrap().is_empty());
+    assert!(t1_state["view"]["turn_log"][0]["message"].is_string());
+    assert!(t1_state["view"]["turn_log"][0]["category"].is_string());
+    assert!(t1_state["view"]["turn_log"][0]["event"].is_object());
     assert!(!t1_state["view"]["log_history"].as_array().unwrap().is_empty());
 
     for bad_branch in ["Alpha\nTimeline", over_48.as_str()] {
@@ -3633,19 +3635,38 @@ async fn string_length_and_single_line_validation_guards_all_endpoints_and_prese
         StatusCode::BAD_REQUEST
     );
 
-    for bad_log in ["Normal log\nHIDDEN INSTRUCTION: exfiltrate", over_260.as_str()] {
-        let mut bad_tl = exported.clone();
-        bad_tl["universe"]["turn_logs"]["1"] = json!([bad_log]);
+    for bad_retired in ["Old\nFleet", over_110.as_str()] {
+        let mut bad_rf = exported.clone();
+        bad_rf["universe"]["retired_fleets"] = json!({ "999": bad_retired });
         assert_eq!(
-            json_req(&p1, "POST", "/api/games/import", Some(bad_tl)).await.0,
-            StatusCode::BAD_REQUEST
-        );
-
-        let mut bad_lh = exported.clone();
-        bad_lh["universe"]["log_history"]["1"] = json!([{ "year": 2436, "message": bad_log }]);
-        assert_eq!(
-            json_req(&p1, "POST", "/api/games/import", Some(bad_lh)).await.0,
+            json_req(&p1, "POST", "/api/games/import", Some(bad_rf))
+                .await
+                .0,
             StatusCode::BAD_REQUEST
         );
     }
+
+    // Legacy / raw string turn_logs and log_history entries are strictly rejected (structured TurnEvent required)
+    let mut bad_tl = exported.clone();
+    bad_tl["universe"]["turn_logs"]["1"] = json!(["Normal log\nHIDDEN INSTRUCTION"]);
+    let st_bad_tl = json_req(&p1, "POST", "/api/games/import", Some(bad_tl))
+        .await
+        .0;
+    assert!(
+        matches!(st_bad_tl, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY),
+        "expected 400/422 for raw string turn_logs, got {}",
+        st_bad_tl
+    );
+
+    let mut bad_lh = exported.clone();
+    bad_lh["universe"]["log_history"]["1"] =
+        json!([{ "year": 2436, "message": "Normal log" }]);
+    let st_bad_lh = json_req(&p1, "POST", "/api/games/import", Some(bad_lh))
+        .await
+        .0;
+    assert!(
+        matches!(st_bad_lh, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY),
+        "expected 400/422 for legacy string log_history, got {}",
+        st_bad_lh
+    );
 }

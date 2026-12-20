@@ -9,11 +9,13 @@ use crate::rules::{
     PLANET_SCANNER_COST,
 };
 use crate::state::{
-    BattleEvent, BattlePlan, BattleReplay, BuildQueueItem, CargoAction, Cost, DesignId, Empire,
-    EmpireId, EmpireOrders, Fleet, FleetId, FleetMotion, FleetOp, HullId, Lrt, MineType, Minefield,
-    MineralPacket, Minerals, NextResearchPolicy, PacketId, Planet, PlanetId, PlanetIntel, Prt,
-    QueueItemKind, RaceConfig, TeamId, TechField, TransportOrder, TurnLogEntry, UniverseState,
-    Waypoint, WaypointTask,
+    BattleEvent, BattlePlan, BattleReplay, BattleSummaryKind, BombardFailureReason, BuildQueueItem,
+    CargoAction, CargoOrderFailure, CargoOrderKind, ColonizeFailureReason, Cost, DesignId, Empire,
+    EmpireId, EmpireOrders, Fleet, FleetId, FleetMotion, FleetOp, HullId, Lrt,
+    MineLayFailureReason, MineType, Minefield, MineralPacket, Minerals, NextResearchPolicy,
+    PacketId, Planet, PlanetId, PlanetIntel, Prt, QueueItemKind, RaceConfig,
+    RemoteMineFailureReason, StargateFailureReason, TeamId, TechField, TransportOrder, TurnEvent,
+    TurnLogEntry, UniverseState, Waypoint, WaypointTask,
 };
 use crate::visibility::{
     fleet_visible_to_empire, pp_packet_scan_range, refresh_all_intel, starbase_cloak_pct,
@@ -28,7 +30,7 @@ pub fn resolve_turn(
     universe: &mut UniverseState,
     orders: &BTreeMap<EmpireId, EmpireOrders>,
 ) -> Vec<BattleReplay> {
-    let year_logs: BTreeMap<EmpireId, Vec<String>> = universe
+    let year_logs: BTreeMap<EmpireId, Vec<TurnEvent>> = universe
         .empires
         .keys()
         .map(|&id| (id, Vec::new()))
@@ -98,7 +100,7 @@ pub fn resolve_turn(
     let empire_ids: Vec<EmpireId> = universe.empires.keys().copied().collect();
     for emp_id in empire_ids {
         let seen_before = prev_surveyed.get(&emp_id);
-        let new_surveys: Vec<String> = {
+        let new_surveys: Vec<TurnEvent> = {
             let Some(emp) = universe.empires.get(&emp_id) else {
                 continue;
             };
@@ -115,44 +117,32 @@ pub fn resolve_turn(
                     let after_env = best_terraformed_env(env, orig, &emp.tech, &emp.race);
                     let hab_after = planet_habitability(after_env, &emp.race);
                     let conc = intel.concentrations.unwrap_or(p.concentrations);
-                    let owner_suffix = match p.owner {
-                        Some(o) => format!(" [Empire #{}]", o),
-                        None => String::new(),
-                    };
-                    let terra_suffix = if hab_after > hab {
-                        format!(" -> {}% terra", hab_after)
-                    } else {
-                        String::new()
-                    };
-                    Some(format!(
-                        "Surveyed {} — {}%{} hab (I:{}% B:{}% G:{}%){}",
-                        p.name,
+                    Some(TurnEvent::PlanetSurveyed {
+                        planet_id: p.id,
                         hab,
-                        terra_suffix,
-                        conc.ironium,
-                        conc.boranium,
-                        conc.germanium,
-                        owner_suffix
-                    ))
+                        hab_after_terra: hab_after,
+                        concentrations: conc,
+                        owner: p.owner,
+                    })
                 })
                 .collect()
         };
-        for msg in new_surveys {
-            push_log(universe, emp_id, msg);
+        for ev in new_surveys {
+            push_log(universe, emp_id, ev);
         }
     }
     universe.year += 1;
     let resolved_year = universe.year;
     let turn_logs_snapshot = universe.turn_logs.clone();
-    for (emp_id, msgs) in turn_logs_snapshot {
-        if msgs.is_empty() {
+    for (emp_id, events) in turn_logs_snapshot {
+        if events.is_empty() {
             continue;
         }
         let hist = universe.log_history.entry(emp_id).or_default();
-        for message in msgs {
+        for event in events {
             hist.push(TurnLogEntry {
                 year: resolved_year,
-                message,
+                event,
             });
         }
         const MAX_LOG_HISTORY: usize = 120;
@@ -164,8 +154,42 @@ pub fn resolve_turn(
     replays
 }
 
-fn push_log(universe: &mut UniverseState, empire_id: EmpireId, msg: String) {
-    universe.turn_logs.entry(empire_id).or_default().push(msg);
+const MAX_RETIRED_FLEETS: usize = 256;
+
+fn retire_fleet(universe: &mut UniverseState, fid: FleetId) {
+    if let Some(f) = universe.fleets.get(&fid) {
+        let name = f.name.clone();
+        universe.retired_fleets.insert(fid, name);
+        while universe.retired_fleets.len() > MAX_RETIRED_FLEETS {
+            if let Some(&oldest) = universe.retired_fleets.keys().next() {
+                universe.retired_fleets.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+fn push_log(universe: &mut UniverseState, empire_id: EmpireId, event: TurnEvent) {
+    universe.turn_logs.entry(empire_id).or_default().push(event);
+}
+
+fn map_cargo_err(err: &str) -> CargoOrderFailure {
+    if err.contains("Cannot load cargo from another empire's planet") {
+        CargoOrderFailure::ForeignLoadBlocked
+    } else if err.contains("Cannot drop colonists onto a teammate's planet") {
+        CargoOrderFailure::TeammateColonistDropBlocked
+    } else if err.contains("Alternate Reality colonists cannot survive") {
+        CargoOrderFailure::ArSurfaceColonists
+    } else if err.contains("Cannot ground-invade an orbital colony") {
+        CargoOrderFailure::OrbitalColonyInvasionBlocked
+    } else if err.contains("protected by an Orbital Starbase") {
+        CargoOrderFailure::StarbaseBlocksInvasion
+    } else if err.contains("armed enemy warships guard the orbit") {
+        CargoOrderFailure::ArmedOrbitersBlockInvasion
+    } else {
+        CargoOrderFailure::Other
+    }
 }
 
 fn apply_orders(universe: &mut UniverseState, orders: &BTreeMap<EmpireId, EmpireOrders>) {
@@ -711,6 +735,7 @@ pub fn apply_fleet_op(
                     target.fuel = target.fuel.saturating_add(src.fuel).min(cap);
                 }
             }
+            retire_fleet(universe, *source_fleet_id);
             universe.fleets.remove(source_fleet_id);
             Ok(Some(*target_fleet_id))
         }
@@ -1392,8 +1417,9 @@ fn resolve_mine_hits_along_segment(
                         let lost_ships = old_total.saturating_sub(new_total);
                         (fleet_name, lost_ships, new_total == 0)
                     });
-                    if let Some((fleet_name, lost_ships, remove_fleet)) = outcome {
+                    if let Some((_fleet_name, lost_ships, remove_fleet)) = outcome {
                         if remove_fleet {
+                            retire_fleet(universe, fid);
                             universe.fleets.remove(&fid);
                             clear_intercepts_for_destroyed_targets(
                                 universe,
@@ -1410,18 +1436,23 @@ fn resolve_mine_hits_along_segment(
                         push_log(
                             universe,
                             f_owner,
-                            format!(
-                                "{} hit a {:?} minefield at ({:.0}, {:.0}) ({} ship(s) lost)!",
-                                fleet_name, mt, px, py, lost_ships
-                            ),
+                            TurnEvent::MinefieldHitOwnFleet {
+                                fleet_id: fid,
+                                mine_type: mt,
+                                x: px,
+                                y: py,
+                                ships_lost: lost_ships,
+                            },
                         );
                         push_log(
                             universe,
                             mf_owner,
-                            format!(
-                                "Our {:?} minefield at ({:.0}, {:.0}) struck an enemy fleet ({} ship(s) lost)!",
-                                mt, px, py, lost_ships
-                            ),
+                            TurnEvent::MinefieldStruckEnemy {
+                                mine_type: mt,
+                                x: px,
+                                y: py,
+                                ships_lost: lost_ships,
+                            },
                         );
                     }
                     return true;
@@ -1568,7 +1599,7 @@ fn move_and_resolve_packets(
                 .as_ref()
                 .map(|emp| planet_driver_warp(&universe.planets[dest_idx], emp))
                 .unwrap_or(0);
-            let pname = universe.planets[dest_idx].name.clone();
+            let _pname = universe.planets[dest_idx].name.clone();
             let dest_is_it = dest_emp.as_ref().is_some_and(|e| e.race.prt == Prt::It);
 
             if pkt.warp <= w_rcvr && !dest_is_it {
@@ -1579,13 +1610,10 @@ fn move_and_resolve_packets(
                     push_log(
                         universe,
                         d_owner,
-                        format!(
-                            "Mass Driver at {} safely caught mineral packet ({}I/{}B/{}G).",
-                            pname,
-                            pkt.minerals.ironium,
-                            pkt.minerals.boranium,
-                            pkt.minerals.germanium
-                        ),
+                        TurnEvent::PacketCaught {
+                            planet_id: pkt.dest_planet_id,
+                            minerals: pkt.minerals,
+                        },
                     );
                 }
             } else {
@@ -1688,28 +1716,24 @@ fn move_and_resolve_packets(
                     push_log(
                         universe,
                         d_owner,
-                        format!(
-                            "Uncaught Warp {} packet struck {} (-{} pop, -{} defenses; {}I/{}B/{}G salvaged)!",
-                            pkt.warp,
-                            pname,
-                            pop_kill,
-                            def_kill,
-                            deposited.ironium,
-                            deposited.boranium,
-                            deposited.germanium
-                        ),
+                        TurnEvent::PacketStruckOwnPlanet {
+                            planet_id: pkt.dest_planet_id,
+                            warp: pkt.warp,
+                            pop_lost: pop_kill,
+                            defenses_lost: def_kill,
+                            salvaged: deposited,
+                        },
                     );
                     if pkt.owner != d_owner {
                         push_log(
                             universe,
                             pkt.owner,
-                            format!(
-                                "Mineral packet struck {} (-{} pop, -{} def{}).",
-                                pname,
-                                pop_kill,
-                                def_kill,
-                                if wiped { ", COLONY WIPED" } else { "" }
-                            ),
+                            TurnEvent::PacketStruckEnemyPlanet {
+                                planet_id: pkt.dest_planet_id,
+                                pop_lost: pop_kill,
+                                defenses_lost: def_kill,
+                                wiped,
+                            },
                         );
                     }
                 }
@@ -1730,8 +1754,6 @@ struct PatrolScramble {
     ty: f32,
     warp: u8,
     owner: EmpireId,
-    fleet_name: String,
-    target_name: String,
     dist: f32,
 }
 
@@ -1750,7 +1772,7 @@ fn find_patrol_scramble(
         .or_insert_with(|| visible_fleet_ids_for_empire(universe, f_snap.owner));
     let r2 = (radius as f32).powi(2);
     let (ax, ay) = anchor.unwrap_or((f_snap.x, f_snap.y));
-    let mut best: Option<(f32, FleetId, f32, f32, String)> = None;
+    let mut best: Option<(f32, FleetId, f32, f32)> = None;
     for &tid in vis.iter() {
         if let Some(tf) = universe.fleets.get(&tid) {
             if is_hostile(universe, tf.owner, f_snap.owner) && tf.total_ships() > 0 {
@@ -1760,20 +1782,18 @@ fn find_patrol_scramble(
                     && fleet_d2 >= min_dist2
                     && best.as_ref().is_none_or(|b| fleet_d2 < b.0)
                 {
-                    best = Some((fleet_d2, tid, tf.x, tf.y, tf.name.clone()));
+                    best = Some((fleet_d2, tid, tf.x, tf.y));
                 }
             }
         }
     }
-    best.map(|(d2, tid, tx, ty, target_name)| PatrolScramble {
+    best.map(|(d2, tid, tx, ty)| PatrolScramble {
         fid: f_snap.id,
         tid,
         tx,
         ty,
         warp: warp.clamp(1, 10),
         owner: f_snap.owner,
-        fleet_name: f_snap.name.clone(),
-        target_name,
         dist: d2.sqrt(),
     })
 }
@@ -1797,10 +1817,11 @@ fn apply_patrol_scrambles(universe: &mut UniverseState, scrambles: Vec<PatrolScr
         push_log(
             universe,
             sc.owner,
-            format!(
-                "{} on patrol scrambled to intercept {} ({:.0} ly away).",
-                sc.fleet_name, sc.target_name, sc.dist
-            ),
+            TurnEvent::PatrolScrambled {
+                fleet_id: sc.fid,
+                target_fleet_id: sc.tid,
+                dist: sc.dist.round() as u32,
+            },
         );
     }
 }
@@ -1852,14 +1873,14 @@ fn move_single_fleet(
                 wp.target_fleet_id = None;
             }
         }
-        if let Some((owner, fname, tid)) = lost_intercept {
+        if let Some((owner, _fname, tid)) = lost_intercept {
             push_log(
                 universe,
                 owner,
-                format!(
-                    "{} lost track of target Fleet #{} (destroyed or out of scanner range).",
-                    fname, tid
-                ),
+                TurnEvent::InterceptLostTarget {
+                    fleet_id: fid,
+                    target_fleet_id: tid,
+                },
             );
         }
     }
@@ -1875,7 +1896,7 @@ fn move_single_fleet(
     let mut seg_move: Option<(f32, f32, f32, f32, u8)> = None;
     let mut ran_out_of_fuel = false;
     let mut ce_stalled = false;
-    let mut gate_log: Option<(EmpireId, String)> = None;
+    let mut gate_log: Option<(EmpireId, TurnEvent)> = None;
     let mut gate_lost = false;
     let mut gate_dump: Option<(PlanetId, Minerals, u32)> = None;
 
@@ -1945,10 +1966,11 @@ fn move_single_fleet(
                 push_log(
                     universe,
                     f_snap.owner,
-                    format!(
-                        "{} cannot use Stargates: Hyper-Expansionist race is barred from gating.",
-                        f_snap.name
-                    ),
+                    TurnEvent::StargateFailed {
+                        fleet_id: fid,
+                        origin_planet_id: src_info.as_ref().map(|s| s.0),
+                        reason: StargateFailureReason::HeBarred,
+                    },
                 );
                 if let Some(f) = universe.fleets.get_mut(&fid) {
                     f.waypoints = pre_wps;
@@ -1957,8 +1979,8 @@ fn move_single_fleet(
                 return;
             }
             if let (
-                Some((sp_id, sp_owner, sp_name, sp_x, sp_y, src_gate)),
-                Some((_dp_id, _dp_owner, dpname, dpx, dpy, dst_gate)),
+                Some((sp_id, sp_owner, _sp_name, sp_x, sp_y, src_gate)),
+                Some((dp_id, _dp_owner, _dpname, dpx, dpy, dst_gate)),
             ) = (src_info, dst_info)
             {
                 if sp_owner != Some(f_snap.owner)
@@ -1968,10 +1990,11 @@ fn move_single_fleet(
                     push_log(
                         universe,
                         f_snap.owner,
-                        format!(
-                            "{} cannot gate from teammate starbase at {} while carrying colonists (non-IT fleets cannot gate colonists).",
-                            f_snap.name, sp_name
-                        ),
+                        TurnEvent::StargateFailed {
+                            fleet_id: fid,
+                            origin_planet_id: Some(sp_id),
+                            reason: StargateFailureReason::TeammateColonistsBarred,
+                        },
                     );
                     if let Some(f) = universe.fleets.get_mut(&fid) {
                         f.waypoints = pre_wps;
@@ -1987,10 +2010,15 @@ fn move_single_fleet(
                         gate_lost = true;
                         gate_log = Some((
                             f_snap.owner,
-                            format!(
-                                "{} attempted an impossible Stargate jump to {} ({:.0} ly > 5x range {}) and vanished!",
-                                f_snap.name, dpname, jump_dist, safe_range
-                            ),
+                            TurnEvent::StargateFailed {
+                                fleet_id: fid,
+                                origin_planet_id: Some(sp_id),
+                                reason: StargateFailureReason::RangeExceeded {
+                                    dest_planet_id: dp_id,
+                                    dist: jump_dist.round() as u32,
+                                    safe_range,
+                                },
+                            },
                         ));
                     } else if let Some(f) = universe.fleets.get_mut(&fid) {
                         f.waypoints = pre_wps;
@@ -2066,10 +2094,13 @@ fn move_single_fleet(
                             gate_lost = true;
                             gate_log = Some((
                                 f_snap.owner,
-                                format!(
-                                    "{} was crushed by Stargate overload jumping to {}!",
-                                    f_snap.name, dpname
-                                ),
+                                TurnEvent::StargateFailed {
+                                    fleet_id: fid,
+                                    origin_planet_id: Some(sp_id),
+                                    reason: StargateFailureReason::CrushedByOverload {
+                                        dest_planet_id: dp_id,
+                                    },
+                                },
                             ));
                         } else {
                             f.x = dpx;
@@ -2080,17 +2111,12 @@ fn move_single_fleet(
                             no_repair_fleets.insert(fid);
                             gate_log = Some((
                                 f_snap.owner,
-                                format!(
-                                    "{} gated {} ly to {}{}.",
-                                    f_snap.name,
-                                    jump_dist.round() as u32,
-                                    dpname,
-                                    if ship_losses > 0 {
-                                        format!(" ({} overload ship loss)", ship_losses)
-                                    } else {
-                                        String::new()
-                                    }
-                                ),
+                                TurnEvent::StargateJumped {
+                                    fleet_id: fid,
+                                    dest_planet_id: dp_id,
+                                    dist: jump_dist.round() as u32,
+                                    ship_losses,
+                                },
                             ));
                         }
                     }
@@ -2101,21 +2127,23 @@ fn move_single_fleet(
                         }
                     }
                     if gate_lost {
+                        retire_fleet(universe, fid);
                         universe.fleets.remove(&fid);
                     }
-                    if let Some((e, msg)) = gate_log {
-                        push_log(universe, e, msg);
+                    if let Some((e, ev)) = gate_log {
+                        push_log(universe, e, ev);
                     }
                     return;
                 }
             }
-            let msg = gate_log.map(|(_, m)| m).unwrap_or_else(|| {
-                format!(
-                    "{} Stargate jump aborted: missing friendly Stargate at origin or destination.",
-                    f_snap.name
-                )
-            });
-            push_log(universe, f_snap.owner, msg);
+            let ev = gate_log
+                .map(|(_, e)| e)
+                .unwrap_or(TurnEvent::StargateFailed {
+                    fleet_id: fid,
+                    origin_planet_id: None,
+                    reason: StargateFailureReason::MissingGate,
+                });
+            push_log(universe, f_snap.owner, ev);
             if let Some(f) = universe.fleets.get_mut(&fid) {
                 f.waypoints = pre_wps;
                 advance_or_rotate_waypoint(f);
@@ -2215,20 +2243,17 @@ fn move_single_fleet(
         push_log(
             universe,
             f_snap.owner,
-            format!(
-                "{}'s cheap engines stalled above Warp 6 this turn.",
-                f_snap.name
-            ),
+            TurnEvent::CheapEngineStalled { fleet_id: fid },
         );
     }
     if ran_out_of_fuel {
         push_log(
             universe,
             f_snap.owner,
-            format!(
-                "{} ran out of fuel en route and slowed to Warp {}.",
-                f_snap.name, free_warp
-            ),
+            TurnEvent::OutOfFuel {
+                fleet_id: fid,
+                free_warp,
+            },
         );
     }
     if let Some((sx, sy, ex, ey, used_warp)) = seg_move {
@@ -2544,10 +2569,10 @@ fn move_fleets(universe: &mut UniverseState) -> (BTreeSet<FleetId>, BTreeSet<Fle
             push_log(
                 universe,
                 f_snap.owner,
-                format!(
-                    "Radiation from Hydro-Ram Scoop killed {} colonists aboard {}!",
-                    rad_deaths, f_snap.name
-                ),
+                TurnEvent::RadiationKilledColonists {
+                    fleet_id: fid,
+                    deaths: rad_deaths,
+                },
             );
         }
     }
@@ -2709,6 +2734,9 @@ fn resolve_all_combats(
                     .is_some_and(|f| f.total_ships() == 0)
             })
             .collect();
+        for &dfid in &destroyed_fids {
+            retire_fleet(universe, dfid);
+        }
         universe.fleets.retain(|_, f| f.total_ships() > 0);
         let aware_empires: BTreeSet<EmpireId> = universe
             .empires
@@ -2729,16 +2757,15 @@ fn resolve_all_combats(
                 universe.planets[pi].starbase = None;
                 if universe.planets[pi].is_orbital_colony {
                     let wiped_owner = universe.planets[pi].owner;
-                    let wiped_name = universe.planets[pi].name.clone();
+                    let wiped_pid = universe.planets[pi].id;
                     clear_unowned_planet(&mut universe.planets[pi]);
                     if let Some(wo) = wiped_owner {
                         push_log(
                             universe,
                             wo,
-                            format!(
-                                "Orbital colony at {} collapsed when its Starbase was destroyed!",
-                                wiped_name
-                            ),
+                            TurnEvent::OrbitalColonyCollapsed {
+                                planet_id: wiped_pid,
+                            },
                         );
                     }
                 }
@@ -2792,15 +2819,8 @@ fn resolve_all_combats(
                 *kt_lost.entry(s.empire_id).or_default() += kills.saturating_mul(ship_mass);
             }
         }
-        let fmt_ships = |n: u32| -> String {
-            if n == 1 {
-                "1 ship".to_string()
-            } else {
-                format!("{} ships", n)
-            }
-        };
-        let loc = p_name.as_deref().unwrap_or("Deep Space");
-
+        let battle_planet_id = orbit_planet.map(|pi| universe.planets[pi].id);
+        let replay_index = replays.len();
         for &eid in &replay.participants {
             let my_ships = ships_lost.get(&eid).copied().unwrap_or(0);
             let my_kt = kt_lost.get(&eid).copied().unwrap_or(0);
@@ -2820,34 +2840,30 @@ fn resolve_all_combats(
                     .iter()
                     .any(|&o| is_hostile(universe, eid, o));
                 match (me_dis, enemy_dis) {
-                    (true, true) => "Both sides disengaged (0 shots)",
-                    (true, false) => "Disengaged (0 shots)",
-                    (false, true) => "Enemy disengaged (0 shots)",
-                    (false, false) => "No shots fired",
+                    (true, true) => BattleSummaryKind::BothDisengaged,
+                    (true, false) => BattleSummaryKind::SelfDisengaged,
+                    (false, true) => BattleSummaryKind::EnemyDisengaged,
+                    (false, false) => BattleSummaryKind::NoShots,
                 }
-                .to_string()
             } else {
-                let outcome = match replay.winner_empire {
-                    Some(w) if w == eid => "Won".to_string(),
-                    Some(w) if same_team(universe, eid, w) => {
-                        format!("Won (Ally Empire #{})", w)
-                    }
-                    Some(w) => format!("Empire #{} won", w),
-                    None => "Draw".to_string(),
-                };
-                format!(
-                    "{} — Lost {} ({} kT), Enemy lost {} ({} kT)",
-                    outcome,
-                    fmt_ships(my_ships),
-                    my_kt,
-                    fmt_ships(enemy_ships),
-                    enemy_kt
-                )
+                BattleSummaryKind::Resolved {
+                    winner_empire: replay.winner_empire,
+                    my_ships_lost: my_ships,
+                    my_kt_lost: my_kt,
+                    enemy_ships_lost: enemy_ships,
+                    enemy_kt_lost: enemy_kt,
+                }
             };
             push_log(
                 universe,
                 eid,
-                format!("Battle at {} ({:.0}, {:.0}): {}.", loc, bx, by, summary),
+                TurnEvent::BattleSummary {
+                    planet_id: battle_planet_id,
+                    x: bx,
+                    y: by,
+                    replay_index,
+                    summary,
+                },
             );
         }
         replays.push(replay);
@@ -2997,6 +3013,7 @@ fn scrap_fleet_at_opt_planet(
     )
     .add(f.cargo_minerals);
     let rec_res = (hull_resources * res_pct) / 100;
+    retire_fleet(universe, fid);
     universe.fleets.remove(&fid);
 
     if let Some(pi) = at_own_planet {
@@ -3005,32 +3022,27 @@ fn scrap_fleet_at_opt_planet(
         if rec_res > 0 {
             *scrap_bonus_res.entry(p.id).or_insert(0) += rec_res;
         }
-        let pname = p.name.clone();
+        let pid = p.id;
         push_log(
             universe,
             f.owner,
-            format!(
-                "Scrapped {} at {} (+I:{} B:{} G:{} kT{}).",
-                f.name,
-                pname,
-                recycled.ironium,
-                recycled.boranium,
-                recycled.germanium,
-                if rec_res > 0 {
-                    format!(", +{} res", rec_res)
-                } else {
-                    String::new()
-                }
-            ),
+            TurnEvent::FleetScrappedAtPlanet {
+                fleet_id: fid,
+                planet_id: pid,
+                recycled,
+                bonus_resources: rec_res,
+            },
         );
     } else {
         push_log(
             universe,
             f.owner,
-            format!(
-                "Scrapped {} in deep space ({:.0}, {:.0}).",
-                f.name, f.x, f.y
-            ),
+            TurnEvent::FleetScrappedInSpace {
+                fleet_id: fid,
+                x: f.x,
+                y: f.y,
+                salvaged: Minerals::zero(),
+            },
         );
     }
     true
@@ -3124,14 +3136,15 @@ fn execute_transport_order(
                     if let Some(f_mut) = universe.fleets.get_mut(&fid) {
                         f_mut.cargo_colonists = f_cols;
                     }
-                    let pname = universe.planets[pi].name.clone();
+                    let pid = universe.planets[pi].id;
                     push_log(
                         universe,
                         f_snap.owner,
-                        format!(
-                            "Alternate Reality colonists cannot survive on planetary surfaces — {} troops from {} perished at {}.",
-                            want_drop, f_snap.name, pname
-                        ),
+                        TurnEvent::ArSurfaceTroopsPerished {
+                            fleet_id: Some(fid),
+                            planet_id: pid,
+                            troops: want_drop,
+                        },
                     );
                 } else if p.starbase.is_some() {
                     starbase_blocked_invasion = true;
@@ -3146,14 +3159,15 @@ fn execute_transport_order(
     }
 
     if ally_blocked_colonists {
-        let pname = universe.planets[pi].name.clone();
+        let pid = universe.planets[pi].id;
         push_log(
             universe,
             f_snap.owner,
-            format!(
-                "{} cannot drop colonists onto teammate planet {}.",
-                f_snap.name, pname
-            ),
+            TurnEvent::TeammateColonistDropBlocked {
+                fleet_id: fid,
+                planet_id: pid,
+                kept_colonists: None,
+            },
         );
     }
 
@@ -3163,24 +3177,26 @@ fn execute_transport_order(
         }
         resolve_ground_invasion(universe, f_snap.owner, pi, enemy_drop_cols);
     } else if starbase_blocked_invasion {
-        let pname = universe.planets[pi].name.clone();
+        let pid = universe.planets[pi].id;
         push_log(
             universe,
             f_snap.owner,
-            format!(
-                "{} cannot invade {}: enemy starbase blocks ground invasion.",
-                f_snap.name, pname
-            ),
+            TurnEvent::InvasionBlocked {
+                fleet_id: fid,
+                planet_id: pid,
+                by_starbase: true,
+            },
         );
     } else if orbiter_blocked_invasion {
-        let pname = universe.planets[pi].name.clone();
+        let pid = universe.planets[pi].id;
         push_log(
             universe,
             f_snap.owner,
-            format!(
-                "{} cannot invade {}: armed enemy warships guard orbit.",
-                f_snap.name, pname
-            ),
+            TurnEvent::InvasionBlocked {
+                fleet_id: fid,
+                planet_id: pid,
+                by_starbase: false,
+            },
         );
     }
 
@@ -3203,14 +3219,14 @@ fn execute_transport_order(
             || wants_load(order.germanium)
             || wants_load(order.colonists)
         {
-            let pname = universe.planets[pi].name.clone();
+            let pid = universe.planets[pi].id;
             push_log(
                 universe,
                 f_snap.owner,
-                format!(
-                    "{} cannot load cargo at {}: planet is not owned by your empire.",
-                    f_snap.name, pname
-                ),
+                TurnEvent::ForeignCargoLoadBlocked {
+                    fleet_id: fid,
+                    planet_id: pid,
+                },
             );
         }
     } else {
@@ -3330,14 +3346,14 @@ fn execute_transport_order(
             f_cols += take;
         }
         if is_unowned && wants_load(order.colonists) {
-            let pname = universe.planets[pi].name.clone();
+            let pid = universe.planets[pi].id;
             push_log(
                 universe,
                 f_snap.owner,
-                format!(
-                    "{} cannot load colonists at {}: planet is uninhabited.",
-                    f_snap.name, pname
-                ),
+                TurnEvent::UninhabitedColonistLoadBlocked {
+                    fleet_id: fid,
+                    planet_id: pid,
+                },
             );
         }
     }
@@ -3414,7 +3430,6 @@ fn run_transport_task_for_fleet(
         WaypointTask::LoadMinerals(mins) => {
             if let Some(pi) = pi {
                 let pid = universe.planets[pi].id;
-                let pname = universe.planets[pi].name.clone();
                 if let Err(err) = apply_fleet_op(
                     universe,
                     f.owner,
@@ -3430,7 +3445,11 @@ fn run_transport_task_for_fleet(
                     push_log(
                         universe,
                         f.owner,
-                        format!("{} cargo order failed at {}: {}", f.name, pname, err),
+                        TurnEvent::CargoOrderFailed {
+                            fleet_id: fid,
+                            planet_id: Some(pid),
+                            failure: map_cargo_err(&err),
+                        },
                     );
                 }
                 if let Some(f_mut) = universe.fleets.get_mut(&fid) {
@@ -3440,10 +3459,13 @@ fn run_transport_task_for_fleet(
                 push_log(
                     universe,
                     f.owner,
-                    format!(
-                        "{} cannot complete cargo order: not in orbit of any planet.",
-                        f.name
-                    ),
+                    TurnEvent::CargoOrderFailed {
+                        fleet_id: fid,
+                        planet_id: None,
+                        failure: CargoOrderFailure::NotInOrbit {
+                            kind: CargoOrderKind::Load,
+                        },
+                    },
                 );
                 if let Some(f_mut) = universe.fleets.get_mut(&fid) {
                     advance_or_rotate_waypoint(f_mut);
@@ -3453,7 +3475,6 @@ fn run_transport_task_for_fleet(
         WaypointTask::UnloadAll => {
             if let Some(pi) = pi {
                 let pid = universe.planets[pi].id;
-                let pname = universe.planets[pi].name.clone();
                 let is_teammate = universe.planets[pi]
                     .owner
                     .is_some_and(|o| o != f.owner && same_team(universe, f.owner, o));
@@ -3462,10 +3483,11 @@ fn run_transport_task_for_fleet(
                         push_log(
                             universe,
                             f.owner,
-                            format!(
-                                "{} cannot drop colonists onto teammate planet {} (kept {} colonists aboard).",
-                                f.name, pname, f.cargo_colonists
-                            ),
+                            TurnEvent::TeammateColonistDropBlocked {
+                                fleet_id: fid,
+                                planet_id: pid,
+                                kept_colonists: Some(f.cargo_colonists),
+                            },
                         );
                     }
                     0
@@ -3487,7 +3509,11 @@ fn run_transport_task_for_fleet(
                     push_log(
                         universe,
                         f.owner,
-                        format!("{} cargo order failed at {}: {}", f.name, pname, err),
+                        TurnEvent::CargoOrderFailed {
+                            fleet_id: fid,
+                            planet_id: Some(pid),
+                            failure: map_cargo_err(&err),
+                        },
                     );
                 }
                 if let Some(f_mut) = universe.fleets.get_mut(&fid) {
@@ -3497,10 +3523,13 @@ fn run_transport_task_for_fleet(
                 push_log(
                     universe,
                     f.owner,
-                    format!(
-                        "{} cannot complete unload order: not in orbit of any planet.",
-                        f.name
-                    ),
+                    TurnEvent::CargoOrderFailed {
+                        fleet_id: fid,
+                        planet_id: None,
+                        failure: CargoOrderFailure::NotInOrbit {
+                            kind: CargoOrderKind::Unload,
+                        },
+                    },
                 );
                 if let Some(f_mut) = universe.fleets.get_mut(&fid) {
                     advance_or_rotate_waypoint(f_mut);
@@ -3515,7 +3544,6 @@ fn run_transport_task_for_fleet(
         } => {
             if let Some(pi) = pi {
                 let pid = universe.planets[pi].id;
-                let pname = universe.planets[pi].name.clone();
                 if let Err(err) = apply_fleet_op(
                     universe,
                     f.owner,
@@ -3531,7 +3559,11 @@ fn run_transport_task_for_fleet(
                     push_log(
                         universe,
                         f.owner,
-                        format!("{} cargo order failed at {}: {}", f.name, pname, err),
+                        TurnEvent::CargoOrderFailed {
+                            fleet_id: fid,
+                            planet_id: Some(pid),
+                            failure: map_cargo_err(&err),
+                        },
                     );
                 }
                 if let Some(f_mut) = universe.fleets.get_mut(&fid) {
@@ -3541,10 +3573,13 @@ fn run_transport_task_for_fleet(
                 push_log(
                     universe,
                     f.owner,
-                    format!(
-                        "{} cannot complete cargo transfer: not in orbit of any planet.",
-                        f.name
-                    ),
+                    TurnEvent::CargoOrderFailed {
+                        fleet_id: fid,
+                        planet_id: None,
+                        failure: CargoOrderFailure::NotInOrbit {
+                            kind: CargoOrderKind::Transfer,
+                        },
+                    },
                 );
                 if let Some(f_mut) = universe.fleets.get_mut(&fid) {
                     advance_or_rotate_waypoint(f_mut);
@@ -3563,10 +3598,13 @@ fn run_transport_task_for_fleet(
                 push_log(
                     universe,
                     f.owner,
-                    format!(
-                        "{} cannot complete transport order: not in orbit of any planet.",
-                        f.name
-                    ),
+                    TurnEvent::CargoOrderFailed {
+                        fleet_id: fid,
+                        planet_id: None,
+                        failure: CargoOrderFailure::NotInOrbit {
+                            kind: CargoOrderKind::Transport,
+                        },
+                    },
                 );
                 if let Some(f_mut) = universe.fleets.get_mut(&fid) {
                     advance_or_rotate_waypoint(f_mut);
@@ -3712,7 +3750,11 @@ fn resolve_remote_mining(universe: &mut UniverseState, moved_fleets: &BTreeSet<F
             push_log(
                 universe,
                 f.owner,
-                format!("{} cannot remote-mine: not in orbit of any planet.", f.name),
+                TurnEvent::RemoteMineFailed {
+                    fleet_id: fid,
+                    planet_id: None,
+                    reason: RemoteMineFailureReason::NotInOrbit,
+                },
             );
             clear_first_waypoint_task(universe, fid);
             continue;
@@ -3725,11 +3767,15 @@ fn resolve_remote_mining(universe: &mut UniverseState, moved_fleets: &BTreeSet<F
         let allowed_planet = universe.planets[pi].owner.is_none()
             || (is_ar && universe.planets[pi].owner == Some(f.owner));
         if !allowed_planet {
-            let pname = universe.planets[pi].name.clone();
+            let pid = universe.planets[pi].id;
             push_log(
                 universe,
                 f.owner,
-                format!("{} cannot remote-mine colonized {}.", f.name, pname),
+                TurnEvent::RemoteMineFailed {
+                    fleet_id: fid,
+                    planet_id: Some(pid),
+                    reason: RemoteMineFailureReason::Colonized,
+                },
             );
             clear_first_waypoint_task(universe, fid);
             continue;
@@ -3746,28 +3792,29 @@ fn resolve_remote_mining(universe: &mut UniverseState, moved_fleets: &BTreeSet<F
                 })
                 .sum();
         if rate == 0 {
-            let pname = universe.planets[pi].name.clone();
+            let pid = universe.planets[pi].id;
             push_log(
                 universe,
                 f.owner,
-                format!(
-                    "{} cannot remote-mine {}: no Robo-Miner modules fitted.",
-                    f.name, pname
-                ),
+                TurnEvent::RemoteMineFailed {
+                    fleet_id: fid,
+                    planet_id: Some(pid),
+                    reason: RemoteMineFailureReason::NoRoboMiners,
+                },
             );
             clear_first_waypoint_task(universe, fid);
             continue;
         }
 
         if moved_fleets.contains(&fid) {
-            let pname = universe.planets[pi].name.clone();
+            let pid = universe.planets[pi].id;
             push_log(
                 universe,
                 f.owner,
-                format!(
-                    "{} arrived at {} and will begin remote mining next year.",
-                    f.name, pname
-                ),
+                TurnEvent::RemoteMineArrived {
+                    fleet_id: fid,
+                    planet_id: pid,
+                },
             );
             continue;
         }
@@ -3783,7 +3830,7 @@ fn resolve_remote_mining(universe: &mut UniverseState, moved_fleets: &BTreeSet<F
         if total_rate == 0 {
             continue;
         }
-        let (ei, eb, eg, pname) = {
+        let (ei, eb, eg, pid) = {
             let p = &mut universe.planets[pi];
             let is_hw = p.is_homeworld;
             let ei = extract_and_deplete_mineral(
@@ -3808,16 +3855,16 @@ fn resolve_remote_mining(universe: &mut UniverseState, moved_fleets: &BTreeSet<F
                 is_hw,
             );
             p.surface = p.surface.add(Minerals::new(ei, eb, eg));
-            (ei, eb, eg, p.name.clone())
+            (ei, eb, eg, p.id)
         };
 
-        let mut by_emp: BTreeMap<EmpireId, (Vec<String>, u32)> = BTreeMap::new();
-        for (_fid, emp_id, fname, rate) in miners {
+        let mut by_emp: BTreeMap<EmpireId, (Vec<FleetId>, u32)> = BTreeMap::new();
+        for (fid, emp_id, _fname, rate) in miners {
             let entry = by_emp.entry(emp_id).or_default();
-            entry.0.push(fname);
+            entry.0.push(fid);
             entry.1 = entry.1.saturating_add(rate);
         }
-        for (emp_id, (names, emp_rate)) in by_emp {
+        for (emp_id, (fids, emp_rate)) in by_emp {
             let (li, lb, lg) = if emp_rate == total_rate {
                 (ei, eb, eg)
             } else {
@@ -3827,22 +3874,16 @@ fn resolve_remote_mining(universe: &mut UniverseState, moved_fleets: &BTreeSet<F
                     ((eg as u64 * emp_rate as u64) / total_rate as u64) as u32,
                 )
             };
-            let msg = if names.len() == 1 {
-                format!(
-                    "{} remote-mined {} (+I:{} B:{} G:{} kT to surface).",
-                    names[0], pname, li, lb, lg
-                )
-            } else {
-                format!(
-                    "{} fleets remote-mined {} (+I:{} B:{} G:{} kT to surface).",
-                    names.len(),
-                    pname,
-                    li,
-                    lb,
-                    lg
-                )
-            };
-            push_log(universe, emp_id, msg);
+            push_log(
+                universe,
+                emp_id,
+                TurnEvent::RemoteMined {
+                    fleet_id: (fids.len() == 1).then_some(fids[0]),
+                    fleet_count: fids.len() as u32,
+                    planet_id: pid,
+                    extracted: Minerals::new(li, lb, lg),
+                },
+            );
         }
     }
 }
@@ -3883,7 +3924,11 @@ fn resolve_colonization_and_bombardment(
                     push_log(
                         universe,
                         f.owner,
-                        format!("{} cannot colonize: not in orbit of any planet.", f.name),
+                        TurnEvent::ColonizeFailed {
+                            fleet_id: fid,
+                            planet_id: None,
+                            reason: ColonizeFailureReason::NotInOrbit,
+                        },
                     );
                     clear_first_waypoint_task(universe, fid);
                 }
@@ -3891,7 +3936,11 @@ fn resolve_colonization_and_bombardment(
                     push_log(
                         universe,
                         f.owner,
-                        format!("{} cannot bombard: not in orbit of any planet.", f.name),
+                        TurnEvent::BombardFailed {
+                            fleet_id: fid,
+                            planet_id: None,
+                            reason: BombardFailureReason::NotInOrbit,
+                        },
                     );
                     clear_first_waypoint_task(universe, fid);
                 }
@@ -3903,24 +3952,26 @@ fn resolve_colonization_and_bombardment(
         match wp.task {
             WaypointTask::Colonize => {
                 if let Some(existing_owner) = universe.planets[pi].owner {
-                    let pname = universe.planets[pi].name.clone();
+                    let pid = universe.planets[pi].id;
                     if existing_owner != f.owner {
                         push_log(
                             universe,
                             f.owner,
-                            format!(
-                                "{} cannot colonize {}: already occupied by Empire #{}.",
-                                f.name, pname, existing_owner
-                            ),
+                            TurnEvent::ColonizeFailed {
+                                fleet_id: fid,
+                                planet_id: Some(pid),
+                                reason: ColonizeFailureReason::OccupiedByEmpire(existing_owner),
+                            },
                         );
                     } else {
                         push_log(
                             universe,
                             f.owner,
-                            format!(
-                                "{} cannot colonize {}: already colonized by your empire.",
-                                f.name, pname
-                            ),
+                            TurnEvent::ColonizeFailed {
+                                fleet_id: fid,
+                                planet_id: Some(pid),
+                                reason: ColonizeFailureReason::AlreadyOwned,
+                            },
                         );
                     }
                     clear_first_waypoint_task(universe, fid);
@@ -3949,28 +4000,30 @@ fn resolve_colonization_and_bombardment(
                         });
                     if let Some((col_did, recycled, has_orb_mod)) = col_design {
                         if f.cargo_colonists < 100 {
-                            let pname = universe.planets[pi].name.clone();
+                            let pid = universe.planets[pi].id;
                             push_log(
                                 universe,
                                 f.owner,
-                                format!(
-                                    "{} cannot colonize {}: requires at least 100 colonists aboard.",
-                                    f.name, pname
-                                ),
+                                TurnEvent::ColonizeFailed {
+                                    fleet_id: fid,
+                                    planet_id: Some(pid),
+                                    reason: ColonizeFailureReason::InsufficientColonists,
+                                },
                             );
                             clear_first_waypoint_task(universe, fid);
                         } else if emp_snap
                             .as_ref()
                             .is_some_and(|e| e.race.prt == Prt::Ar && !has_orb_mod)
                         {
-                            let pname = universe.planets[pi].name.clone();
+                            let pid = universe.planets[pi].id;
                             push_log(
                                 universe,
                                 f.owner,
-                                format!(
-                                    "{} cannot colonize {}: AR requires an Orbital Construction Module.",
-                                    f.name, pname
-                                ),
+                                TurnEvent::ColonizeFailed {
+                                    fleet_id: fid,
+                                    planet_id: Some(pid),
+                                    reason: ColonizeFailureReason::ArRequiresOrbitalModule,
+                                },
                             );
                             clear_first_waypoint_task(universe, fid);
                         } else {
@@ -4050,30 +4103,28 @@ fn resolve_colonization_and_bombardment(
                                     );
                                 }
                             }
-                            let pname = p.name.clone();
+                            let pid = p.id;
                             push_log(
                                 universe,
                                 f.owner,
-                                format!(
-                                    "Colonized{} {} with {} colonists (+I:{} B:{} G:{} kT hull salvage).",
-                                    if is_ar { " orbital station at" } else { "" },
-                                    pname,
+                                TurnEvent::Colonized {
+                                    planet_id: pid,
+                                    is_orbital: is_ar,
                                     colonists,
-                                    recycled.ironium,
-                                    recycled.boranium,
-                                    recycled.germanium
-                                ),
+                                    recycled,
+                                },
                             );
                         }
                     } else {
-                        let pname = universe.planets[pi].name.clone();
+                        let pid = universe.planets[pi].id;
                         push_log(
                             universe,
                             f.owner,
-                            format!(
-                                "{} cannot colonize {}: no colony ship in fleet.",
-                                f.name, pname
-                            ),
+                            TurnEvent::ColonizeFailed {
+                                fleet_id: fid,
+                                planet_id: Some(pid),
+                                reason: ColonizeFailureReason::NoColonyShip,
+                            },
                         );
                         clear_first_waypoint_task(universe, fid);
                     }
@@ -4082,37 +4133,43 @@ fn resolve_colonization_and_bombardment(
             WaypointTask::Bombard => {
                 if let Some(def_owner) = universe.planets[pi].owner {
                     if same_team(universe, def_owner, f.owner) {
-                        let pname = universe.planets[pi].name.clone();
+                        let pid = universe.planets[pi].id;
                         let reason = if def_owner == f.owner {
-                            "planet belongs to your empire"
+                            BombardFailureReason::OwnPlanet
                         } else {
-                            "planet belongs to a teammate"
+                            BombardFailureReason::TeammatePlanet
                         };
                         push_log(
                             universe,
                             f.owner,
-                            format!("{} cannot bombard {}: {}.", f.name, pname, reason),
+                            TurnEvent::BombardFailed {
+                                fleet_id: fid,
+                                planet_id: Some(pid),
+                                reason,
+                            },
                         );
                         clear_first_waypoint_task(universe, fid);
                     } else if universe.planets[pi].starbase.is_some() {
-                        let pname = universe.planets[pi].name.clone();
+                        let pid = universe.planets[pi].id;
                         push_log(
                             universe,
                             f.owner,
-                            format!(
-                                "{} cannot bombard {}: enemy starbase blocks bombardment.",
-                                f.name, pname
-                            ),
+                            TurnEvent::BombardFailed {
+                                fleet_id: fid,
+                                planet_id: Some(pid),
+                                reason: BombardFailureReason::StarbaseBlocks,
+                            },
                         );
                     } else if universe.planets[pi].is_orbital_colony {
-                        let pname = universe.planets[pi].name.clone();
+                        let pid = universe.planets[pi].id;
                         push_log(
                             universe,
                             f.owner,
-                            format!(
-                                "{} cannot bombard {}: orbital colony is immune to surface bombs.",
-                                f.name, pname
-                            ),
+                            TurnEvent::BombardFailed {
+                                fleet_id: fid,
+                                planet_id: Some(pid),
+                                reason: BombardFailureReason::OrbitalColonyImmune,
+                            },
                         );
                         clear_first_waypoint_task(universe, fid);
                     } else {
@@ -4184,7 +4241,7 @@ fn resolve_colonization_and_bombardment(
                                     }
                                 }
                             }
-                            let pname = p.name.clone();
+                            let pid = p.id;
                             if p.population == 0 {
                                 clear_unowned_planet(p);
                                 if def_emp_opt
@@ -4197,43 +4254,50 @@ fn resolve_colonization_and_bombardment(
                             push_log(
                                 universe,
                                 f.owner,
-                                format!(
-                                    "Bombarded {} (-{} pop, -{}M/-{}F/-{}D; def cov {:.0}%).",
-                                    pname,
-                                    actual_pop_loss,
+                                TurnEvent::BombardedEnemy {
+                                    planet_id: pid,
+                                    pop_lost: actual_pop_loss,
                                     mines_lost,
-                                    fac_lost,
-                                    def_lost,
-                                    cov * 100.0
-                                ),
+                                    factories_lost: fac_lost,
+                                    defenses_lost: def_lost,
+                                    defense_cov_pct: (cov * 100.0).round() as u8,
+                                },
                             );
                             push_log(
                                 universe,
                                 def_owner,
-                                format!(
-                                    "{} was bombarded (-{} pop, -{} mines/-{} factories/-{} defenses)!",
-                                    pname, actual_pop_loss, mines_lost, fac_lost, def_lost
-                                ),
+                                TurnEvent::PlanetBombarded {
+                                    planet_id: pid,
+                                    pop_lost: actual_pop_loss,
+                                    mines_lost,
+                                    factories_lost: fac_lost,
+                                    defenses_lost: def_lost,
+                                },
                             );
                         } else {
-                            let pname = universe.planets[pi].name.clone();
+                            let pid = universe.planets[pi].id;
                             push_log(
                                 universe,
                                 f.owner,
-                                format!("{} cannot bombard {}: no bombs aboard.", f.name, pname),
+                                TurnEvent::BombardFailed {
+                                    fleet_id: fid,
+                                    planet_id: Some(pid),
+                                    reason: BombardFailureReason::NoBombs,
+                                },
                             );
                             clear_first_waypoint_task(universe, fid);
                         }
                     }
                 } else {
-                    let pname = universe.planets[pi].name.clone();
+                    let pid = universe.planets[pi].id;
                     push_log(
                         universe,
                         f.owner,
-                        format!(
-                            "{} cannot bombard {}: planet is uninhabited.",
-                            f.name, pname
-                        ),
+                        TurnEvent::BombardFailed {
+                            fleet_id: fid,
+                            planet_id: Some(pid),
+                            reason: BombardFailureReason::Uninhabited,
+                        },
                     );
                     clear_first_waypoint_task(universe, fid);
                 }
@@ -4263,10 +4327,7 @@ fn resolve_colonization_and_bombardment(
                     push_log(
                         universe,
                         f.owner,
-                        format!(
-                            "{} cannot steal cargo: requires PickPocket or Robber Baron Scanner.",
-                            f.name
-                        ),
+                        TurnEvent::StealCargoMissingScanner { fleet_id: fid },
                     );
                     clear_first_waypoint_task(universe, fid);
                 } else {
@@ -4331,20 +4392,21 @@ fn resolve_colonization_and_bombardment(
                         if let Some(f_mut) = universe.fleets.get_mut(&fid) {
                             f_mut.cargo_minerals = f_mut.cargo_minerals.add(stolen);
                         }
-                        let pname = universe.planets[pi].name.clone();
+                        let pid = universe.planets[pi].id;
                         push_log(
                             universe,
                             f.owner,
-                            format!(
-                                "{} stole {}I/{}B/{}G kT at {}.",
-                                f.name, stolen.ironium, stolen.boranium, stolen.germanium, pname
-                            ),
+                            TurnEvent::StoleCargo {
+                                fleet_id: fid,
+                                planet_id: pid,
+                                stolen,
+                            },
                         );
                         for v in victims {
                             push_log(
                                 universe,
                                 v,
-                                format!("Enemy stealth raiders stole cargo near {}!", pname),
+                                TurnEvent::StealthRaidersStoleCargo { planet_id: pid },
                             );
                         }
                     }
@@ -4355,6 +4417,7 @@ fn resolve_colonization_and_bombardment(
     }
 
     for fid in fleets_to_remove {
+        retire_fleet(universe, fid);
         universe.fleets.remove(&fid);
     }
 
@@ -4574,14 +4637,15 @@ pub fn resolve_ground_invasion(
 
     let att_emp_opt = universe.empires.get(&attacker_empire).cloned();
     if att_emp_opt.as_ref().is_some_and(|e| e.race.prt == Prt::Ar) {
-        let pname = universe.planets[planet_idx].name.clone();
+        let pid = universe.planets[planet_idx].id;
         push_log(
             universe,
             attacker_empire,
-            format!(
-                "Alternate Reality colonists cannot survive on planetary surfaces — {} dropped troops perished at {}!",
-                colonists_sent, pname
-            ),
+            TurnEvent::ArSurfaceTroopsPerished {
+                fleet_id: None,
+                planet_id: pid,
+                troops: colonists_sent,
+            },
         );
         return;
     }
@@ -4608,7 +4672,7 @@ pub fn resolve_ground_invasion(
     let atk_power = colonists_sent as f32 * atk_unit;
     let def_before = universe.planets[planet_idx].population;
     let def_power = def_before as f32 * def_mult;
-    let pname = universe.planets[planet_idx].name.clone();
+    let pid = universe.planets[planet_idx].id;
 
     if atk_power > def_power {
         let survivors = ((atk_power - def_power) / atk_unit).round().max(100.0) as u32;
@@ -4633,18 +4697,26 @@ pub fn resolve_ground_invasion(
         push_log(
             universe,
             attacker_empire,
-            format!(
-                "Ground invasion captured {}! Sent {} troops, defeated {} defenders (def cov {}%), {} colonists survived (defenses -> {}).",
-                pname, colonists_sent, def_before, cov_pct, survivors, new_def
-            ),
+            TurnEvent::GroundInvasionCaptured {
+                planet_id: pid,
+                troops_sent: colonists_sent,
+                defenders_before: def_before,
+                defense_cov_pct: cov_pct as u8,
+                survivors,
+                remaining_defenses: new_def,
+            },
         );
         push_log(
             universe,
             def_owner,
-            format!(
-                "{} fell to Empire #{} ground invasion! {} attackers overcame {} defenders (def cov {}%); {} enemy colonists remain.",
-                pname, attacker_empire, colonists_sent, def_before, cov_pct, survivors
-            ),
+            TurnEvent::PlanetFellToInvasion {
+                planet_id: pid,
+                attacker_empire,
+                troops_sent: colonists_sent,
+                defenders_before: def_before,
+                defense_cov_pct: cov_pct as u8,
+                enemy_survivors: survivors,
+            },
         );
     } else {
         let def_surv =
@@ -4654,18 +4726,26 @@ pub fn resolve_ground_invasion(
         push_log(
             universe,
             attacker_empire,
-            format!(
-                "Ground invasion of {} was repelled! Your {} troops killed {} of {} defenders (def cov {}%); {} defenders remain.",
-                pname, colonists_sent, def_killed, def_before, cov_pct, def_surv
-            ),
+            TurnEvent::GroundInvasionRepelled {
+                planet_id: pid,
+                troops_sent: colonists_sent,
+                defenders_killed: def_killed,
+                defenders_before: def_before,
+                defense_cov_pct: cov_pct as u8,
+                defenders_remaining: def_surv,
+            },
         );
         push_log(
             universe,
             def_owner,
-            format!(
-                "{} repelled Empire #{} ground invasion! Killed all {} attackers (def cov {}%); {} of {} defenders survived.",
-                pname, attacker_empire, colonists_sent, cov_pct, def_surv, def_before
-            ),
+            TurnEvent::PlanetRepelledInvasion {
+                planet_id: pid,
+                attacker_empire,
+                troops_sent: colonists_sent,
+                defense_cov_pct: cov_pct as u8,
+                defenders_survived: def_surv,
+                defenders_before: def_before,
+            },
         );
     }
 
@@ -4837,7 +4917,7 @@ fn resolve_planet_economies_and_research(
     let mut empire_research_pool: BTreeMap<EmpireId, u32> = BTreeMap::new();
     let mut built_ships: BTreeMap<(EmpireId, PlanetId, DesignId), u32> = BTreeMap::new();
     let mut packet_batches: BTreeMap<PlanetId, PacketBatch> = BTreeMap::new();
-    let mut economy_logs: Vec<(EmpireId, String)> = Vec::new();
+    let mut economy_logs: Vec<(EmpireId, TurnEvent)> = Vec::new();
 
     for p in &mut universe.planets {
         let Some(owner) = p.owner else {
@@ -4893,10 +4973,10 @@ fn resolve_planet_economies_and_research(
                 }
                 economy_logs.push((
                     owner,
-                    format!(
-                        "{} colony perished due to hostile {}% environment!",
-                        p.name, hab
-                    ),
+                    TurnEvent::ColonyPerishedHostileEnv {
+                        planet_id: p.id,
+                        hab,
+                    },
                 ));
                 continue;
             }
@@ -5141,7 +5221,7 @@ fn resolve_planet_economies_and_research(
                             p.has_scanner = true;
                             economy_logs.push((
                                 owner,
-                                format!("Completed Planetary Scanner at {}.", p.name),
+                                TurnEvent::ScannerCompleted { planet_id: p.id },
                             ));
                             item.count = 0;
                             break;
@@ -5172,24 +5252,13 @@ fn resolve_planet_economies_and_research(
                         QueueItemKind::Starbase(did) => {
                             let is_upgrade = p.starbase.is_some();
                             p.starbase = Some(did);
-                            let sb_name = emp
-                                .designs
-                                .iter()
-                                .find(|d| d.id == did)
-                                .map(|d| d.name.clone())
-                                .unwrap_or_else(|| "Starbase".to_string());
                             economy_logs.push((
                                 owner,
-                                format!(
-                                    "{} {} at {}.",
-                                    if is_upgrade {
-                                        "Upgraded to"
-                                    } else {
-                                        "Completed"
-                                    },
-                                    sb_name,
-                                    p.name
-                                ),
+                                TurnEvent::StarbaseCompleted {
+                                    planet_id: p.id,
+                                    design_id: did,
+                                    is_upgrade,
+                                },
                             ));
                             item.count = 0;
                             break;
@@ -5334,7 +5403,7 @@ fn resolve_planet_economies_and_research(
                     target_field: TechField,
                     pts: u32,
                     follow_policy: bool,
-                    logs: &mut Vec<(EmpireId, String)>|
+                    logs: &mut Vec<(EmpireId, TurnEvent)>|
      -> bool {
         let eid = emp.id;
         let mut field = target_field;
@@ -5353,7 +5422,10 @@ fn resolve_planet_economies_and_research(
                 leveled = true;
                 logs.push((
                     eid,
-                    format!("Research complete: {:?} reached level {}!", field, cur + 1),
+                    TurnEvent::ResearchComplete {
+                        field,
+                        level: cur + 1,
+                    },
                 ));
                 if follow_policy {
                     match emp.next_research {
@@ -5585,10 +5657,10 @@ fn resolve_mine_laying(universe: &mut UniverseState, moved_fleets: &BTreeSet<Fle
             push_log(
                 universe,
                 f.owner,
-                format!(
-                    "{} cannot lay mines: no minelayer modules in fleet.",
-                    f.name
-                ),
+                TurnEvent::MineLayFailed {
+                    fleet_id: fid,
+                    reason: MineLayFailureReason::NoMinelayers,
+                },
             );
             clear_first_waypoint_task(universe, fid);
             continue;
@@ -5641,10 +5713,10 @@ fn resolve_mine_laying(universe: &mut UniverseState, moved_fleets: &BTreeSet<Fle
                     push_log(
                         universe,
                         f.owner,
-                        format!(
-                            "{} cannot lay new minefield: empire limit (512) reached.",
-                            f.name
-                        ),
+                        TurnEvent::MineLayFailed {
+                            fleet_id: fid,
+                            reason: MineLayFailureReason::EmpireLimitReached,
+                        },
                     );
                 }
             }
@@ -5691,7 +5763,7 @@ fn resolve_mine_detonation(
         let fids: Vec<FleetId> = universe.fleets.keys().copied().collect();
         let mut hit_count = 0u32;
         for fid in fids {
-            let Some((f_owner, fname, fx, fy)) = universe
+            let Some((f_owner, _fname, fx, fy)) = universe
                 .fleets
                 .get(&fid)
                 .map(|f| (f.owner, f.name.clone(), f.x, f.y))
@@ -5756,6 +5828,7 @@ fn resolve_mine_detonation(
                 destroyed = f.total_ships() == 0;
             }
             if destroyed {
+                retire_fleet(universe, fid);
                 universe.fleets.remove(&fid);
                 clear_intercepts_for_destroyed_targets(
                     universe,
@@ -5767,20 +5840,21 @@ fn resolve_mine_detonation(
                 push_log(
                     universe,
                     f_owner,
-                    format!(
-                        "{} was caught in a Space Demolition minefield detonation ({} ship(s) lost)!",
-                        fname, ships_lost
-                    ),
+                    TurnEvent::MinefieldDetonationHitOwnFleet {
+                        fleet_id: fid,
+                        ships_lost,
+                    },
                 );
             }
         }
         push_log(
             universe,
             mf_owner,
-            format!(
-                "Detonated Standard minefield at ({:.0}, {:.0}); struck {} fleet(s).",
-                mx, my, hit_count
-            ),
+            TurnEvent::MinefieldDetonated {
+                x: mx,
+                y: my,
+                fleets_struck: hit_count,
+            },
         );
     }
     universe.minefields.retain(|_, mf| mf.mines > 0);
@@ -5910,40 +5984,29 @@ fn resolve_mine_sweeping(universe: &mut UniverseState) {
             .insert(fid);
     }
 
-    let mut logs: Vec<(EmpireId, String)> = Vec::new();
+    let mut logs: Vec<(EmpireId, TurnEvent)> = Vec::new();
     for ((mf_id, sw_owner), total_swept) in swept_totals {
         if let Some(mf) = universe.minefields.get(&mf_id) {
-            if mf.mines == 0 {
-                logs.push((
-                    sw_owner,
-                    format!(
-                        "Swept and cleared hostile {:?} minefield (-{} mines) at ({:.0}, {:.0})!",
-                        mf.mine_type, total_swept, mf.x, mf.y
-                    ),
-                ));
-                logs.push((
-                    mf.owner,
-                    format!(
-                        "Enemy forces swept and cleared our {:?} minefield (-{} mines) at ({:.0}, {:.0})!",
-                        mf.mine_type, total_swept, mf.x, mf.y
-                    ),
-                ));
-            } else {
-                logs.push((
-                    sw_owner,
-                    format!(
-                        "Swept {} mines from hostile {:?} minefield ({} left) at ({:.0}, {:.0})!",
-                        total_swept, mf.mine_type, mf.mines, mf.x, mf.y
-                    ),
-                ));
-                logs.push((
-                    mf.owner,
-                    format!(
-                        "Enemy forces swept {} mines from our {:?} minefield ({} left) at ({:.0}, {:.0})!",
-                        total_swept, mf.mine_type, mf.mines, mf.x, mf.y
-                    ),
-                ));
-            }
+            logs.push((
+                sw_owner,
+                TurnEvent::MinefieldSweptByUs {
+                    mine_type: mf.mine_type,
+                    x: mf.x,
+                    y: mf.y,
+                    swept: total_swept,
+                    remaining: mf.mines,
+                },
+            ));
+            logs.push((
+                mf.owner,
+                TurnEvent::MinefieldSweptByEnemy {
+                    mine_type: mf.mine_type,
+                    x: mf.x,
+                    y: mf.y,
+                    swept: total_swept,
+                    remaining: mf.mines,
+                },
+            ));
         }
     }
     universe.minefields.retain(|_, mf| mf.mines > 0);
@@ -7561,7 +7624,7 @@ mod tests {
         assert_eq!(g.planets[target_idx].owner, Some(1));
         assert!(g.turn_logs[&1]
             .iter()
-            .any(|l| l.contains("with 700 colonists")));
+            .any(|ev| crate::turn_log::format_turn_event(&g, 1, ev).contains("with 700 colonists")));
         assert!(
             g.planets[target_idx].population >= 700 && g.planets[target_idx].population < 1_000
         );
@@ -7614,9 +7677,10 @@ mod tests {
         // Turn 1 (2400 -> 2401): Scout surveys target planet.
         resolve_turn(&mut g, &orders);
         assert_eq!(g.year, 2401);
-        assert!(g.log_history[&1].iter().any(|e| e.year == 2401
-            && e.message.contains("Surveyed ")
-            && e.message.contains(&target_name)));
+        assert!(g.log_history[&1].iter().any(|e| {
+            let msg = crate::turn_log::format_turn_event(&g, 1, &e.event);
+            e.year == 2401 && msg.contains("Surveyed ") && msg.contains(&target_name)
+        }));
 
         // Turn 2 (2401 -> 2402): Quiet turn clears turn_logs, but log_history and PlayerView keep Year 2401.
         resolve_turn(&mut g, &BTreeMap::new());
@@ -8009,7 +8073,10 @@ mod tests {
         all_orders.insert(1, ord);
         resolve_turn(&mut g, &all_orders);
 
-        let logs = &g.turn_logs[&1];
+        let logs: Vec<String> = g.turn_logs[&1]
+            .iter()
+            .map(|ev| crate::turn_log::format_turn_event(&g, 1, ev))
+            .collect();
         assert!(
             logs.iter()
                 .any(|m| m.contains("cannot colonize")
@@ -8059,7 +8126,10 @@ mod tests {
         all_orders2.insert(1, ord2);
         resolve_turn(&mut g, &all_orders2);
 
-        let logs2 = &g.turn_logs[&1];
+        let logs2: Vec<String> = g.turn_logs[&1]
+            .iter()
+            .map(|ev| crate::turn_log::format_turn_event(&g, 1, ev))
+            .collect();
         assert!(
             logs2
                 .iter()
@@ -8158,7 +8228,10 @@ mod tests {
         all1.insert(1, ord1);
         resolve_turn(&mut g, &all1);
 
-        let att_logs1 = &g.turn_logs[&1];
+        let att_logs1: Vec<String> = g.turn_logs[&1]
+            .iter()
+            .map(|ev| crate::turn_log::format_turn_event(&g, 1, ev))
+            .collect();
         assert!(
             att_logs1.iter().any(|m| m.contains("was repelled!")
                 && m.contains("4000 troops")
@@ -8195,9 +8268,10 @@ mod tests {
         assert_eq!(g.planets[e2_idx].owner, Some(1));
         assert_eq!(g.planets[e2_idx].defenses, 5);
         assert!(
-            g.turn_logs[&1]
-                .iter()
-                .any(|m| m.contains("Ground invasion captured") && m.contains("defenses -> 5")),
+            g.turn_logs[&1].iter().any(|ev| {
+                let m = crate::turn_log::format_turn_event(&g, 1, ev);
+                m.contains("Ground invasion captured") && m.contains("defenses -> 5")
+            }),
             "expected detailed capture log, got: {:?}",
             g.turn_logs[&1]
         );
@@ -8237,9 +8311,10 @@ mod tests {
         all3.insert(1, ord3);
         resolve_turn(&mut g, &all3);
         assert!(
-            g.turn_logs[&1]
-                .iter()
-                .any(|m| m.contains("cannot invade") && m.contains("enemy starbase")),
+            g.turn_logs[&1].iter().any(|ev| {
+                let m = crate::turn_log::format_turn_event(&g, 1, ev);
+                m.contains("cannot invade") && m.contains("enemy starbase")
+            }),
             "expected starbase-blocked log, got: {:?}",
             g.turn_logs[&1]
         );
@@ -8795,9 +8870,10 @@ mod tests {
         );
         resolve_turn(&mut g, &BTreeMap::new());
         assert_eq!(g.planets[e2_idx].owner, Some(2));
-        assert!(g.turn_logs[&1]
-            .iter()
-            .any(|m| m.contains("Alternate Reality colonists cannot survive")));
+        assert!(g.turn_logs[&1].iter().any(|ev| {
+            crate::turn_log::format_turn_event(&g, 1, ev)
+                .contains("Alternate Reality colonists cannot survive")
+        }));
 
         // 3. Standard empire WP0 invasion defers until after orbital space combat
         let mut g2 = generate_galaxy(202, 16, 2);
@@ -8921,10 +8997,9 @@ mod tests {
         resolve_turn(&mut g, &BTreeMap::new());
         let f_after = &g.fleets[&fid];
         assert!((f_after.x - sx).abs() < 0.01 && (f_after.y - sy).abs() < 0.01);
-        assert!(g
-            .turn_logs
-            .get(&1)
-            .is_some_and(|ls| ls.iter().any(|l| l.contains("Stargate jump aborted"))));
+        assert!(g.turn_logs.get(&1).is_some_and(|ls| ls.iter().any(|ev| {
+            crate::turn_log::format_turn_event(&g, 1, ev).contains("Stargate jump aborted")
+        })));
 
         // 2. M3: Lrt::Ce out-of-fuel fleet ordered at W9 clamps down to free_warp before stall check
         for seed in 500..525 {
@@ -8951,10 +9026,10 @@ mod tests {
             }
             resolve_turn(&mut g_ce, &BTreeMap::new());
             assert!(
-                !g_ce
-                    .turn_logs
-                    .get(&1)
-                    .is_some_and(|ls| ls.iter().any(|l| l.contains("cheap engines stalled"))),
+                !g_ce.turn_logs.get(&1).is_some_and(|ls| ls.iter().any(|ev| {
+                    crate::turn_log::format_turn_event(&g_ce, 1, ev)
+                        .contains("cheap engines stalled")
+                })),
                 "Out-of-fuel Ce fleet clamped to free_warp should never stall"
             );
         }
@@ -9331,7 +9406,7 @@ mod tests {
             v1_part
                 .turn_log
                 .iter()
-                .any(|m| m.contains("swept") && m.contains("(620, 640)")),
+                .any(|e| e.message.contains("swept") && e.message.contains("(620, 640)")),
             "Partial mine-sweep log must include exact coordinates (620, 640): {:?}",
             v1_part.turn_log
         );
@@ -9348,7 +9423,7 @@ mod tests {
             v1_clear
                 .turn_log
                 .iter()
-                .any(|m| m.contains("swept and cleared") && m.contains("(620, 640)")),
+                .any(|e| e.message.contains("swept and cleared") && e.message.contains("(620, 640)")),
             "Cleared mine-sweep log must include exact coordinates (620, 640): {:?}",
             v1_clear.turn_log
         );
@@ -9570,7 +9645,13 @@ mod tests {
 
         // Turn 2: No bogus "lost track of target Fleet" log for Empire 1
         resolve_turn(&mut g, &BTreeMap::new());
-        let emp1_logs = g.turn_logs.get(&1).cloned().unwrap_or_default();
+        let emp1_logs: Vec<String> = g
+            .turn_logs
+            .get(&1)
+            .into_iter()
+            .flatten()
+            .map(|ev| crate::turn_log::format_turn_event(&g, 1, ev))
+            .collect();
         assert!(
             !emp1_logs.iter().any(|m| m.contains("lost track of target")),
             "Must NOT log 'lost track' when Empire 1 destroyed the target: {:?}",
@@ -9611,7 +9692,13 @@ mod tests {
             });
         g.fleets.remove(&ghost_fid);
         resolve_turn(&mut g, &BTreeMap::new());
-        let emp1_escape_logs = g.turn_logs.get(&1).cloned().unwrap_or_default();
+        let emp1_escape_logs: Vec<String> = g
+            .turn_logs
+            .get(&1)
+            .into_iter()
+            .flatten()
+            .map(|ev| crate::turn_log::format_turn_event(&g, 1, ev))
+            .collect();
         assert!(
             emp1_escape_logs
                 .iter()
@@ -9742,7 +9829,10 @@ mod tests {
         assert!(
             g.turn_logs
                 .get(&1)
-                .is_some_and(|l| l.iter().any(|m| m.contains("scrambled to intercept"))),
+                .is_some_and(|l| l.iter().any(|ev| {
+                    crate::turn_log::format_turn_event(&g, 1, ev)
+                        .contains("scrambled to intercept")
+                })),
             "Patrol scramble should be logged"
         );
 
@@ -10219,7 +10309,11 @@ mod tests {
         let t2_scrambles = g
             .turn_logs
             .get(&1)
-            .map(|v| v.iter().filter(|m| m.contains("scrambled")).count())
+            .map(|v| {
+                v.iter()
+                    .filter(|ev| matches!(ev, TurnEvent::PatrolScrambled { .. }))
+                    .count()
+            })
             .unwrap_or(0);
         assert_eq!(
             t2_scrambles, 0,
@@ -10656,7 +10750,13 @@ mod tests {
         );
 
         resolve_turn(&mut g, &BTreeMap::new());
-        let e1_logs = g.turn_logs.get(&1).cloned().unwrap_or_default();
+        let e1_logs: Vec<String> = g
+            .turn_logs
+            .get(&1)
+            .into_iter()
+            .flatten()
+            .map(|ev| crate::turn_log::format_turn_event(&g, 1, ev))
+            .collect();
         let lethal_expected = format!(
             "Won — Lost 0 ships (0 kT), Enemy lost 1 ship ({} kT).",
             e2_scout_mass
@@ -10676,7 +10776,13 @@ mod tests {
             "Expected zero-shot disengage log instead of false win, got logs: {:?}",
             e1_logs
         );
-        let e2_logs = g.turn_logs.get(&2).cloned().unwrap_or_default();
+        let e2_logs: Vec<String> = g
+            .turn_logs
+            .get(&2)
+            .into_iter()
+            .flatten()
+            .map(|ev| crate::turn_log::format_turn_event(&g, 2, ev))
+            .collect();
         assert!(
             e2_logs
                 .iter()
@@ -11233,7 +11339,13 @@ mod tests {
         );
 
         // Case 3 assertions
-        let emp1_logs = g.turn_logs.get(&1).cloned().unwrap_or_default();
+        let emp1_logs: Vec<String> = g
+            .turn_logs
+            .get(&1)
+            .into_iter()
+            .flatten()
+            .map(|ev| crate::turn_log::format_turn_event(&g, 1, ev))
+            .collect();
         assert!(
             emp1_logs
                 .iter()
@@ -11387,9 +11499,10 @@ mod tests {
             "Moving miner must NOT remote-mine on arrival turn"
         );
         assert!(
-            g.turn_logs[&1]
-                .iter()
-                .any(|m| m.contains("will begin remote mining next year")),
+            g.turn_logs[&1].iter().any(|ev| {
+                crate::turn_log::format_turn_event(&g, 1, ev)
+                    .contains("will begin remote mining next year")
+            }),
             "Expected arrival-wait log, got: {:?}",
             g.turn_logs[&1]
         );
@@ -11405,9 +11518,10 @@ mod tests {
         assert_eq!(g.planets[unowned_idx].surface, Minerals::new(4, 1, 0));
         assert_eq!(g.fleets[&9101].cargo_minerals, Minerals::zero());
         assert!(
-            g.turn_logs[&1]
-                .iter()
-                .any(|m| m.contains("+I:4 B:1 G:0 kT to surface")),
+            g.turn_logs[&1].iter().any(|ev| {
+                crate::turn_log::format_turn_event(&g, 1, ev)
+                    .contains("+I:4 B:1 G:0 kT to surface")
+            }),
             "Expected surface deposit log, got: {:?}",
             g.turn_logs[&1]
         );
@@ -11558,9 +11672,10 @@ mod tests {
         );
         ord.insert(2, o2);
         resolve_turn(&mut g, &ord);
-        assert!(g.turn_logs[&1]
-            .iter()
-            .any(|m| m.contains("not in orbit of any planet")));
+        assert!(g.turn_logs[&1].iter().any(|ev| {
+            crate::turn_log::format_turn_event(&g, 1, ev)
+                .contains("not in orbit of any planet")
+        }));
         assert_eq!(g.fleets[&9300].waypoints[0].task, WaypointTask::None);
         assert!(
             g.fleets[&9400].cargo_minerals.ironium >= 50
@@ -11569,9 +11684,10 @@ mod tests {
             "E2 hauler should load unowned surface minerals: {:?}",
             g.fleets[&9400].cargo_minerals
         );
-        assert!(g.turn_logs[&2]
-            .iter()
-            .any(|m| m.contains("cannot load colonists") && m.contains("uninhabited")));
+        assert!(g.turn_logs[&2].iter().any(|ev| {
+            let m = crate::turn_log::format_turn_event(&g, 2, ev);
+            m.contains("cannot load colonists") && m.contains("uninhabited")
+        }));
     }
 
     #[test]
@@ -11680,10 +11796,11 @@ mod tests {
         resolve_turn(&mut g, &BTreeMap::new());
         assert_eq!(g.planets[p_idx].owner, Some(1));
         assert!(
-            g.turn_logs[&1]
-                .iter()
-                .any(|m| m.contains("Stationary Miner remote-mined")
-                    && m.contains("+I:12 B:12 G:12 kT to surface")),
+            g.turn_logs[&1].iter().any(|ev| {
+                let m = crate::turn_log::format_turn_event(&g, 1, ev);
+                m.contains("Stationary Miner remote-mined")
+                    && m.contains("+I:12 B:12 G:12 kT to surface")
+            }),
             "Stationary miner (higher FleetId) must extract before Colonize (lower FleetId): {:?}",
             g.turn_logs[&1]
         );
@@ -11804,9 +11921,10 @@ mod tests {
             g.planets[p2_idx].surface.ironium
         );
         assert!(
-            g.turn_logs[&1]
-                .iter()
-                .any(|m| m.contains("safely caught mineral packet")),
+            g.turn_logs[&1].iter().any(|ev| {
+                crate::turn_log::format_turn_event(&g, 1, ev)
+                    .contains("safely caught mineral packet")
+            }),
             "Expected safe-catch log, got: {:?}",
             g.turn_logs[&1]
         );

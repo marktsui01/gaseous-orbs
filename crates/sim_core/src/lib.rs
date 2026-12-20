@@ -9,6 +9,7 @@ pub mod scenarios;
 pub mod spatial;
 pub mod state;
 pub mod turn;
+pub mod turn_log;
 pub mod visibility;
 
 /// Public entry point to the frozen legacy AI baseline (used by `sim_ai` benchmarks).

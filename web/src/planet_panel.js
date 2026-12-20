@@ -2525,7 +2525,7 @@ function renderTechAndLogTab(container, ctx) {
   const curYear = gameState.view.year;
   const rawHistory = gameState.view.log_history?.length
     ? gameState.view.log_history
-    : (gameState.view.turn_log || []).map((message) => ({ year: curYear, message }));
+    : (gameState.view.turn_log || []);
 
   // Group entries newest-year-first while preserving chronological order within each year.
   const byYear = new Map();
@@ -2534,7 +2534,6 @@ function renderTechAndLogTab(container, ctx) {
     byYear.get(entry.year).push(entry);
   }
   const yearsDesc = [...byYear.keys()].sort((a, b) => b - a);
-  let battleIdx = 0;
   let globalIdx = 0;
   const navTargets = [];
   const logsHtml = yearsDesc.length
@@ -2542,11 +2541,15 @@ function renderTechAndLogTab(container, ctx) {
         .flatMap((yr, yrIdx) => {
           const rows = byYear.get(yr).map((entry) => {
             const isCurrent = yr === curYear;
-            const isBattle = isCurrent && entry.message.startsWith("Battle at ") && replays.length > 0;
-            const isWin = !isBattle && isInvasionSuccessLog(entry.message);
-            const isWarn = !isBattle && !isWin && isOrderWarningLog(entry.message);
-            const rIdx = isBattle ? Math.min(battleIdx++, replays.length - 1) : 0;
-            const target = resolveLogEntryTarget(gameState, entry.message);
+            const isBattle =
+              isCurrent &&
+              entry.category === "Battle" &&
+              entry.replay_index != null &&
+              entry.replay_index < replays.length;
+            const isWin = !isBattle && isInvasionSuccessLog(entry);
+            const isWarn = !isBattle && !isWin && isOrderWarningLog(entry);
+            const rIdx = isBattle ? entry.replay_index : 0;
+            const target = resolveLogEntryTarget(gameState, entry);
             const effectiveTarget = isBattle
               ? resolveBattleLocationTarget(gameState, replays[rIdx], target)
               : target;

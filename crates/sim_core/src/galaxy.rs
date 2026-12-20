@@ -728,6 +728,7 @@ fn generate_galaxy_internal(
         replays: Vec::new(),
         turn_logs: BTreeMap::new(),
         log_history: BTreeMap::new(),
+        retired_fleets: BTreeMap::new(),
         turn_mine_contacts: BTreeMap::new(),
         fleet_motion: BTreeMap::new(),
         public_scores: true,

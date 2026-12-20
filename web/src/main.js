@@ -3003,7 +3003,7 @@ function handleTurnResolvedNotifications(prevVictoryState, nextState, { fromPoll
       syncTechWarnBadge();
     }
     if (orderWarnings.length === 1) {
-      toast(orderWarnings[0], true);
+      toast(orderWarnings[0].message, true, resolveLogEntryTarget(nextState, orderWarnings[0]));
     } else {
       toast(
         `Year ${nextState.view.year} — ${orderWarnings.length} alerts/warnings`,
@@ -3053,7 +3053,7 @@ function handleTurnResolvedNotifications(prevVictoryState, nextState, { fromPoll
   } else if (orderWarnings.length === 0 && invasionWins.length > 0) {
     toast(
       invasionWins.length === 1
-        ? invasionWins[0]
+        ? invasionWins[0].message
         : `Year ${nextState.view.year} — ${invasionWins.length} colonies captured!`,
       false,
       resolveLogEntryTarget(nextState, invasionWins[0])

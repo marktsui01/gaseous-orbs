@@ -301,7 +301,7 @@ pub fn plan_research_t1(
             .iter()
             .rev()
             .take(24)
-            .any(|e| e.message.to_ascii_lowercase().contains("packet"));
+            .any(|e| matches!(e.event, sim_core::state::TurnEvent::PacketStruckOwnPlanet { .. }));
     let enemy_has_cloak =
         crate::ai_t2::analyze_seen_threats_from_view(view, profile.enable_counter_design)
             .enemy_has_cloak;
@@ -683,7 +683,7 @@ pub fn plan_colonies_t1_with_index(
                 .iter()
                 .rev()
                 .take(24)
-                .any(|e| e.message.to_ascii_lowercase().contains("packet")));
+                .any(|e| matches!(e.event, sim_core::state::TurnEvent::PacketStruckOwnPlanet { .. })));
     let mut incoming_pkt_by_planet: BTreeMap<PlanetId, u8> = BTreeMap::new();
     for pk in &view.visible_packets {
         if is_hostile_empire(view, pk.owner) {

@@ -1406,10 +1406,376 @@ pub struct Empire {
     pub seen_designs: BTreeMap<String, ShipDesign>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TurnEventCategory {
+    Info,
+    Battle,
+    Warning,
+    Success,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum TurnEventTarget {
+    Tech,
+    Planet(PlanetId),
+    Fleet(FleetId),
+    Coords { x: f32, y: f32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BattleSummaryKind {
+    BothDisengaged,
+    SelfDisengaged,
+    EnemyDisengaged,
+    NoShots,
+    Resolved {
+        winner_empire: Option<EmpireId>,
+        my_ships_lost: u32,
+        my_kt_lost: u32,
+        enemy_ships_lost: u32,
+        enemy_kt_lost: u32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ColonizeFailureReason {
+    NotInOrbit,
+    OccupiedByEmpire(EmpireId),
+    AlreadyOwned,
+    InsufficientColonists,
+    ArRequiresOrbitalModule,
+    NoColonyShip,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BombardFailureReason {
+    NotInOrbit,
+    OwnPlanet,
+    TeammatePlanet,
+    StarbaseBlocks,
+    OrbitalColonyImmune,
+    NoBombs,
+    Uninhabited,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RemoteMineFailureReason {
+    NotInOrbit,
+    Colonized,
+    NoRoboMiners,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MineLayFailureReason {
+    NoMinelayers,
+    EmpireLimitReached,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StargateFailureReason {
+    HeBarred,
+    TeammateColonistsBarred,
+    MissingGate,
+    RangeExceeded {
+        dest_planet_id: PlanetId,
+        dist: u32,
+        safe_range: u32,
+    },
+    CrushedByOverload {
+        dest_planet_id: PlanetId,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CargoOrderKind {
+    Load,
+    Unload,
+    Transfer,
+    Transport,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CargoOrderFailure {
+    NotInOrbit { kind: CargoOrderKind },
+    ForeignLoadBlocked,
+    TeammateColonistDropBlocked,
+    ArSurfaceColonists,
+    OrbitalColonyInvasionBlocked,
+    StarbaseBlocksInvasion,
+    ArmedOrbitersBlockInvasion,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum TurnEvent {
+    PlanetSurveyed {
+        planet_id: PlanetId,
+        hab: i32,
+        hab_after_terra: i32,
+        concentrations: Minerals,
+        owner: Option<EmpireId>,
+    },
+    MinefieldHitOwnFleet {
+        fleet_id: FleetId,
+        mine_type: MineType,
+        x: f32,
+        y: f32,
+        ships_lost: u32,
+    },
+    MinefieldStruckEnemy {
+        mine_type: MineType,
+        x: f32,
+        y: f32,
+        ships_lost: u32,
+    },
+    PacketCaught {
+        planet_id: PlanetId,
+        minerals: Minerals,
+    },
+    PacketStruckOwnPlanet {
+        planet_id: PlanetId,
+        warp: u8,
+        pop_lost: u32,
+        defenses_lost: u32,
+        salvaged: Minerals,
+    },
+    PacketStruckEnemyPlanet {
+        planet_id: PlanetId,
+        pop_lost: u32,
+        defenses_lost: u32,
+        wiped: bool,
+    },
+    PatrolScrambled {
+        fleet_id: FleetId,
+        target_fleet_id: FleetId,
+        dist: u32,
+    },
+    InterceptLostTarget {
+        fleet_id: FleetId,
+        target_fleet_id: FleetId,
+    },
+    StargateJumped {
+        fleet_id: FleetId,
+        dest_planet_id: PlanetId,
+        dist: u32,
+        ship_losses: u32,
+    },
+    StargateFailed {
+        fleet_id: FleetId,
+        origin_planet_id: Option<PlanetId>,
+        reason: StargateFailureReason,
+    },
+    CheapEngineStalled {
+        fleet_id: FleetId,
+    },
+    OutOfFuel {
+        fleet_id: FleetId,
+        free_warp: u8,
+    },
+    RadiationKilledColonists {
+        fleet_id: FleetId,
+        deaths: u32,
+    },
+    OrbitalColonyCollapsed {
+        planet_id: PlanetId,
+    },
+    BattleSummary {
+        planet_id: Option<PlanetId>,
+        x: f32,
+        y: f32,
+        replay_index: usize,
+        summary: BattleSummaryKind,
+    },
+    FleetScrappedAtPlanet {
+        fleet_id: FleetId,
+        planet_id: PlanetId,
+        recycled: Minerals,
+        bonus_resources: u32,
+    },
+    FleetScrappedInSpace {
+        fleet_id: FleetId,
+        x: f32,
+        y: f32,
+        salvaged: Minerals,
+    },
+    ArSurfaceTroopsPerished {
+        fleet_id: Option<FleetId>,
+        planet_id: PlanetId,
+        troops: u32,
+    },
+    TeammateColonistDropBlocked {
+        fleet_id: FleetId,
+        planet_id: PlanetId,
+        kept_colonists: Option<u32>,
+    },
+    InvasionBlocked {
+        fleet_id: FleetId,
+        planet_id: PlanetId,
+        by_starbase: bool,
+    },
+    ForeignCargoLoadBlocked {
+        fleet_id: FleetId,
+        planet_id: PlanetId,
+    },
+    UninhabitedColonistLoadBlocked {
+        fleet_id: FleetId,
+        planet_id: PlanetId,
+    },
+    CargoOrderFailed {
+        fleet_id: FleetId,
+        planet_id: Option<PlanetId>,
+        failure: CargoOrderFailure,
+    },
+    RemoteMineFailed {
+        fleet_id: FleetId,
+        planet_id: Option<PlanetId>,
+        reason: RemoteMineFailureReason,
+    },
+    RemoteMineArrived {
+        fleet_id: FleetId,
+        planet_id: PlanetId,
+    },
+    RemoteMined {
+        fleet_id: Option<FleetId>,
+        fleet_count: u32,
+        planet_id: PlanetId,
+        extracted: Minerals,
+    },
+    ColonizeFailed {
+        fleet_id: FleetId,
+        planet_id: Option<PlanetId>,
+        reason: ColonizeFailureReason,
+    },
+    Colonized {
+        planet_id: PlanetId,
+        is_orbital: bool,
+        colonists: u32,
+        recycled: Minerals,
+    },
+    BombardFailed {
+        fleet_id: FleetId,
+        planet_id: Option<PlanetId>,
+        reason: BombardFailureReason,
+    },
+    BombardedEnemy {
+        planet_id: PlanetId,
+        pop_lost: u32,
+        mines_lost: u32,
+        factories_lost: u32,
+        defenses_lost: u32,
+        defense_cov_pct: u8,
+    },
+    PlanetBombarded {
+        planet_id: PlanetId,
+        pop_lost: u32,
+        mines_lost: u32,
+        factories_lost: u32,
+        defenses_lost: u32,
+    },
+    StealCargoMissingScanner {
+        fleet_id: FleetId,
+    },
+    StoleCargo {
+        fleet_id: FleetId,
+        planet_id: PlanetId,
+        stolen: Minerals,
+    },
+    StealthRaidersStoleCargo {
+        planet_id: PlanetId,
+    },
+    GroundInvasionCaptured {
+        planet_id: PlanetId,
+        troops_sent: u32,
+        defenders_before: u32,
+        defense_cov_pct: u8,
+        survivors: u32,
+        remaining_defenses: u32,
+    },
+    PlanetFellToInvasion {
+        planet_id: PlanetId,
+        attacker_empire: EmpireId,
+        troops_sent: u32,
+        defenders_before: u32,
+        defense_cov_pct: u8,
+        enemy_survivors: u32,
+    },
+    GroundInvasionRepelled {
+        planet_id: PlanetId,
+        troops_sent: u32,
+        defenders_killed: u32,
+        defenders_before: u32,
+        defense_cov_pct: u8,
+        defenders_remaining: u32,
+    },
+    PlanetRepelledInvasion {
+        planet_id: PlanetId,
+        attacker_empire: EmpireId,
+        troops_sent: u32,
+        defense_cov_pct: u8,
+        defenders_survived: u32,
+        defenders_before: u32,
+    },
+    ColonyPerishedHostileEnv {
+        planet_id: PlanetId,
+        hab: i32,
+    },
+    ScannerCompleted {
+        planet_id: PlanetId,
+    },
+    StarbaseCompleted {
+        planet_id: PlanetId,
+        design_id: DesignId,
+        is_upgrade: bool,
+    },
+    ResearchComplete {
+        field: TechField,
+        level: u8,
+    },
+    MineLayFailed {
+        fleet_id: FleetId,
+        reason: MineLayFailureReason,
+    },
+    MinefieldDetonationHitOwnFleet {
+        fleet_id: FleetId,
+        ships_lost: u32,
+    },
+    MinefieldDetonated {
+        x: f32,
+        y: f32,
+        fleets_struck: u32,
+    },
+    MinefieldSweptByUs {
+        mine_type: MineType,
+        x: f32,
+        y: f32,
+        swept: u64,
+        remaining: u64,
+    },
+    MinefieldSweptByEnemy {
+        mine_type: MineType,
+        x: f32,
+        y: f32,
+        swept: u64,
+        remaining: u64,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TurnLogEntry {
     pub year: u32,
+    pub event: TurnEvent,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RenderedTurnLogEntry {
+    pub year: u32,
+    pub event: TurnEvent,
+    pub category: TurnEventCategory,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<TurnEventTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_index: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1433,9 +1799,11 @@ pub struct UniverseState {
     #[serde(default = "default_one")]
     pub next_packet_id: PacketId,
     pub replays: Vec<BattleReplay>,
-    pub turn_logs: BTreeMap<EmpireId, Vec<String>>,
+    pub turn_logs: BTreeMap<EmpireId, Vec<TurnEvent>>,
     #[serde(default)]
     pub log_history: BTreeMap<EmpireId, Vec<TurnLogEntry>>,
+    #[serde(default)]
+    pub retired_fleets: BTreeMap<FleetId, String>,
     #[serde(default)]
     pub turn_mine_contacts: BTreeMap<EmpireId, BTreeSet<FleetId>>,
     #[serde(default)]
@@ -1536,9 +1904,9 @@ pub struct PlayerView {
     #[serde(default)]
     pub visible_packets: Vec<MineralPacket>,
     pub recent_replays: Vec<BattleReplay>,
-    pub turn_log: Vec<String>,
+    pub turn_log: Vec<RenderedTurnLogEntry>,
     #[serde(default)]
-    pub log_history: Vec<TurnLogEntry>,
+    pub log_history: Vec<RenderedTurnLogEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

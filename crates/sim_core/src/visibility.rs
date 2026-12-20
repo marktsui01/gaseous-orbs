@@ -762,16 +762,17 @@ pub fn build_player_view(universe: &UniverseState, empire_id: EmpireId) -> Optio
         .cloned()
         .collect();
 
-    let recent_replays = universe
-        .replays
-        .iter()
-        .filter(|r| {
-            r.participants
-                .iter()
-                .any(|&p| same_team(universe, empire_id, p))
-        })
-        .cloned()
-        .collect();
+    let mut replay_index_map: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut recent_replays = Vec::new();
+    for (global_idx, r) in universe.replays.iter().enumerate() {
+        if r.participants
+            .iter()
+            .any(|&p| same_team(universe, empire_id, p))
+        {
+            replay_index_map.insert(global_idx, recent_replays.len());
+            recent_replays.push(r.clone());
+        }
+    }
 
     let mut ally_stargates: BTreeMap<PlanetId, (u32, u32)> = BTreeMap::new();
     for p in &universe.planets {
@@ -792,12 +793,42 @@ pub fn build_player_view(universe: &UniverseState, empire_id: EmpireId) -> Optio
     let turn_log = universe
         .turn_logs
         .get(&empire_id)
-        .cloned()
+        .map(|evs| {
+            evs.iter()
+                .map(|ev| {
+                    crate::turn_log::render_turn_event(
+                        universe,
+                        empire_id,
+                        universe.year,
+                        ev,
+                        Some(&replay_index_map),
+                    )
+                })
+                .collect()
+        })
         .unwrap_or_default();
     let log_history = universe
         .log_history
         .get(&empire_id)
-        .cloned()
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|entry| {
+                    let rmap = if entry.year == universe.year {
+                        Some(&replay_index_map)
+                    } else {
+                        None
+                    };
+                    crate::turn_log::render_turn_event(
+                        universe,
+                        empire_id,
+                        entry.year,
+                        &entry.event,
+                        rmap,
+                    )
+                })
+                .collect()
+        })
         .unwrap_or_default();
 
     Some(PlayerView {

@@ -1710,8 +1710,8 @@ fn print_briefing(session: &PlaySession, banner: Option<&str>) {
     }
     if !view.turn_log.is_empty() {
         println!("  Turn Log Highlights:");
-        for msg in view.turn_log.iter().take(6) {
-            println!("    - {}", msg);
+        for entry in view.turn_log.iter().take(6) {
+            println!("    - {}", entry.message);
         }
     }
 }

@@ -911,7 +911,7 @@ const MAX_BRANCH_NAME_CHARS: usize = 48;
 const MAX_ENTITY_NAME_CHARS: usize = 48;
 const MAX_SEEN_DESIGN_KEY_CHARS: usize = 32;
 const MAX_IMPORTED_FLEET_NAME_CHARS: usize = 110;
-const MAX_IMPORTED_LOG_LINE_CHARS: usize = 260;
+const MAX_IMPORTED_RETIRED_FLEETS: usize = 256;
 const MAX_IMPORTED_TURN_LOGS_PER_EMPIRE: usize = 1_024;
 const MAX_IMPORTED_LOG_HISTORY_PER_EMPIRE: usize = 256;
 const MAX_IMPORTED_REPLAYS: usize = 512;
@@ -3218,6 +3218,22 @@ fn validate_import_universe(u: &UniverseState, human_empire_id: EmpireId) -> Res
         }
     }
 
+    if u.retired_fleets.len() > MAX_IMPORTED_RETIRED_FLEETS {
+        return Err(format!(
+            "Save universe has too many retired fleets ({} > {})",
+            u.retired_fleets.len(),
+            MAX_IMPORTED_RETIRED_FLEETS
+        ));
+    }
+    for (&fid, name) in &u.retired_fleets {
+        validate_single_line_str(
+            name,
+            &format!("Retired fleet {} name", fid),
+            false,
+            MAX_IMPORTED_FLEET_NAME_CHARS,
+        )?;
+    }
+
     for (&eid, logs) in &u.turn_logs {
         if logs.len() > MAX_IMPORTED_TURN_LOGS_PER_EMPIRE {
             return Err(format!(
@@ -3227,13 +3243,13 @@ fn validate_import_universe(u: &UniverseState, human_empire_id: EmpireId) -> Res
                 MAX_IMPORTED_TURN_LOGS_PER_EMPIRE
             ));
         }
-        for line in logs {
-            validate_single_line_str(
-                line,
-                &format!("Empire {} turn log entry", eid),
-                true,
-                MAX_IMPORTED_LOG_LINE_CHARS,
-            )?;
+        for ev in logs {
+            if !sim_core::turn_log::event_has_finite_coords(ev) {
+                return Err(format!(
+                    "Empire {} turn log event has non-finite coordinates",
+                    eid
+                ));
+            }
         }
     }
 
@@ -3247,12 +3263,12 @@ fn validate_import_universe(u: &UniverseState, human_empire_id: EmpireId) -> Res
             ));
         }
         for entry in hist {
-            validate_single_line_str(
-                &entry.message,
-                &format!("Empire {} log history entry", eid),
-                true,
-                MAX_IMPORTED_LOG_LINE_CHARS,
-            )?;
+            if !sim_core::turn_log::event_has_finite_coords(&entry.event) {
+                return Err(format!(
+                    "Empire {} log history event has non-finite coordinates",
+                    eid
+                ));
+            }
         }
     }
 
