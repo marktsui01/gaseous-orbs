@@ -1071,6 +1071,29 @@ async function main() {
         !alertsAfter.alerts.some((a) => /idle/i.test(a.label) || /idle/i.test(a.detail)),
         `expected no idle alert after Hold, got ${JSON.stringify(alertsAfter.alerts)}`
       );
+
+      // simulateFleetRouteFuel halts at Hold without simulating unreachable subsequent legs
+      const fuelHoldFl = { ...idleFl, fuel: 10, repeat_orders: true };
+      const farDryLeg = { x: 900, y: 200, planet_id: null, target_fleet_id: null, warp: 9, task: "None" };
+      const fuelHoldGs = {
+        ...baseHoldGs,
+        design_stats: {
+          10: {
+            warp_speed: 6,
+            free_warp: 1,
+            fuel_capacity: 100,
+            mass: 30,
+            fuel_per_100kt_by_warp: [0, 0, 50, 100, 150, 200, 300, 450, 700, 1000, 1400],
+          },
+        },
+        staged_orders: { fleet_waypoints: { "1": [holdOrbit, farDryLeg] } },
+      };
+      const holdSim = simulateFleetRouteFuel(fuelHoldGs, fuelHoldFl);
+      assert.equal(holdSim.legs.length, 1);
+      assert.equal(holdSim.totalEtaYr, 0);
+      assert.equal(holdSim.totalBurned, 0);
+      assert.equal(holdSim.runsDry, false);
+      assert.equal(holdSim.runsDryOnRepeat, false);
     }
     assert.equal(computeNormalizedBubbleRadius(0, 1000), 0);
     assert.equal(computeNormalizedBubbleRadius(1000, 1000, { minR: 6, maxR: 28 }), 28);

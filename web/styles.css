@@ -2561,6 +2561,11 @@ html[data-text-scale="130"] .toast-container {
     display: flex !important;
   }
 
+  body.mobile-spectating .replay-bar {
+    bottom: 64px;
+    z-index: 15;
+  }
+
   .mobile-queue-x10 {
     display: inline-flex;
     align-items: center;
@@ -3130,6 +3135,29 @@ html[data-text-scale="130"] .toast-container {
   }
 }
 
+@media (max-width: 520px) {
+  .replay-bar {
+    left: 8px;
+    right: 8px;
+    transform: none;
+    max-width: none;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 5px 8px;
+    border-radius: 12px;
+  }
+  .replay-bar .btn-icon {
+    min-width: 32px;
+    min-height: 32px;
+    padding: 3px 6px;
+    font-size: 12px;
+  }
+  #replay-status {
+    font-size: 12px;
+  }
+}
+
 @media (max-width: 420px) {
   .toast-container {
     bottom: calc(118px + env(safe-area-inset-bottom, 0px)) !important;
@@ -3142,6 +3170,13 @@ html[data-text-scale="130"] .toast-container {
     bottom: calc(64px + env(safe-area-inset-bottom, 0px));
     right: 8px;
     flex-direction: row;
+  }
+  body.mobile-spectating:not(.mobile-sheet-open) .map-zoom-group,
+  body.mobile-replay-active:not(.mobile-sheet-open) .map-zoom-group {
+    bottom: calc(120px + env(safe-area-inset-bottom, 0px));
+  }
+  body.mobile-spectating.mobile-replay-active:not(.mobile-sheet-open) .map-zoom-group {
+    bottom: calc(174px + env(safe-area-inset-bottom, 0px));
   }
   body.mobile-sheet-open .map-zoom-group {
     bottom: calc(50dvh + 62px + env(safe-area-inset-bottom, 0px));

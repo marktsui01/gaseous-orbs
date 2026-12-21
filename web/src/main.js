@@ -1018,8 +1018,33 @@ function openModal(id) {
   el.querySelector(".modal-close")?.focus?.();
 }
 
-function closeModal(id) {
-  if (id === "modal-auth" && (!state.authUser || state.authModalMode === "created")) return;
+function syncBottomOverlayClasses() {
+  document.body.classList.toggle("mobile-spectating", isSpectating());
+  document.body.classList.toggle("mobile-replay-active", Boolean(state.replayActive && state.gameState));
+}
+
+function syncExportButtonState() {
+  const exportBtn = document.getElementById("btn-export-game");
+  if (exportBtn) {
+    exportBtn.disabled = !state.gameState || isSpectating();
+  }
+}
+
+function promptSignInFromGamesModal(reason) {
+  if (state.authUser) return false;
+  closeModal("modal-games", { force: true });
+  openAuthModal(loadSavedAccounts().length > 0 ? "choose" : "register", reason);
+  return true;
+}
+
+function closeModal(id, { force = false } = {}) {
+  if (
+    !force &&
+    id === "modal-auth" &&
+    ((!state.authUser && !state.gameState) || state.authModalMode === "created")
+  ) {
+    return;
+  }
   if (id === "modal-vcr") vcrViewer.stop();
   if (id === "modal-designer") designer?.close?.();
   if (id === "modal-lobby") {
@@ -1054,6 +1079,10 @@ function closeModal(id) {
   const el = document.getElementById(id);
   if (!el || el.classList.contains("hidden")) return;
   el.classList.add("hidden");
+  if (!force && id === "modal-games" && !state.authUser && !state.gameState) {
+    openAuthModal(loadSavedAccounts().length > 0 ? "choose" : "register");
+    return;
+  }
   if (!anyModalOpen() && state.prevFocus?.isConnected) {
     state.prevFocus.focus();
     state.prevFocus = null;
@@ -1272,8 +1301,8 @@ async function pollSpectatorStatus() {
     }
   } catch (err) {
     if (err?.status === 404) {
-      toast("This sector is no longer publicly viewable.", true);
       await exitSpectatorMode();
+      toast("This sector is no longer publicly viewable.", true);
     }
   } finally {
     state.spectatorPollBusy = false;
@@ -1311,8 +1340,8 @@ async function enterSpectatorMode(
     state.spectatorFollowLive = false;
     state.spectatorPendingLatest = null;
     setSpectateUrlParam(gameId);
-    closeModal("modal-auth");
-    closeModal("modal-games");
+    closeModal("modal-auth", { force: true });
+    closeModal("modal-games", { force: true });
     closeModal("modal-lobby");
     applyLoadedGame(gs, false, { clearLastGame: false });
     if (prefetchedHistory?.nodes) {
@@ -1328,10 +1357,19 @@ async function enterSpectatorMode(
     }
   } catch (err) {
     setSpectateUrlParam(null);
-    toast(`Cannot spectate game: ${err.message}`, true);
-    if (!state.authUser && !state.gameState) {
-      openGamesModal("public");
+    const errMsg = `Cannot spectate game: ${err.message}`;
+    if (!state.gameState) {
+      closeModal("modal-auth", { force: true });
+      if (state.authUser) {
+        try {
+          await loadInitialGameForCurrentUser();
+          toast(errMsg, true);
+          return;
+        } catch {}
+      }
+      await openGamesModal("public");
     }
+    toast(errMsg, true);
   }
 }
 
@@ -1364,13 +1402,13 @@ async function exitSpectatorMode() {
   state.spectatorPendingLatest = null;
   state.spectatorFollowLive = false;
   renderSpectatorNewTurnBanner();
+  applyLoadedGame(null, false, { clearLastGame: false });
   if (state.authUser) {
     try {
       await loadInitialGameForCurrentUser();
       return;
     } catch {}
   }
-  applyLoadedGame(null, false, { clearLastGame: false });
   await openGamesModal("public");
 }
 
@@ -1390,12 +1428,14 @@ function setGamesModalTab(tab) {
 async function openGamesModal(defaultTab = null) {
   mountRaceWizard(els.gamesRaceWizardHost);
   syncAuthUi();
+  syncExportButtonState();
   const nextTab = defaultTab || (state.authUser ? "my" : "public");
   setGamesModalTab(nextTab);
   openModal("modal-games");
   if (nextTab === "public") {
     await refreshPublicGamesList();
   }
+  await refreshScenariosList();
   if (state.authUser) {
     await refreshSavedGamesList();
   } else if (els.savedGamesList) {
@@ -1496,6 +1536,7 @@ function syncTimelineControls() {
     els.hudStatYear?.classList.remove("past-mode");
     els.pastTurnBanner?.classList.add("hidden");
     els.replayBar?.classList.add("hidden");
+    syncBottomOverlayClasses();
     renderMpHud();
     return;
   }
@@ -1565,6 +1606,7 @@ function syncTimelineControls() {
       if (els.btnReplayNext) els.btnReplayNext.disabled = busy || !hasNext;
     }
   }
+  syncBottomOverlayClasses();
   renderMpHud();
 }
 
@@ -2060,6 +2102,8 @@ function renderHud() {
   els.mobileSpectatorBar?.classList.toggle("hidden", !isSpec);
   els.mobResearchBox?.classList.toggle("hidden", isSpec);
   els.mobSpectatorControls?.classList.toggle("hidden", !isSpec);
+  syncBottomOverlayClasses();
+  syncExportButtonState();
   if (isSpec) {
     const povOptions = [
       `<option value="omniscient">Omniscient (All Empires)</option>`,
@@ -2561,12 +2605,22 @@ function renderCurrentInspector() {
   applyMobileSheetState();
 }
 
-function applyLoadedGame(nextState, keepSelection = false, { clearLastGame = true } = {}) {
+function applyLoadedGame(
+  nextState,
+  keepSelection = false,
+  { clearLastGame = true, keepSpectateUrl = false } = {}
+) {
   cancelPendingSave();
   if (!nextState) {
     stopReplay(false);
     vcrViewer.stop();
     state.gameState = null;
+    state.spectatorGameId = null;
+    state.spectatorPendingLatest = null;
+    state.spectatorFollowLive = false;
+    if (!keepSpectateUrl) {
+      setSpectateUrlParam(null);
+    }
     state.replayOriginTurnId = null;
     state.replayOriginBranch = null;
     state.historyNodes = [];
@@ -2596,21 +2650,23 @@ function applyLoadedGame(nextState, keepSelection = false, { clearLastGame = tru
     els.hudVictoryBadge.className = "badge hidden";
     els.hudPublicBadge?.classList.add("hidden");
     els.mobPublicBadge?.classList.add("hidden");
-    els.hudResearchBox?.classList.remove("hidden");
+    els.hudResearchBox?.classList.add("hidden");
     els.hudSpectatorBox?.classList.add("hidden");
     els.btnSpectatorScores?.classList.add("hidden");
     els.btnSpectatorExit?.classList.add("hidden");
     els.mobileSpectatorBar?.classList.add("hidden");
-    els.mobResearchBox?.classList.remove("hidden");
+    els.mobResearchBox?.classList.add("hidden");
     els.mobSpectatorControls?.classList.add("hidden");
     els.spectatorNewTurnBanner?.classList.add("hidden");
-    els.btnEndTurn?.classList.remove("hidden");
+    els.btnEndTurn?.classList.add("hidden");
     els.btnHudAlerts?.classList.add("hidden");
     closeAlertsPopover();
     els.vcrCountBadge.classList.add("hidden");
     stopMpPolling();
     stopSpectatorPolling();
-    renderMpHud();
+    syncTimelineControls();
+    syncExportButtonState();
+    syncAuthUi();
     starmap.setState(null, state.selection);
     renderCurrentInspector();
     setSync("Ready", "");
@@ -2640,6 +2696,7 @@ function applyLoadedGame(nextState, keepSelection = false, { clearLastGame = tru
     stopSpectatorPolling();
     state.spectatorGameId = null;
     state.spectatorPendingLatest = null;
+    setSpectateUrlParam(null);
     if (state.authUser) {
       localStorage.setItem(lastGameStorageKey(state.authUser.id), String(nextState.game_id));
     }
@@ -2702,6 +2759,7 @@ function applyLoadedGame(nextState, keepSelection = false, { clearLastGame = tru
   if (prevId !== nextState.game_id) starmap.fitGalaxy();
   renderHud();
   syncTimelineControls();
+  syncAuthUi();
   renderCurrentInspector();
   refreshTimelineHistory();
   if (!document.getElementById("modal-tech")?.classList.contains("hidden")) {
@@ -2721,41 +2779,44 @@ function applyLoadedGame(nextState, keepSelection = false, { clearLastGame = tru
   }
 }
 
-async function refreshSavedGamesList() {
+async function refreshScenariosList() {
   const scenEl = document.getElementById("scenarios-list");
-  if (scenEl) {
-    try {
-      const scenarios = await api.listScenarios();
-      scenEl.innerHTML = scenarios
-        .map(
-          (s) => `<div class="saved-game-row" style="align-items:flex-start;">
-            <div style="flex:1;padding-right:8px;">
-              <div><span class="badge">${escHtml(s.milestone)}</span> <strong>${escHtml(s.name)}</strong> <span class="mono muted">• Yr ${s.year}</span></div>
-              <div class="muted" style="font-size:12.5px;margin-top:3px;">${escHtml(s.description)}</div>
-            </div>
-            <button class="btn btn-sm btn-primary" data-launch-scen="${escHtml(s.id)}">Launch</button>
-          </div>`
-        )
-        .join("");
-      scenEl.querySelectorAll("[data-launch-scen]").forEach((btn) =>
-        btn.addEventListener("click", () =>
-          runMutation(async () => {
-            try {
-              try { await flushPendingOrders(); } catch {}
-              const gs = await api.createFromScenario({ scenario_id: btn.dataset.launchScen });
-              applyLoadedGame(gs, false);
-              closeModal("modal-games");
-              toast(`Launched scenario "${gs.name}" (Yr ${gs.view.year}).`);
-            } catch (err) {
-              toast(err.message, true);
-            }
-          })
-        )
-      );
-    } catch (err) {
-      scenEl.innerHTML = `<div class="muted">Failed to load scenarios: ${escHtml(err.message)}</div>`;
-    }
+  if (!scenEl) return;
+  try {
+    const scenarios = await api.listScenarios();
+    scenEl.innerHTML = scenarios
+      .map(
+        (s) => `<div class="saved-game-row" style="align-items:flex-start;">
+          <div style="flex:1;padding-right:8px;">
+            <div><span class="badge">${escHtml(s.milestone)}</span> <strong>${escHtml(s.name)}</strong> <span class="mono muted">• Yr ${s.year}</span></div>
+            <div class="muted" style="font-size:12.5px;margin-top:3px;">${escHtml(s.description)}</div>
+          </div>
+          <button class="btn btn-sm btn-primary" data-launch-scen="${escHtml(s.id)}">Launch</button>
+        </div>`
+      )
+      .join("");
+    scenEl.querySelectorAll("[data-launch-scen]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        if (promptSignInFromGamesModal("Sign in or create an account to launch a scenario.")) return;
+        return runMutation(async () => {
+          try {
+            try { await flushPendingOrders(); } catch {}
+            const gs = await api.createFromScenario({ scenario_id: btn.dataset.launchScen });
+            applyLoadedGame(gs, false);
+            closeModal("modal-games");
+            toast(`Launched scenario "${gs.name}" (Yr ${gs.view.year}).`);
+          } catch (err) {
+            toast(err.message, true);
+          }
+        });
+      })
+    );
+  } catch (err) {
+    scenEl.innerHTML = `<div class="muted">Failed to load scenarios: ${escHtml(err.message)}</div>`;
   }
+}
+
+async function refreshSavedGamesList() {
   try {
     const list = await api.listGames();
     if (!list.length) {
@@ -3540,6 +3601,10 @@ function renderLobbyModal() {
 }
 
 function initializeLobbyModalState(lobby) {
+  if (isSpectating() || state.spectatorGameId != null) {
+    applyLoadedGame(null, false, { clearLastGame: false });
+  }
+  setSpectateUrlParam(null);
   clearLobbyTimers();
   state.lobbyState = lobby;
   state.lobbyRaceOpen = false;
@@ -3791,7 +3856,7 @@ function wireStaticControls() {
   els.btnRefreshPublicGames?.addEventListener("click", () => refreshPublicGamesList());
 
   els.btnAuthWatchPublic?.addEventListener("click", async () => {
-    closeModal("modal-auth");
+    closeModal("modal-auth", { force: true });
     await openGamesModal("public");
   });
 
@@ -3851,8 +3916,9 @@ function wireStaticControls() {
   document.getElementById("new-game-size")?.addEventListener("change", syncNewPlanetCount);
   document.getElementById("new-game-density")?.addEventListener("change", syncNewPlanetCount);
 
-  document.getElementById("btn-create-game")?.addEventListener("click", () =>
-    runMutation(async () => {
+  document.getElementById("btn-create-game")?.addEventListener("click", () => {
+    if (promptSignInFromGamesModal("Sign in or create an account to launch a new sector.")) return;
+    return runMutation(async () => {
       await raceWizard.ensureFreshPreview();
       if (!raceWizard.isRaceValid()) {
         toast("Custom race exceeds 1,650 Advantage Point budget.", true);
@@ -3896,11 +3962,11 @@ function wireStaticControls() {
       } catch (err) {
         toast(err.message, true);
       }
-    })
-  );
+    });
+  });
 
   document.getElementById("btn-export-game")?.addEventListener("click", async () => {
-    if (!state.gameState || isServerBusy()) return;
+    if (!state.gameState || isSpectating() || isServerBusy()) return;
     try {
       await flushPendingOrders();
       const payload = await api.exportGame(state.gameState.game_id);
@@ -3916,9 +3982,19 @@ function wireStaticControls() {
     }
   });
 
+  document.getElementById("input-import-game")?.addEventListener("click", (e) => {
+    if (promptSignInFromGamesModal("Sign in or create an account to import a saved game.")) {
+      e.preventDefault();
+    }
+  });
+
   document.getElementById("input-import-game")?.addEventListener("change", (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (promptSignInFromGamesModal("Sign in or create an account to import a saved game.")) {
+      e.target.value = "";
+      return;
+    }
     return runMutation(async () => {
       try {
         try { await flushPendingOrders(); } catch {}
@@ -3954,6 +4030,7 @@ function wireStaticControls() {
   });
 
   document.getElementById("btn-vcr")?.addEventListener("click", () => {
+    if (!state.gameState) return;
     openModal("modal-vcr");
     vcrViewer.open(state.gameState?.view?.recent_replays || [], 0, state.catalog);
   });
@@ -4177,6 +4254,7 @@ function wireStaticControls() {
     openModal("modal-designer");
   });
   bindMobMenuModal("btn-mob-vcr", () => {
+    if (!state.gameState) return;
     openModal("modal-vcr");
     vcrViewer.open(state.gameState?.view?.recent_replays || [], 0, state.catalog);
   });
@@ -4315,8 +4393,10 @@ function wireStaticControls() {
       e.preventDefault();
       openVictoryModal();
     } else if (e.key === "b" || e.key === "B") {
-      openModal("modal-vcr");
-      vcrViewer.open(state.gameState?.view?.recent_replays || [], 0, state.catalog);
+      if (state.gameState) {
+        openModal("modal-vcr");
+        vcrViewer.open(state.gameState?.view?.recent_replays || [], 0, state.catalog);
+      }
     } else if (e.key === "r" || e.key === "R") {
       cycleScannerMode();
     } else if (e.key === "m" || e.key === "M") {
@@ -4590,10 +4670,14 @@ function syncAuthUi() {
   if (els.gamesAccountLabel) {
     els.gamesAccountLabel.textContent = uname ? `Signed in as: ${uname}` : "Not signed in";
   }
+  if (els.btnGamesSwitchAccount) {
+    els.btnGamesSwitchAccount.textContent = uname ? "Switch / Token" : "Sign In";
+  }
   if (els.btnAuthClose) {
-    const canClose = Boolean(state.authUser) && state.authModalMode !== "created";
+    const canClose = (Boolean(state.authUser) || Boolean(state.gameState)) && state.authModalMode !== "created";
     els.btnAuthClose.classList.toggle("hidden", !canClose);
   }
+  syncExportButtonState();
 }
 
 function renderSavedAccountRows(container, { allowSignInCurrent = false } = {}) {
@@ -4754,7 +4838,7 @@ async function completeSignIn(user, token, { showCreatedScreen = false, skipInit
   syncAuthUi();
   if (skipInitialLoad) {
     closeModal("modal-account");
-    closeModal("modal-auth");
+    closeModal("modal-auth", { force: true });
     closeModal("modal-games");
     return;
   }
@@ -4762,7 +4846,7 @@ async function completeSignIn(user, token, { showCreatedScreen = false, skipInit
     await loadInitialGameForCurrentUser();
   } finally {
     closeModal("modal-account");
-    closeModal("modal-auth");
+    closeModal("modal-auth", { force: true });
     closeModal("modal-games");
   }
 }
@@ -4814,7 +4898,7 @@ async function signOutThisTab() {
   setActiveAuthToken(null);
   syncAuthUi();
   for (const id of ["modal-account", "modal-games", "modal-lobby", "modal-tech", "modal-reports", "modal-designer", "modal-vcr", "modal-timeline", "modal-victory"]) {
-    closeModal(id);
+    closeModal(id, { force: true });
   }
   openAuthModal(loadSavedAccounts().length > 0 ? "choose" : "register");
 }
@@ -4831,8 +4915,9 @@ function wireMpControls() {
     }
   });
 
-  els.btnCreateMpLobby?.addEventListener("click", () =>
-    runMutation(async () => {
+  els.btnCreateMpLobby?.addEventListener("click", () => {
+    if (promptSignInFromGamesModal("Sign in or create an account to create a custom lobby.")) return;
+    return runMutation(async () => {
       await raceWizard.ensureFreshPreview();
       if (!raceWizard.isRaceValid()) {
         toast("Custom race exceeds 1,650 Advantage Point budget.", true);
@@ -4880,11 +4965,12 @@ function wireMpControls() {
       } catch (err) {
         toast(err.message, true);
       }
-    })
-  );
+    });
+  });
 
-  els.btnJoinLobby?.addEventListener("click", () =>
-    runMutation(async () => {
+  els.btnJoinLobby?.addEventListener("click", () => {
+    if (promptSignInFromGamesModal("Sign in or create an account to join a multiplayer lobby.")) return;
+    return runMutation(async () => {
       const code = els.joinInviteCode?.value?.trim().toUpperCase() || "";
       if (!code) {
         toast("Enter an invite code to join.", true);
@@ -4912,8 +4998,8 @@ function wireMpControls() {
       } catch (err) {
         toast(err.message, true);
       }
-    })
-  );
+    });
+  });
 
   els.btnLobbyCopyCode?.addEventListener("click", () => {
     copyTextWithFeedback(state.lobbyState?.invite_code || "", els.btnLobbyCopyCode, "Invite code");
@@ -5426,7 +5512,7 @@ function wireAuthAndAccountControls() {
     openAccountModal();
   });
   els.btnGamesSwitchAccount?.addEventListener("click", () => {
-    closeModal("modal-games");
+    closeModal("modal-games", { force: true });
     openAccountModal();
   });
 
@@ -5547,14 +5633,17 @@ async function bootAuth() {
   const spectateId = parseSpectateGameIdFromSearch(window.location.search);
   const tabToken = getActiveAuthToken();
   if (spectateId != null) {
-    if (tabToken) {
+    const savedForSpec = !tabToken ? loadSavedAccounts() : [];
+    const candidateToken = tabToken || (savedForSpec.length === 1 ? savedForSpec[0].token : null);
+    if (candidateToken) {
       try {
-        const { user } = await api.authMe(tabToken);
+        const { user } = await api.authMe(candidateToken);
         state.authUser = user;
-        state.authToken = tabToken;
+        state.authToken = candidateToken;
+        if (!tabToken) setActiveAuthToken(candidateToken);
         syncAuthUi();
       } catch {
-        setActiveAuthToken(null);
+        if (tabToken) setActiveAuthToken(null);
       }
     }
     await enterSpectatorMode(spectateId);
@@ -5613,6 +5702,7 @@ async function boot() {
   starmap.setMinimapCanvas(document.getElementById("starmap-minimap"));
   window.addEventListener("resize", syncToastBottom);
   wireStaticControls();
+  applyLoadedGame(null, false, { clearLastGame: false, keepSpectateUrl: true });
   try {
     state.catalog = await api.catalog();
     raceWizard.setCatalog(state.catalog);

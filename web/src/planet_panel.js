@@ -1867,8 +1867,8 @@ function renderFleetTab(container, ctx, scannedFleet) {
         <div class="row-actions" style="gap:6px;flex-wrap:wrap;">
           <h3 style="margin:0;">Waypoints</h3>
           ${
-            isGuarding && wps.length === 1
-              ? `<span class="mono small-note muted">Holding position • 0 mg/yr</span>`
+            isGuarding
+              ? `<span class="mono small-note muted">Holding position • 0 mg/yr${wps.length > 1 ? ` (${wps.length - 1} queued)` : ""}</span>`
               : wps.length
                 ? `<span class="mono small-note ${routeSim.runsDry ? "danger-txt" : "muted"}">Route: ${routeSim.totalEtaYr} yr • ${routeSim.totalBurned} mg • End ${routeSim.endFuel}/${fuelCap} mg</span>`
                 : ""

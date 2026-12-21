@@ -2593,6 +2593,7 @@ export function simulateFleetRouteFuel(gameState, fleet, waypoints = null) {
   let cumEtaYr = 0;
   const legs = [];
   let firstDryLegIdx = -1;
+  let haltedOnHold = false;
 
   const runPass = (recordLegs) => {
     let passDry = false;
@@ -2683,7 +2684,7 @@ export function simulateFleetRouteFuel(gameState, fleet, waypoints = null) {
           wp.task === "UnloadAll" || Boolean(wp.task && typeof wp.task === "object" && wp.task.Transport);
         if (isTransportTask) {
           applyTransportSim(wp, idx);
-        } else if (idx < wps.length - 1 && wp.task && wp.task !== "None") {
+        } else if (idx < wps.length - 1 && wp.task && wp.task !== "None" && wp.task !== "Hold") {
           etaYr = 1;
           fuel = Math.min(fuelCap, fuel + annualFuelGen(0));
           if (atOwnedStarbase(curX, curY)) {
@@ -2711,6 +2712,10 @@ export function simulateFleetRouteFuel(gameState, fleet, waypoints = null) {
           gate,
         });
       }
+      if (wp.task === "Hold") {
+        if (recordLegs) haltedOnHold = true;
+        break;
+      }
     }
     return passDry;
   };
@@ -2718,7 +2723,7 @@ export function simulateFleetRouteFuel(gameState, fleet, waypoints = null) {
   runPass(true);
   const pass1EndFuel = fuel;
   const runsDryOnRepeat =
-    repeat && wps.length >= 2 && firstDryLegIdx === -1 ? runPass(false) : false;
+    repeat && !haltedOnHold && wps.length >= 2 && firstDryLegIdx === -1 ? runPass(false) : false;
 
   return {
     startFuel,
