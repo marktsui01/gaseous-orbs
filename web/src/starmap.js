@@ -775,6 +775,38 @@ export class StarmapView {
         bestPlanet = { kind: "planet", item: pr, sx: sp.x, sy: sp.y, dist: d };
       }
     }
+    let bestSpecial = null;
+    let bestSpecialDist = isTouch ? 20 : 12;
+    for (const tr of view.mystery_traders || []) {
+      const sp = this.worldToScreen(tr.x, tr.y);
+      const d = Math.hypot(sp.x - sx, sp.y - sy);
+      if (d <= bestSpecialDist) {
+        bestSpecialDist = d;
+        bestSpecial = { kind: "mystery_trader", item: tr, sx: sp.x, sy: sp.y, dist: d };
+      }
+    }
+    for (const wh of view.visible_wormholes || []) {
+      const sp = this.worldToScreen(wh.x, wh.y);
+      const d = Math.hypot(sp.x - sx, sp.y - sy);
+      if (d <= bestSpecialDist) {
+        bestSpecialDist = d;
+        bestSpecial = { kind: "wormhole", item: wh, sx: sp.x, sy: sp.y, dist: d };
+      }
+    }
+    for (const sal of view.visible_salvage || []) {
+      const sp = this.worldToScreen(sal.x, sal.y);
+      const d = Math.hypot(sp.x - sx, sp.y - sy);
+      if (d <= bestSpecialDist) {
+        bestSpecialDist = d;
+        bestSpecial = { kind: "salvage", item: sal, sx: sp.x, sy: sp.y, dist: d };
+      }
+    }
+    if (
+      bestSpecial?.kind === "mystery_trader" &&
+      (!bestFleet || bestSpecial.dist <= bestFleet.dist)
+    ) {
+      return bestSpecial;
+    }
     const fleetIconHit = isTouch ? 18 : 11;
     if (
       bestFleet &&
@@ -782,18 +814,14 @@ export class StarmapView {
     ) {
       return bestFleet;
     }
-    if (bestPlanet) return bestPlanet;
-    let bestSalvage = null;
-    let bestSalvageDist = isTouch ? 20 : 12;
-    for (const sal of view.visible_salvage || []) {
-      const sp = this.worldToScreen(sal.x, sal.y);
-      const d = Math.hypot(sp.x - sx, sp.y - sy);
-      if (d <= bestSalvageDist) {
-        bestSalvageDist = d;
-        bestSalvage = { kind: "salvage", item: sal, sx: sp.x, sy: sp.y, dist: d };
-      }
+    if (
+      bestSpecial?.kind === "wormhole" &&
+      (!bestPlanet || bestSpecial.dist <= bestPlanet.dist)
+    ) {
+      return bestSpecial;
     }
-    return bestSalvage;
+    if (bestPlanet) return bestPlanet;
+    return bestSpecial;
   }
 
   findHit(sx, sy, isTouch = false) {
@@ -804,6 +832,8 @@ export class StarmapView {
       visible_packets = [],
       visible_minefields = [],
       visible_salvage = [],
+      visible_wormholes = [],
+      mystery_traders = [],
     } = this.gameState.view;
     const ownedMap = new Map(owned_planets.map((p) => [p.id, p]));
     const isHabOverlay = this.overlayMode === "hab";
@@ -856,10 +886,33 @@ export class StarmapView {
       }
     }
 
+    const trTol = isTouch ? 20 : 12;
+    let bestTrader = null;
+    let bestTraderDist = trTol;
+    for (const tr of mystery_traders) {
+      const p = this.worldToScreen(tr.x, tr.y);
+      const d = Math.hypot(p.x - sx, p.y - sy);
+      if (d < bestTraderDist) {
+        bestTraderDist = d;
+        bestTrader = { kind: "mystery_trader", item: tr };
+      }
+    }
+    if (bestTrader && (!bestFleet || bestTraderDist <= bestFleetDist)) {
+      return bestTrader;
+    }
+
     if (bestFleet && (!bestPlanet || bestFleetDist < bestPlanetDist)) {
       return bestFleet;
     }
     if (bestPlanet) return bestPlanet;
+
+    const whTol = isTouch ? 18 : 10;
+    for (const wh of visible_wormholes) {
+      const p = this.worldToScreen(wh.x, wh.y);
+      if (Math.hypot(p.x - sx, p.y - sy) < whTol) {
+        return { kind: "wormhole", item: wh };
+      }
+    }
 
     const pktTol = isTouch ? 18 : 9;
     for (const pkt of visible_packets) {
@@ -925,6 +978,26 @@ export class StarmapView {
           y: snapped.item.y,
           planet_id: snapped.item.id,
           target_fleet_id: null,
+        });
+        return;
+      }
+      if (snapped?.kind === "wormhole") {
+        this.handlers.onPlotWaypoint?.(this.selection.id, {
+          x: snapped.item.x,
+          y: snapped.item.y,
+          planet_id: null,
+          target_fleet_id: null,
+          task: "Wormhole",
+        });
+        return;
+      }
+      if (snapped?.kind === "mystery_trader") {
+        this.handlers.onPlotWaypoint?.(this.selection.id, {
+          x: snapped.item.x,
+          y: snapped.item.y,
+          planet_id: null,
+          target_fleet_id: null,
+          task: { InterceptTrader: { trader_id: snapped.item.id } },
         });
         return;
       }
@@ -1213,6 +1286,20 @@ export class StarmapView {
       html = `<strong>Salvage #${sal.id}</strong>
         <div class="mono"><span class="iron-color">I:${m.ironium || 0}</span> <span class="bor-color">B:${m.boranium || 0}</span> <span class="germ-color">G:${m.germanium || 0}</span> (${total} kT)</div>
         <div class="muted" style="font-size:11.5px;">Decays ~10%/yr (min 10 kT/mineral)</div>`;
+    } else if (hit.kind === "mystery_trader") {
+      const tr = hit.item;
+      const tradedTxt = tr.you_traded ? "Already traded" : `Min ${tr.min_minerals} kT minerals`;
+      html = `<strong>Mystery Trader #${tr.id}</strong>
+        <div>Heading (${Math.round(tr.dest_x)}, ${Math.round(tr.dest_y)}) • W${tr.warp}</div>
+        <div class="muted" style="font-size:11.5px;">${tradedTxt}</div>`;
+    } else if (hit.kind === "wormhole") {
+      const wh = hit.item;
+      const destTxt = wh.dest_x != null && wh.dest_y != null
+        ? `Dest: (${Math.round(wh.dest_x)}, ${Math.round(wh.dest_y)})`
+        : "Destination unknown (traverse to map)";
+      html = `<strong>Wormhole #${wh.wormhole_id}${wh.side}</strong>
+        <div>Stability: ${escHtml(wh.stability)}</div>
+        <div class="muted" style="font-size:11.5px;">${destTxt}</div>`;
     } else if (hit.kind === "minefield") {
       const mfList = hit.items?.length ? hit.items : [hit.item];
       html = formatMinefieldTooltipHtml(mfList, this.gameState?.view?.empire, this.gameState);
@@ -2344,6 +2431,107 @@ export class StarmapView {
       ctx.strokeText(lbl, sp.x + 7, sp.y + 4);
       ctx.fillStyle = "#e8be6a";
       ctx.fillText(lbl, sp.x + 7, sp.y + 4);
+      ctx.restore();
+    }
+
+    // Visible Wormhole endpoints & known traversed links
+    const whStabShort = {
+      RockSolid: "Rock Solid",
+      Stable: "Stable",
+      MostlyStable: "Mostly Stable",
+      Average: "Average",
+      SlightlyVolatile: "Slightly Volatile",
+      Volatile: "Volatile",
+    };
+    const drawnWhLinks = new Set();
+    for (const wh of view.visible_wormholes || []) {
+      if (wh.dest_x != null && wh.dest_y != null && !drawnWhLinks.has(wh.wormhole_id)) {
+        drawnWhLinks.add(wh.wormhole_id);
+        const p1 = this.worldToScreen(wh.x, wh.y);
+        const p2 = this.worldToScreen(wh.dest_x, wh.dest_y);
+        ctx.save();
+        ctx.strokeStyle = "rgba(192, 132, 252, 0.55)";
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([6, 5]);
+        ctx.beginPath();
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.stroke();
+        ctx.restore();
+      }
+      const sp = this.worldToScreen(wh.x, wh.y);
+      ctx.save();
+      ctx.strokeStyle = wh.stability === "Volatile" ? "#f472b6" : "#c084fc";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, 7.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = "rgba(216, 180, 254, 0.85)";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, 4, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = "#e9d5ff";
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.font = "bold 10.5px monospace";
+      ctx.strokeStyle = tc.textStroke;
+      ctx.lineWidth = 3;
+      const whLbl = `WH (${whStabShort[wh.stability] || wh.stability})`;
+      ctx.strokeText(whLbl, sp.x + 10, sp.y + 4);
+      ctx.fillStyle = "#d8b4fe";
+      ctx.fillText(whLbl, sp.x + 10, sp.y + 4);
+      ctx.restore();
+    }
+
+    // Mystery Traders (globally broadcast course + golden star icon)
+    for (const tr of view.mystery_traders || []) {
+      const sp = this.worldToScreen(tr.x, tr.y);
+      const dp = this.worldToScreen(tr.dest_x, tr.dest_y);
+      ctx.save();
+      ctx.strokeStyle = "rgba(250, 204, 21, 0.45)";
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 5]);
+      ctx.beginPath();
+      ctx.moveTo(sp.x, sp.y);
+      ctx.lineTo(dp.x, dp.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      // Next-turn projected position tick
+      const tdx = tr.dest_x - tr.x;
+      const tdy = tr.dest_y - tr.y;
+      const tdist = Math.hypot(tdx, tdy);
+      const step = Math.pow(tr.warp || 7, 2);
+      if (tdist > 0.5) {
+        const nx = tdist <= step ? tr.dest_x : tr.x + (tdx / tdist) * step;
+        const ny = tdist <= step ? tr.dest_y : tr.y + (tdy / tdist) * step;
+        const np = this.worldToScreen(nx, ny);
+        ctx.strokeStyle = "#fde047";
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(np.x, np.y, 3.2, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      // Trader icon
+      ctx.fillStyle = "#facc15";
+      ctx.strokeStyle = "#fef9c3";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(sp.x, sp.y - 8);
+      ctx.lineTo(sp.x + 8, sp.y);
+      ctx.lineTo(sp.x, sp.y + 8);
+      ctx.lineTo(sp.x - 8, sp.y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.font = "bold 11px monospace";
+      ctx.strokeStyle = tc.textStroke;
+      ctx.lineWidth = 3;
+      const trLbl = `Mystery Trader W${tr.warp} (≥${tr.min_minerals}kT)`;
+      ctx.strokeText(trLbl, sp.x + 11, sp.y + 4);
+      ctx.fillStyle = "#fde047";
+      ctx.fillText(trLbl, sp.x + 11, sp.y + 4);
       ctx.restore();
     }
 

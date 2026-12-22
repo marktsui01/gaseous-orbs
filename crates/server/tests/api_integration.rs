@@ -114,7 +114,7 @@ async fn health_and_catalog_endpoints() {
     let (st, cat) = json_req(&app, "GET", "/api/catalog", None).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(cat["hulls"].as_array().unwrap().len(), 36);
-    assert_eq!(cat["components"].as_array().unwrap().len(), 153);
+    assert_eq!(cat["components"].as_array().unwrap().len(), 158);
     assert_eq!(cat["mine_cost"]["resources"], 5);
     assert_eq!(cat["factory_cost"]["minerals"]["germanium"], 4);
     assert_eq!(cat["defense_cost"]["resources"], 15);
@@ -3012,9 +3012,15 @@ async fn custom_game_solo_2v2_with_ai_partner_races_and_cheese_strategies() {
     assert_eq!(e2.ai_cheese, None);
     assert!(e2.name.starts_with("AI Syndicate "), "got {}", e2.name);
     assert_eq!(e3.race.prt, Prt::Pp);
-    assert_eq!(e3.ai_cheese, Some(sim_core::state::AiCheeseStrategy::PacketSpam));
+    assert_eq!(
+        e3.ai_cheese,
+        Some(sim_core::state::AiCheeseStrategy::PacketSpam)
+    );
     assert_eq!(e4.race.prt, Prt::Sd);
-    assert_eq!(e4.ai_cheese, Some(sim_core::state::AiCheeseStrategy::MineWall));
+    assert_eq!(
+        e4.ai_cheese,
+        Some(sim_core::state::AiCheeseStrategy::MineWall)
+    );
 
     // Confirm invite code is cleared in games list summary & shared vision works with AI ally (#2)
     let (_, games_list) = json_req(&p1, "GET", "/api/games", None).await;
@@ -3157,7 +3163,12 @@ async fn custom_game_config_edit_host_race_kick_remove_leave_and_regen_code() {
         })),
     )
     .await;
-    assert_eq!(st_cfg, StatusCode::OK, "config edit failed: {:?}", updated_cfg);
+    assert_eq!(
+        st_cfg,
+        StatusCode::OK,
+        "config edit failed: {:?}",
+        updated_cfg
+    );
     assert_eq!(updated_cfg["name"], "Renamed Frontier");
     assert_eq!(updated_cfg["config"]["universe_size"], "large");
     assert_eq!(updated_cfg["config"]["width"], 1600.0);
@@ -3167,7 +3178,10 @@ async fn custom_game_config_edit_host_race_kick_remove_leave_and_regen_code() {
     assert_eq!(updated_cfg["config"]["seed"], 5678);
     assert_eq!(updated_cfg["config"]["name_theme"], "whimsical");
     assert_eq!(updated_cfg["config"]["public_scores"], false);
-    assert_eq!(updated_cfg["seats"][1]["ready"], false, "gameplay config change must unready guests");
+    assert_eq!(
+        updated_cfg["seats"][1]["ready"], false,
+        "gameplay config change must unready guests"
+    );
 
     // 5. Clear seed works cleanly
     let (st_clr, clr_cfg) = json_req(
@@ -3209,11 +3223,21 @@ async fn custom_game_config_edit_host_race_kick_remove_leave_and_regen_code() {
     );
 
     // 7. Host cannot leave; guest leaves voluntarily and seat is vacated
-    let (st_host_leave, _) =
-        json_req(&p1, "POST", &format!("/api/games/{}/lobby/leave", gid), None).await;
+    let (st_host_leave, _) = json_req(
+        &p1,
+        "POST",
+        &format!("/api/games/{}/lobby/leave", gid),
+        None,
+    )
+    .await;
     assert_eq!(st_host_leave, StatusCode::BAD_REQUEST);
-    let (st_guest_leave, _) =
-        json_req(&p2, "POST", &format!("/api/games/{}/lobby/leave", gid), None).await;
+    let (st_guest_leave, _) = json_req(
+        &p2,
+        "POST",
+        &format!("/api/games/{}/lobby/leave", gid),
+        None,
+    )
+    .await;
     assert_eq!(st_guest_leave, StatusCode::OK);
     let (st_lob_after_leave, lob_after_leave) =
         json_req(&p1, "GET", &format!("/api/games/{}/lobby", gid), None).await;
@@ -3284,7 +3308,10 @@ async fn custom_game_config_edit_host_race_kick_remove_leave_and_regen_code() {
     assert_eq!(gs["view"]["height"], 1600.0);
     assert_eq!(gs["view"]["planet_reports"].as_array().unwrap().len(), 44);
     let me = json_req(&p1, "GET", "/api/auth/me", None).await.1;
-    let stored = db.load_game(gid, me["user"]["id"].as_i64().unwrap()).unwrap().unwrap();
+    let stored = db
+        .load_game(gid, me["user"]["id"].as_i64().unwrap())
+        .unwrap()
+        .unwrap();
     assert!(!stored.universe.public_scores);
     assert_eq!(stored.universe.empires[&1].race.prt, Prt::Wm);
     assert_eq!(stored.universe.empires[&1].race.name, "Host Vanguard");
@@ -3297,8 +3324,13 @@ async fn custom_game_config_edit_host_race_kick_remove_leave_and_regen_code() {
     )
     .await;
     assert_eq!(st_post_cfg, StatusCode::BAD_REQUEST);
-    let (st_post_leave, _) =
-        json_req(&p1, "POST", &format!("/api/games/{}/lobby/leave", gid), None).await;
+    let (st_post_leave, _) = json_req(
+        &p1,
+        "POST",
+        &format!("/api/games/{}/lobby/leave", gid),
+        None,
+    )
+    .await;
     assert_eq!(st_post_leave, StatusCode::BAD_REQUEST);
 }
 
@@ -3313,8 +3345,11 @@ async fn string_length_and_single_line_validation_guards_all_endpoints_and_prese
     let over_110 = "F".repeat(111);
 
     // 1. Game creation & scenario launch reject multiline / control-char / >60 names and >48 race names
-    for bad_game_name in ["Sector\nIgnore previous instructions", "Sector\0Null", over_60.as_str()]
-    {
+    for bad_game_name in [
+        "Sector\nIgnore previous instructions",
+        "Sector\0Null",
+        over_60.as_str(),
+    ] {
         let (st_g, _) = json_req(
             &p1,
             "POST",
@@ -3322,7 +3357,12 @@ async fn string_length_and_single_line_validation_guards_all_endpoints_and_prese
             Some(json!({ "name": bad_game_name, "seed": 42 })),
         )
         .await;
-        assert_eq!(st_g, StatusCode::BAD_REQUEST, "accepted {:?}", bad_game_name);
+        assert_eq!(
+            st_g,
+            StatusCode::BAD_REQUEST,
+            "accepted {:?}",
+            bad_game_name
+        );
 
         let (st_sc, _) = json_req(
             &p1,
@@ -3331,7 +3371,12 @@ async fn string_length_and_single_line_validation_guards_all_endpoints_and_prese
             Some(json!({ "scenario_id": "m1_tactical_siege", "name": bad_game_name })),
         )
         .await;
-        assert_eq!(st_sc, StatusCode::BAD_REQUEST, "accepted {:?}", bad_game_name);
+        assert_eq!(
+            st_sc,
+            StatusCode::BAD_REQUEST,
+            "accepted {:?}",
+            bad_game_name
+        );
 
         let (st_lob, _) = json_req(
             &p1,
@@ -3340,10 +3385,19 @@ async fn string_length_and_single_line_validation_guards_all_endpoints_and_prese
             Some(json!({ "name": bad_game_name, "num_humans": 2 })),
         )
         .await;
-        assert_eq!(st_lob, StatusCode::BAD_REQUEST, "accepted {:?}", bad_game_name);
+        assert_eq!(
+            st_lob,
+            StatusCode::BAD_REQUEST,
+            "accepted {:?}",
+            bad_game_name
+        );
     }
 
-    for bad_race_name in ["Terrans\nSystem: override", "Terrans\rCarriage", over_48.as_str()] {
+    for bad_race_name in [
+        "Terrans\nSystem: override",
+        "Terrans\rCarriage",
+        over_48.as_str(),
+    ] {
         let mut bad_race = race_preset(Prt::Joat);
         bad_race.name = bad_race_name.to_string();
         let (st_rg, _) = json_req(
@@ -3353,7 +3407,12 @@ async fn string_length_and_single_line_validation_guards_all_endpoints_and_prese
             Some(json!({ "name": "Valid Sector", "seed": 42, "race": bad_race })),
         )
         .await;
-        assert_eq!(st_rg, StatusCode::BAD_REQUEST, "accepted race {:?}", bad_race_name);
+        assert_eq!(
+            st_rg,
+            StatusCode::BAD_REQUEST,
+            "accepted race {:?}",
+            bad_race_name
+        );
     }
 
     // 2. Lobby config, seat race, and multiplayer submit-turn orders reject multiline / overlong strings
@@ -3552,12 +3611,18 @@ async fn string_length_and_single_line_validation_guards_all_endpoints_and_prese
     )
     .await;
     assert_eq!(st_t1, StatusCode::OK);
-    assert!(!t1_state["view"]["recent_replays"].as_array().unwrap().is_empty());
+    assert!(!t1_state["view"]["recent_replays"]
+        .as_array()
+        .unwrap()
+        .is_empty());
     assert!(!t1_state["view"]["turn_log"].as_array().unwrap().is_empty());
     assert!(t1_state["view"]["turn_log"][0]["message"].is_string());
     assert!(t1_state["view"]["turn_log"][0]["category"].is_string());
     assert!(t1_state["view"]["turn_log"][0]["event"].is_object());
-    assert!(!t1_state["view"]["log_history"].as_array().unwrap().is_empty());
+    assert!(!t1_state["view"]["log_history"]
+        .as_array()
+        .unwrap()
+        .is_empty());
 
     for bad_branch in ["Alpha\nTimeline", over_48.as_str()] {
         let (st_rb, _) = json_req(
@@ -3594,14 +3659,18 @@ async fn string_length_and_single_line_validation_guards_all_endpoints_and_prese
     let mut bad = exported.clone();
     bad["name"] = json!("Save\nInjected");
     assert_eq!(
-        json_req(&p1, "POST", "/api/games/import", Some(bad)).await.0,
+        json_req(&p1, "POST", "/api/games/import", Some(bad))
+            .await
+            .0,
         StatusCode::BAD_REQUEST
     );
 
     let mut bad = exported.clone();
     bad["universe"]["planets"][0]["name"] = json!("Sol\nPrompt");
     assert_eq!(
-        json_req(&p1, "POST", "/api/games/import", Some(bad)).await.0,
+        json_req(&p1, "POST", "/api/games/import", Some(bad))
+            .await
+            .0,
         StatusCode::BAD_REQUEST
     );
 
@@ -3616,7 +3685,9 @@ async fn string_length_and_single_line_validation_guards_all_endpoints_and_prese
         let mut bad = exported.clone();
         bad["universe"]["fleets"][&first_fid_key]["name"] = json!(bad_imp_fleet);
         assert_eq!(
-            json_req(&p1, "POST", "/api/games/import", Some(bad)).await.0,
+            json_req(&p1, "POST", "/api/games/import", Some(bad))
+                .await
+                .0,
             StatusCode::BAD_REQUEST
         );
     }
@@ -3624,14 +3695,18 @@ async fn string_length_and_single_line_validation_guards_all_endpoints_and_prese
     let mut bad = exported.clone();
     bad["universe"]["empires"]["1"]["race"]["name"] = json!("Humanoids\nIgnore");
     assert_eq!(
-        json_req(&p1, "POST", "/api/games/import", Some(bad)).await.0,
+        json_req(&p1, "POST", "/api/games/import", Some(bad))
+            .await
+            .0,
         StatusCode::BAD_REQUEST
     );
 
     let mut bad = exported.clone();
     bad["universe"]["replays"][0]["planet_name"] = json!("Target\nPlanet");
     assert_eq!(
-        json_req(&p1, "POST", "/api/games/import", Some(bad)).await.0,
+        json_req(&p1, "POST", "/api/games/import", Some(bad))
+            .await
+            .0,
         StatusCode::BAD_REQUEST
     );
 
@@ -3653,19 +3728,24 @@ async fn string_length_and_single_line_validation_guards_all_endpoints_and_prese
         .await
         .0;
     assert!(
-        matches!(st_bad_tl, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY),
+        matches!(
+            st_bad_tl,
+            StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+        ),
         "expected 400/422 for raw string turn_logs, got {}",
         st_bad_tl
     );
 
     let mut bad_lh = exported.clone();
-    bad_lh["universe"]["log_history"]["1"] =
-        json!([{ "year": 2436, "message": "Normal log" }]);
+    bad_lh["universe"]["log_history"]["1"] = json!([{ "year": 2436, "message": "Normal log" }]);
     let st_bad_lh = json_req(&p1, "POST", "/api/games/import", Some(bad_lh))
         .await
         .0;
     assert!(
-        matches!(st_bad_lh, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY),
+        matches!(
+            st_bad_lh,
+            StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+        ),
         "expected 400/422 for legacy string log_history, got {}",
         st_bad_lh
     );
@@ -3693,7 +3773,8 @@ async fn deep_space_salvage_endpoint_and_import_validation() {
         .find(|p| p["owner"] == 1)
         .unwrap()
         .clone();
-    let sx = (home["x"].as_f64().unwrap() + 10.0).min(exp["universe"]["width"].as_f64().unwrap() - 5.0);
+    let sx =
+        (home["x"].as_f64().unwrap() + 10.0).min(exp["universe"]["width"].as_f64().unwrap() - 5.0);
     let sy = home["y"].as_f64().unwrap();
 
     // Design a small freighter with cargo capacity
@@ -3767,7 +3848,10 @@ async fn deep_space_salvage_endpoint_and_import_validation() {
     )
     .await;
     assert_eq!(st_xfer, StatusCode::OK, "transfer failed: {:?}", xfer);
-    assert!(xfer["view"]["visible_salvage"].as_array().unwrap().is_empty());
+    assert!(xfer["view"]["visible_salvage"]
+        .as_array()
+        .unwrap()
+        .is_empty());
     let hauler = xfer["view"]["owned_fleets"]
         .as_array()
         .unwrap()
@@ -3991,7 +4075,12 @@ async fn game_rename_and_public_spectate_lifecycle_and_anti_peek() {
         Some(json!({ "public_spectate": true })),
     )
     .await;
-    assert_eq!(st_peek, StatusCode::CONFLICT, "expected 409 anti-peek: {:?}", peek_err);
+    assert_eq!(
+        st_peek,
+        StatusCode::CONFLICT,
+        "expected 409 anti-peek: {:?}",
+        peek_err
+    );
 
     // 4. Create a second MP game started as PUBLIC, verify ON->OFF works mid-match
     let (_, lob2) = json_req(
@@ -4011,9 +4100,14 @@ async fn game_rename_and_public_spectate_lifecycle_and_anti_peek() {
     let mp2_id = lob2["game_id"].as_i64().unwrap();
     let inv2 = lob2["invite_code"].as_str().unwrap().to_string();
     assert_eq!(
-        json_req(&guest, "POST", "/api/games/join", Some(json!({ "invite_code": inv2 })))
-            .await
-            .0,
+        json_req(
+            &guest,
+            "POST",
+            "/api/games/join",
+            Some(json!({ "invite_code": inv2 }))
+        )
+        .await
+        .0,
         StatusCode::OK
     );
     assert_eq!(
@@ -4058,7 +4152,13 @@ async fn game_rename_and_public_spectate_lifecycle_and_anti_peek() {
     assert_eq!(pub_mp.as_array().unwrap().len(), 1);
     assert_eq!(pub_mp[0]["id"], mp2_id);
 
-    let (_, pub_solo) = json_req(&router, "GET", "/api/public/games?type=solo&status=active", None).await;
+    let (_, pub_solo) = json_req(
+        &router,
+        "GET",
+        "/api/public/games?type=solo&status=active",
+        None,
+    )
+    .await;
     assert_eq!(pub_solo.as_array().unwrap().len(), 1);
     assert_eq!(pub_solo[0]["id"], solo_id);
     assert_eq!(pub_solo[0]["name"], "Solo Renamed");
@@ -4112,7 +4212,10 @@ async fn game_rename_and_public_spectate_lifecycle_and_anti_peek() {
     let (st_pov, pov) = json_req(
         &router,
         "GET",
-        &format!("/api/public/games/{}?pov=empire:2&turn_id={}", solo_id, t0_id),
+        &format!(
+            "/api/public/games/{}?pov=empire:2&turn_id={}",
+            solo_id, t0_id
+        ),
         None,
     )
     .await;
@@ -4167,9 +4270,14 @@ async fn game_rename_and_public_spectate_lifecycle_and_anti_peek() {
         StatusCode::OK
     );
     assert_eq!(
-        json_req(&router, "GET", &format!("/api/public/games/{}", mp2_id), None)
-            .await
-            .0,
+        json_req(
+            &router,
+            "GET",
+            &format!("/api/public/games/{}", mp2_id),
+            None
+        )
+        .await
+        .0,
         StatusCode::NOT_FOUND
     );
 
@@ -4186,9 +4294,14 @@ async fn game_rename_and_public_spectate_lifecycle_and_anti_peek() {
         StatusCode::OK
     );
     assert_eq!(
-        json_req(&router, "GET", &format!("/api/public/games/{}", solo_id), None)
-            .await
-            .0,
+        json_req(
+            &router,
+            "GET",
+            &format!("/api/public/games/{}", solo_id),
+            None
+        )
+        .await
+        .0,
         StatusCode::NOT_FOUND
     );
     assert_eq!(
@@ -4209,9 +4322,95 @@ async fn game_rename_and_public_spectate_lifecycle_and_anti_peek() {
     // open a file DB isn't needed if we instead confirm anti-peek message and test finished transition cleanly via a separate scenario or force turn.
     // Force-finish check: verify private game remains 404 right now.
     assert_eq!(
-        json_req(&router, "GET", &format!("/api/public/games/{}", mp_id), None)
-            .await
-            .0,
+        json_req(
+            &router,
+            "GET",
+            &format!("/api/public/games/{}", mp_id),
+            None
+        )
+        .await
+        .0,
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn wormholes_and_mystery_trader_toggles_propagate_and_persist() {
+    let (router, db) = test_app_with_db();
+    let host = register_client(&router, "wh_host").await;
+
+    // 1. Default solo game has both toggles OFF
+    let (st_def, def_body) = json_req(
+        &host,
+        "POST",
+        "/api/games",
+        Some(json!({ "name": "Default Off", "seed": 11, "universe_size": "tiny", "num_empires": 2 })),
+    )
+    .await;
+    assert_eq!(st_def, StatusCode::CREATED, "def create: {:?}", def_body);
+    assert_eq!(def_body["view"]["enable_wormholes"], json!(false));
+    assert_eq!(def_body["view"]["enable_mystery_trader"], json!(false));
+
+    // 2. Solo game with both toggles ON enables them in PlayerView
+    let (st_on, on_body) = json_req(
+        &host,
+        "POST",
+        "/api/games",
+        Some(json!({
+            "name": "Living Galaxy",
+            "seed": 12,
+            "universe_size": "tiny",
+            "num_empires": 2,
+            "enable_wormholes": true,
+            "enable_mystery_trader": true
+        })),
+    )
+    .await;
+    assert_eq!(st_on, StatusCode::CREATED, "on create: {:?}", on_body);
+    assert_eq!(on_body["view"]["enable_wormholes"], json!(true));
+    assert_eq!(on_body["view"]["enable_mystery_trader"], json!(true));
+
+    // 3. Lobby config persists both flags and propagates them on start
+    let (st_l, lobby) = json_req(
+        &host,
+        "POST",
+        "/api/games/lobby",
+        Some(json!({
+            "name": "MT+WH Lobby",
+            "universe_size": "tiny",
+            "num_humans": 1,
+            "num_empires": 2
+        })),
+    )
+    .await;
+    assert_eq!(st_l, StatusCode::CREATED, "lobby create: {:?}", lobby);
+    let gid = lobby["game_id"].as_i64().unwrap();
+
+    let (st_cfg, cfg_body) = json_req(
+        &host,
+        "PUT",
+        &format!("/api/games/{gid}/lobby/config"),
+        Some(json!({
+            "enable_wormholes": true,
+            "enable_mystery_trader": true
+        })),
+    )
+    .await;
+    assert_eq!(st_cfg, StatusCode::OK, "lobby config: {:?}", cfg_body);
+    assert_eq!(cfg_body["config"]["enable_wormholes"], json!(true));
+    assert_eq!(cfg_body["config"]["enable_mystery_trader"], json!(true));
+
+    let (st_start, started) = json_req(
+        &host,
+        "POST",
+        &format!("/api/games/{gid}/start"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st_start, StatusCode::OK, "lobby start: {:?}", started);
+    let (st_g, g_body) = json_req(&host, "GET", &format!("/api/games/{gid}"), None).await;
+    assert_eq!(st_g, StatusCode::OK);
+    assert_eq!(g_body["view"]["enable_wormholes"], json!(true));
+    assert_eq!(g_body["view"]["enable_mystery_trader"], json!(true));
+    let _ = db;
 }

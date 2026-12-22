@@ -2960,7 +2960,83 @@ pub fn component_spec(id: ComponentId) -> ComponentSpec {
                 max_range: u32::MAX,
             },
         },
+        // --- Mystery Trader exclusive components ---
+        ComponentId::LangstonShell => ComponentSpec {
+            id,
+            name: "Langston Shell",
+            req_tech: TechLevels::new(12, 0, 9, 0, 9, 0),
+            mass: 10,
+            cost: Cost::new(20, 10, 2, 6),
+            allowed_slots: &[Shield, Armor, General],
+            kind: ComponentKind::Sharmor {
+                shields: 125,
+                armor: 65,
+            },
+        },
+        ComponentId::EnigmaPulsar => ComponentSpec {
+            id,
+            name: "Enigma Pulsar",
+            req_tech: TechLevels::new(7, 0, 13, 5, 9, 0),
+            mass: 20,
+            cost: Cost::new(40, 12, 15, 11),
+            allowed_slots: &[Engine],
+            kind: ComponentKind::Engine {
+                ideal_warp: 10,
+                free_warp: 6,
+                is_ramscoop: true,
+                is_radiating: false,
+                fuel_eff: [0, 0, 0, 0, 0, 0, 35, 65, 110, 180],
+            },
+        },
+        ComponentId::AntiMatterTorpedo => ComponentSpec {
+            id,
+            name: "Anti-Matter Torpedo",
+            req_tech: TechLevels::new(0, 11, 0, 0, 0, 12),
+            mass: 8,
+            cost: Cost::new(50, 3, 8, 1),
+            allowed_slots: &[Weapon, General],
+            kind: ComponentKind::Torpedo {
+                range: 6,
+                damage: 60,
+                accuracy: 0.85,
+                initiative: 0,
+                is_capital_missile: false,
+            },
+        },
+        ComponentId::AlienMiner => ComponentSpec {
+            id,
+            name: "Alien Miner",
+            req_tech: TechLevels::new(0, 0, 0, 10, 0, 10),
+            mass: 20,
+            cost: Cost::new(20, 8, 0, 2),
+            allowed_slots: &[Mining, Mechanical, General],
+            kind: ComponentKind::Miner { mining_rate: 10 },
+        },
+        ComponentId::MegaPolyShell => ComponentSpec {
+            id,
+            name: "Mega Poly Shell",
+            req_tech: TechLevels::new(14, 0, 0, 14, 14, 6),
+            mass: 20,
+            cost: Cost::new(65, 18, 6, 6),
+            allowed_slots: &[Shield, Armor, General],
+            kind: ComponentKind::Sharmor {
+                shields: 400,
+                armor: 400,
+            },
+        },
     }
+}
+
+pub const MYSTERY_TRADER_COMPONENTS: [ComponentId; 5] = [
+    ComponentId::LangstonShell,
+    ComponentId::EnigmaPulsar,
+    ComponentId::AntiMatterTorpedo,
+    ComponentId::AlienMiner,
+    ComponentId::MegaPolyShell,
+];
+
+pub fn is_mystery_trader_component(id: ComponentId) -> bool {
+    MYSTERY_TRADER_COMPONENTS.contains(&id)
 }
 
 pub const MINE_COST: Cost = Cost::new(5, 0, 0, 0);
@@ -3663,7 +3739,7 @@ pub fn add_design_to_empire(
         .empires
         .get(&empire_id)
         .ok_or_else(|| format!("Empire {} not found", empire_id))?;
-    validate_design_for_race(&design, &emp.tech, &emp.race)?;
+    validate_design_for_empire(&design, emp)?;
 
     let is_sb = hull_spec(design.hull).is_starbase;
     let sb_count = emp
@@ -3718,7 +3794,7 @@ pub fn add_design_to_empire_strict(
         .empires
         .get(&empire_id)
         .ok_or_else(|| format!("Empire {} not found", empire_id))?;
-    validate_design_strict_for_race(&design, &emp.tech, &emp.race)?;
+    validate_design_strict_for_empire(&design, emp)?;
     add_design_to_empire(universe, empire_id, design)
 }
 
@@ -4084,7 +4160,15 @@ pub fn validate_design_for_race(
     tech: &TechLevels,
     race: &RaceConfig,
 ) -> Result<(), String> {
-    validate_design_inner(design, tech, race, false)
+    let empty = std::collections::BTreeSet::new();
+    validate_design_inner(design, tech, race, &empty, false)
+}
+
+pub fn validate_design_for_empire(
+    design: &ShipDesign,
+    emp: &crate::state::Empire,
+) -> Result<(), String> {
+    validate_design_inner(design, &emp.tech, &emp.race, &emp.unlocked_mt_parts, false)
 }
 
 pub fn validate_design_strict(design: &ShipDesign, tech: &TechLevels) -> Result<(), String> {
@@ -4096,13 +4180,22 @@ pub fn validate_design_strict_for_race(
     tech: &TechLevels,
     race: &RaceConfig,
 ) -> Result<(), String> {
-    validate_design_inner(design, tech, race, true)
+    let empty = std::collections::BTreeSet::new();
+    validate_design_inner(design, tech, race, &empty, true)
+}
+
+pub fn validate_design_strict_for_empire(
+    design: &ShipDesign,
+    emp: &crate::state::Empire,
+) -> Result<(), String> {
+    validate_design_inner(design, &emp.tech, &emp.race, &emp.unlocked_mt_parts, true)
 }
 
 fn validate_design_inner(
     design: &ShipDesign,
     tech: &TechLevels,
     race: &RaceConfig,
+    unlocked_mt_parts: &std::collections::BTreeSet<ComponentId>,
     strict_required_slots: bool,
 ) -> Result<(), String> {
     if design.name.chars().any(|c| c.is_control()) {
@@ -4150,6 +4243,14 @@ fn validate_design_inner(
             ));
         }
         let comp = component_spec(assign.component);
+        if is_mystery_trader_component(assign.component)
+            && !unlocked_mt_parts.contains(&assign.component)
+        {
+            return Err(format!(
+                "Component {} is a Mystery Trader exclusive and has not been unlocked",
+                comp.name
+            ));
+        }
         if assign.component == ComponentId::SettlersDelight && design.hull != HullId::MiniColonyShip
         {
             return Err("Settler's Delight can only be mounted on a Mini-Colony Ship".into());
@@ -4162,7 +4263,7 @@ fn validate_design_inner(
                 comp.name, slot_def.allowed_types
             ));
         }
-        if !tech.meets(&comp.req_tech) {
+        if !is_mystery_trader_component(assign.component) && !tech.meets(&comp.req_tech) {
             return Err(format!(
                 "Component {} requires higher tech levels",
                 comp.name
@@ -5859,7 +5960,7 @@ mod tests {
     #[test]
     fn tier1_to_7_hulls_and_starbase_dock_capacities() {
         assert_eq!(all_hull_specs().len(), 36);
-        assert_eq!(all_component_specs().len(), 153);
+        assert_eq!(all_component_specs().len(), 158);
         let nubian = hull_spec(HullId::Nubian);
         let gen_total: u32 = nubian
             .slots
@@ -6186,7 +6287,7 @@ mod tests {
             .any(|d| d.hull == HullId::MidgetMiner));
 
         // 8. Expanded 153-part catalog: Settler's Delight hull restriction & Anti-Matter Generator fuel gen
-        assert_eq!(all_component_specs().len(), 153);
+        assert_eq!(all_component_specs().len(), 158);
         let he_race = race_preset(Prt::He);
         let max_tech = TechLevels::new(26, 26, 26, 26, 26, 26);
         let he_starters = starter_designs_for_race(1, 1, &he_race);
@@ -6846,6 +6947,8 @@ mod tests {
             research_progress: Default::default(),
             planet_intel: Default::default(),
             seen_designs: Default::default(),
+            known_wormhole_links: Default::default(),
+            unlocked_mt_parts: Default::default(),
         };
         let mut p_ar = Planet {
             id: 1,

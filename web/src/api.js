@@ -890,10 +890,13 @@ export function describeFleetMapStatus(gameState, fl) {
     const dest = resolveDestName(destId, wpActive.x, wpActive.y);
     return { kind: "moving", label: `Stargate → ${dest}` };
   }
+  if (wpActive.task && typeof wpActive.task === "object" && "InterceptTrader" in wpActive.task) {
+    return { kind: "moving", label: "Intercept Mystery Trader" };
+  }
   if (Math.hypot(wpActive.x - fl.x, wpActive.y - fl.y) >= 0.5) {
     const dest = resolveDestName(wpActive.planet_id, wpActive.x, wpActive.y);
     const warp = Math.max(1, wpActive.warp || 5);
-    const suffix = wpActive.task === "Hold" ? " → Hold" : "";
+    const suffix = wpActive.task === "Hold" ? " → Hold" : wpActive.task === "Wormhole" ? " → Wormhole" : "";
     return { kind: "moving", label: `Moving → ${dest} (W${warp})${suffix}` };
   }
   const t = wpActive.task;
@@ -908,6 +911,7 @@ export function describeFleetMapStatus(gameState, fl) {
       return { kind: "task", label: "Cargo Transfer" };
     }
   }
+  if (t === "Wormhole") return { kind: "moving", label: "Entering Wormhole" };
   if (t === "RemoteMine") return { kind: "task", label: "Remote Mining" };
   if (t === "Colonize") return { kind: "task", label: "Colonizing" };
   if (t === "Bombard") return { kind: "task", label: "Bombarding" };

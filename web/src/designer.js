@@ -208,10 +208,21 @@ const ROLE_TITLES = {
 const DEFAULT_DRAFT_NAME_RE =
   /^(?:Custom .+)|(?:.+ (?:Kiter|Brawler|Scout|Bomber|Freighter|Tanker|Miner|Fortress|Colonizer|Mine Layer))$/;
 
+function isMtComponent(catalog, cid) {
+  return Array.isArray(catalog?.mystery_trader_components) && catalog.mystery_trader_components.includes(cid);
+}
+
+function isPartUnlockedForEmpire(catalog, emp, c) {
+  if (isMtComponent(catalog, c.id)) {
+    return Array.isArray(emp?.unlocked_mt_parts) && emp.unlocked_mt_parts.includes(c.id);
+  }
+  return componentTechMeets(emp.tech, c.req_tech);
+}
+
 function unlockedSlotParts(hull, sl, catalog, emp) {
   return (catalog?.components || []).filter((c) => {
     if (!componentFitsHullSlot(c, sl)) return false;
-    if (!componentTechMeets(emp.tech, c.req_tech)) return false;
+    if (!isPartUnlockedForEmpire(catalog, emp, c)) return false;
     if (!traitReqStatus(catalog.component_traits?.[c.id], emp.race).allowed) return false;
     if (c.id === "SettlersDelight" && hull.id !== "MiniColonyShip") return false;
     return true;
@@ -1409,9 +1420,14 @@ export class DesignerController {
             count: reqSlot ? sl.max_count : 0,
           };
           const allCompat = this.catalog.components.filter((c) => componentFitsHullSlot(c, sl));
+          const mtEnabled = Boolean(this.gameState?.view?.enable_mystery_trader);
           const compatibles = allCompat.filter((c) => {
             const isCur = cur.component === c.id;
-            const unlocked = componentTechMeets(emp.tech, c.req_tech);
+            const isMt = isMtComponent(this.catalog, c.id);
+            const unlocked = isPartUnlockedForEmpire(this.catalog, emp, c);
+            if (isMt && !mtEnabled && !unlocked && !isCur) {
+              return false;
+            }
             const tr = traitReqStatus(this.catalog.component_traits?.[c.id], emp.race);
             const hullRestricted = c.id === "SettlersDelight" && this.draft.hull !== "MiniColonyShip";
             if (this.hideLocked && !isCur && (!unlocked || !tr.allowed || hullRestricted)) {
@@ -1426,7 +1442,8 @@ export class DesignerController {
           });
 
           const renderCompOption = (c) => {
-            const unlocked = componentTechMeets(emp.tech, c.req_tech);
+            const isMt = isMtComponent(this.catalog, c.id);
+            const unlocked = isPartUnlockedForEmpire(this.catalog, emp, c);
             const tr = traitReqStatus(this.catalog.component_traits?.[c.id], emp.race);
             const hullRestricted = c.id === "SettlersDelight" && this.draft.hull !== "MiniColonyShip";
             const statSum = componentStatsSummary(c);
@@ -1435,8 +1452,10 @@ export class DesignerController {
               ? ` [${tr.reason}]`
               : hullRestricted
                 ? " [Mini-Colony Ship only]"
-                : "";
-            const disAttr = (!tr.allowed || hullRestricted) && cur.component !== c.id ? "disabled" : "";
+                : isMt
+                  ? " [Mystery Trader]"
+                  : "";
+            const disAttr = (!tr.allowed || hullRestricted || (isMt && !unlocked)) && cur.component !== c.id ? "disabled" : "";
             return `<option value="${c.id}" ${cur.component === c.id ? "selected" : ""} ${disAttr}>${escHtml(c.name)} (${spec}${c.mass}kT, ${c.cost.resources}r, ${techReqLabel(c.req_tech)})${escHtml(trNote)}${unlocked ? "" : " [LOCKED]"}</option>`;
           };
 

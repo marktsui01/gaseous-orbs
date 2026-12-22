@@ -60,25 +60,24 @@ pub fn analyze_seen_threats_from_view(
             accumulate_seen_design_threat(&view.empire, d, &mut prof);
         }
     }
-    if view
-        .log_history
-        .iter()
-        .rev()
-        .take(24)
-        .any(|e| matches!(e.event, sim_core::state::TurnEvent::StealthRaidersStoleCargo { .. }))
-    {
+    if view.log_history.iter().rev().take(24).any(|e| {
+        matches!(
+            e.event,
+            sim_core::state::TurnEvent::StealthRaidersStoleCargo { .. }
+        )
+    }) {
         prof.enemy_has_cloak = true;
     }
     if view
         .visible_packets
         .iter()
         .any(|pk| is_hostile_empire(view, pk.owner))
-        || view
-            .log_history
-            .iter()
-            .rev()
-            .take(24)
-            .any(|e| matches!(e.event, sim_core::state::TurnEvent::PacketStruckOwnPlanet { .. }))
+        || view.log_history.iter().rev().take(24).any(|e| {
+            matches!(
+                e.event,
+                sim_core::state::TurnEvent::PacketStruckOwnPlanet { .. }
+            )
+        })
     {
         prof.enemy_has_packets = true;
     }
@@ -364,6 +363,9 @@ pub fn choose_research_field_t2_full(
 }
 
 pub fn component_unlocked_any(emp: &Empire, cid: ComponentId, allowed_types: &[SlotType]) -> bool {
+    if sim_core::rules::is_mystery_trader_component(cid) {
+        return false;
+    }
     let spec = component_spec(cid);
     if !allowed_types.iter().any(|t| spec.allowed_slots.contains(t)) {
         return false;

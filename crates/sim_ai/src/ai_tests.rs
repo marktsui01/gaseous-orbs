@@ -6692,6 +6692,8 @@ fn make_ar_test_empire(tech: sim_core::state::TechLevels) -> sim_core::state::Em
         designs: Vec::new(),
         planet_intel: BTreeMap::new(),
         seen_designs: BTreeMap::new(),
+        known_wormhole_links: Default::default(),
+        unlocked_mt_parts: Default::default(),
     };
     emp.designs = sim_core::rules::starter_designs_for_race(2, 1, &emp.race);
     emp
@@ -10738,31 +10740,36 @@ fn team_awareness_blocks_friendly_fire_packets_steals_and_wm_seen_designs() {
                 },
             );
         }
-        let mk_f = |fid: u32, name: &str, did: u32, cnt: u32, cols: u32, emp: &sim_core::state::Empire| {
-            let d = emp.designs.iter().find(|d| d.id == did).unwrap();
-            let st = compute_design_stats_for_race(d, &emp.tech, &emp.race);
-            Fleet {
-                id: fid,
-                name: name.into(),
-                owner: 1,
-                x: 120.0,
-                y: 120.0,
-                ships: BTreeMap::from([(did, cnt)]),
-                armor_damage: BTreeMap::new(),
-                cargo_colonists: cols,
-                cargo_minerals: Minerals::zero(),
-                fuel: st.fuel_capacity.saturating_mul(cnt),
-                repeat_orders: false,
-                battle_plan: BattlePlan::default(),
-                waypoints: Vec::new(),
-            }
-        };
+        let mk_f =
+            |fid: u32, name: &str, did: u32, cnt: u32, cols: u32, emp: &sim_core::state::Empire| {
+                let d = emp.designs.iter().find(|d| d.id == did).unwrap();
+                let st = compute_design_stats_for_race(d, &emp.tech, &emp.race);
+                Fleet {
+                    id: fid,
+                    name: name.into(),
+                    owner: 1,
+                    x: 120.0,
+                    y: 120.0,
+                    ships: BTreeMap::from([(did, cnt)]),
+                    armor_damage: BTreeMap::new(),
+                    cargo_colonists: cols,
+                    cargo_minerals: Minerals::zero(),
+                    fuel: st.fuel_capacity.saturating_mul(cnt),
+                    repeat_orders: false,
+                    battle_plan: BattlePlan::default(),
+                    waypoints: Vec::new(),
+                }
+            };
         let e1_snap = g.empires[&1].clone();
-        g.fleets.insert(9101, mk_f(9101, "War", war_did, 6, 0, &e1_snap));
-        g.fleets.insert(9102, mk_f(9102, "Bmb", bmb_did, 6, 0, &e1_snap));
-        g.fleets.insert(9103, mk_f(9103, "Inv", fr_did, 4, 80_000, &e1_snap));
+        g.fleets
+            .insert(9101, mk_f(9101, "War", war_did, 6, 0, &e1_snap));
+        g.fleets
+            .insert(9102, mk_f(9102, "Bmb", bmb_did, 6, 0, &e1_snap));
+        g.fleets
+            .insert(9103, mk_f(9103, "Inv", fr_did, 4, 80_000, &e1_snap));
         if prt == Prt::Ss {
-            g.fleets.insert(9104, mk_f(9104, "Rdr", raider_did, 2, 0, &e1_snap));
+            g.fleets
+                .insert(9104, mk_f(9104, "Rdr", raider_did, 2, 0, &e1_snap));
         }
 
         refresh_intel_for_empire(&mut g, 1);
@@ -10776,7 +10783,9 @@ fn team_awareness_blocks_friendly_fire_packets_steals_and_wm_seen_designs() {
                     w.target_fleet_id,
                     Some(9201),
                     "{:?} fleet {} must never target teammate fleet 9201: {:?}",
-                    prt, fid, wps
+                    prt,
+                    fid,
+                    wps
                 );
                 if w.planet_id == Some(p2_id) {
                     assert!(
@@ -10784,15 +10793,22 @@ fn team_awareness_blocks_friendly_fire_packets_steals_and_wm_seen_designs() {
                             && w.task != WaypointTask::StealCargo
                             && w.task != WaypointTask::UnloadAll,
                         "{:?} fleet {} must never Bombard/Steal/Invade teammate planet {}: {:?}",
-                        prt, fid, p2_id, wps
+                        prt,
+                        fid,
+                        p2_id,
+                        wps
                     );
                 }
             }
         }
         assert!(
-            ord.planet_packet_orders.get(&p1_id).is_none_or(|(dst, _)| *dst != Some(p2_id)),
+            ord.planet_packet_orders
+                .get(&p1_id)
+                .is_none_or(|(dst, _)| *dst != Some(p2_id)),
             "{:?} must never launch packets onto teammate planet {}: {:?}",
-            prt, p2_id, ord.planet_packet_orders
+            prt,
+            p2_id,
+            ord.planet_packet_orders
         );
         if prt == Prt::Sd {
             assert!(
@@ -10850,18 +10866,19 @@ fn team_awareness_uses_ally_stargates_pit_stops_and_colony_defense() {
     g.planets[2].owner = Some(3);
     g.planets[2].population = 80_000;
 
-    let add_design = |g: &mut sim_core::state::UniverseState, eid: u32, prt: Prt, mut extra: Vec<ShipDesign>| {
-        let race = race_preset(prt);
-        let mut designs = starter_designs_for_race(eid, g.next_design_id, &race);
-        g.next_design_id += designs.len() as u32;
-        designs.append(&mut extra);
-        let emp = g.empires.get_mut(&eid).unwrap();
-        emp.race = race;
-        emp.tech = TechLevels::new(10, 10, 10, 10, 10, 4);
-        emp.designs = designs;
-        emp.seen_designs.clear();
-        emp.planet_intel.clear();
-    };
+    let add_design =
+        |g: &mut sim_core::state::UniverseState, eid: u32, prt: Prt, mut extra: Vec<ShipDesign>| {
+            let race = race_preset(prt);
+            let mut designs = starter_designs_for_race(eid, g.next_design_id, &race);
+            g.next_design_id += designs.len() as u32;
+            designs.append(&mut extra);
+            let emp = g.empires.get_mut(&eid).unwrap();
+            emp.race = race;
+            emp.tech = TechLevels::new(10, 10, 10, 10, 10, 4);
+            emp.designs = designs;
+            emp.seen_designs.clear();
+            emp.planet_intel.clear();
+        };
 
     let sb1_id = g.next_design_id;
     g.next_design_id += 1;
@@ -11050,7 +11067,8 @@ fn team_awareness_uses_ally_stargates_pit_stops_and_colony_defense() {
     assert!(
         gated.iter().any(|g| g.0 == p2_id),
         "collect_gated_planets must include ally stargate {}: {:?}",
-        p2_id, gated
+        p2_id,
+        gated
     );
     let gate_hop = crate::ai_t3::try_stargate_shortcut_t3(
         &g.fleets[&9501],
@@ -11064,7 +11082,9 @@ fn team_awareness_uses_ally_stargates_pit_stops_and_colony_defense() {
             Some(sim_core::state::WaypointTask::Stargate { dest_planet_id }) if *dest_planet_id == p2_id
         ),
         "E1 fleet at own gate must hop through ally gate {} toward E3 ({}): {:?}",
-        p2_id, p3_id, gate_hop
+        p2_id,
+        p3_id,
+        gate_hop
     );
 
     let mut rng = ChaCha8Rng::seed_from_u64(99);

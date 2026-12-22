@@ -22,6 +22,10 @@ pub struct LobbyConfig {
     pub height: f32,
     pub public_scores: bool,
     pub public_spectate: bool,
+    #[serde(default)]
+    pub enable_wormholes: bool,
+    #[serde(default)]
+    pub enable_mystery_trader: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -825,6 +829,8 @@ fn load_lobby_tx(
             height: 800.0,
             public_scores: true,
             public_spectate: true,
+            enable_wormholes: false,
+            enable_mystery_trader: false,
         },
     };
     let seats = load_seats_for_game(conn, game_id, current_turn_id)?;
@@ -3445,7 +3451,10 @@ impl Db {
         Ok(list)
     }
 
-    pub fn load_public_game_status(&self, game_id: i64) -> Result<Option<PublicGameStatus>, String> {
+    pub fn load_public_game_status(
+        &self,
+        game_id: i64,
+    ) -> Result<Option<PublicGameStatus>, String> {
         let conn = self
             .conn
             .lock()
@@ -3726,7 +3735,11 @@ impl Db {
             let teams = load_game_teams(&conn, game_id)?;
             all_replays
                 .into_iter()
-                .filter(|r| r.participants.iter().any(|&p| same_team_map(&teams, eid, p)))
+                .filter(|r| {
+                    r.participants
+                        .iter()
+                        .any(|&p| same_team_map(&teams, eid, p))
+                })
                 .collect()
         } else {
             all_replays
@@ -4245,6 +4258,8 @@ mod tests {
             height: 400.0,
             public_scores: true,
             public_spectate: true,
+            enable_wormholes: false,
+            enable_mystery_trader: false,
         };
         let lobby = db
             .create_lobby(
@@ -4377,6 +4392,8 @@ mod tests {
             height: 400.0,
             public_scores: true,
             public_spectate: false,
+            enable_wormholes: false,
+            enable_mystery_trader: false,
         };
         let lobby = db
             .create_lobby(
@@ -4436,7 +4453,9 @@ mod tests {
                 public_spectate: true,
             }
         );
-        let pub_list = db.list_public_games(Some("finished"), Some("multi")).unwrap();
+        let pub_list = db
+            .list_public_games(Some("finished"), Some("multi"))
+            .unwrap();
         assert_eq!(pub_list.len(), 1);
         assert_eq!(pub_list[0].id, lobby.game_id);
     }

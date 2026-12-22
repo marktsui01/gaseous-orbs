@@ -6,16 +6,17 @@ use crate::rules::{
     max_terraform_caps, mine_cost_for_race, mine_type_stats, next_terraform_step,
     packet_cost_for_race, planet_gross_resources, planet_habitability, planet_max_pop, same_team,
     starbase_upgrade_cost_for_race, team_of, tech_level_cost_for_race, terraform_cost_for_race,
-    PLANET_SCANNER_COST,
+    MYSTERY_TRADER_COMPONENTS, PLANET_SCANNER_COST,
 };
 use crate::state::{
     BattleEvent, BattlePlan, BattleReplay, BattleSummaryKind, BombardFailureReason, BuildQueueItem,
     CargoAction, CargoOrderFailure, CargoOrderKind, ColonizeFailureReason, Cost, DesignId, Empire,
     EmpireId, EmpireOrders, Fleet, FleetId, FleetMotion, FleetOp, HullId, Lrt,
-    MineLayFailureReason, MineType, Minefield, MineralPacket, Minerals, NextResearchPolicy,
-    PacketId, Planet, PlanetId, PlanetIntel, Prt, QueueItemKind, RaceConfig,
+    MineLayFailureReason, MineType, Minefield, MineralPacket, Minerals, MysteryTrader,
+    NextResearchPolicy, PacketId, Planet, PlanetId, PlanetIntel, Prt, QueueItemKind, RaceConfig,
     RemoteMineFailureReason, Salvage, SalvageId, StargateFailureReason, TeamId, TechField,
-    TransportOrder, TurnEvent, TurnLogEntry, UniverseState, Waypoint, WaypointTask,
+    TraderId, TransportOrder, TurnEvent, TurnLogEntry, UniverseState, Waypoint, WaypointTask,
+    WormholeId, WormholeStability,
 };
 use crate::visibility::{
     fleet_visible_to_empire, pp_packet_scan_range, refresh_all_intel, starbase_cloak_pct,
@@ -55,8 +56,9 @@ pub fn resolve_turn(
         move_and_resolve_packets(universe, &prior_packets, false);
     }
 
-    // 3. Simultaneous Fleet Movement (W^2, fuel curve, ramscoops, mine hits, starbase refuel, patrol).
+    // 3. Simultaneous Fleet Movement (W^2, fuel curve, ramscoops, mine hits, starbase refuel, patrol, wormholes, Mystery Trader).
     let (moved_fleets, mut no_repair_fleets) = move_fleets(universe);
+    resolve_mystery_trader_trades(universe);
 
     // 4. Space Combat at any coordinate containing >=2 mutually hostile fleets/starbases.
     let replays = resolve_all_combats(universe, &mut no_repair_fleets);
@@ -84,8 +86,10 @@ pub fn resolve_turn(
     resolve_mine_sweeping(universe);
     resolve_salvage_decay(universe, Some(&prior_salvage_ids));
 
-    // 9. Orbital/Space Hull Repair, Fog-of-War Visibility & Year Advance.
+    // 9. Orbital/Space Hull Repair, Wormhole/Mystery Trader Lifecycle, Fog-of-War Visibility & Year Advance.
     repair_fleets(universe, &moved_fleets, &no_repair_fleets);
+    resolve_wormhole_lifecycle(universe);
+    resolve_mystery_trader_spawns(universe);
     let prev_surveyed: BTreeMap<EmpireId, BTreeSet<PlanetId>> = universe
         .empires
         .iter()
@@ -196,15 +200,7 @@ fn spawn_or_merge_salvage(universe: &mut UniverseState, x: f32, y: f32, minerals
     }
     let id = universe.next_salvage_id.max(1);
     universe.next_salvage_id = id.saturating_add(1);
-    universe.salvage.insert(
-        id,
-        Salvage {
-            id,
-            x,
-            y,
-            minerals,
-        },
-    );
+    universe.salvage.insert(id, Salvage { id, x, y, minerals });
 }
 
 fn resolve_salvage_decay(universe: &mut UniverseState, only_ids: Option<&BTreeSet<SalvageId>>) {
@@ -413,6 +409,14 @@ fn apply_orders(universe: &mut UniverseState, orders: &BTreeMap<EmpireId, Empire
                                     radius: radius.clamp(50, 500),
                                     warp: warp.clamp(1, 10),
                                 },
+                                WaypointTask::Wormhole if !universe.enable_wormholes => {
+                                    WaypointTask::None
+                                }
+                                WaypointTask::InterceptTrader { .. }
+                                    if !universe.enable_mystery_trader =>
+                                {
+                                    WaypointTask::None
+                                }
                                 other => other,
                             },
                         })
@@ -799,7 +803,7 @@ pub fn apply_fleet_op(
             if let Some(raw) = new_name.as_deref() {
                 if raw.chars().any(|c| c.is_control()) {
                     return Err(
-                        "Fleet name must not contain newlines or control characters".to_string(),
+                        "Fleet name must not contain newlines or control characters".to_string()
                     );
                 }
                 let trimmed = raw.trim();
@@ -1974,6 +1978,7 @@ fn move_single_fleet(
     no_repair_fleets: &mut BTreeSet<FleetId>,
     used_warps: &mut BTreeMap<FleetId, u8>,
     mine_rng: &mut ChaCha8Rng,
+    wh_jump_rng: &mut ChaCha8Rng,
 ) {
     if intercept_pass && is_intercept {
         let mut lost_intercept: Option<(EmpireId, String, FleetId)> = None;
@@ -2410,15 +2415,486 @@ fn move_single_fleet(
             }
         }
     }
+    // DESIGN §6.1: wormhole jumps resolve in Step 3 Pass 1 only.
+    if !intercept_pass {
+        try_wormhole_jump(universe, fid, moved_fleets, wh_jump_rng);
+    }
+}
+
+fn try_wormhole_jump(
+    universe: &mut UniverseState,
+    fid: FleetId,
+    moved_fleets: &mut BTreeSet<FleetId>,
+    rng: &mut ChaCha8Rng,
+) {
+    let Some(f_snap) = universe.fleets.get(&fid) else {
+        return;
+    };
+    if f_snap.total_ships() == 0 {
+        return;
+    }
+    let Some(wp0) = f_snap.waypoints.first() else {
+        return;
+    };
+    if wp0.task != WaypointTask::Wormhole {
+        return;
+    }
+    // The fleet must have actually arrived at its Wormhole waypoint; passing near an
+    // unrelated endpoint mid-route must never trigger a jump.
+    if (f_snap.x - wp0.x).hypot(f_snap.y - wp0.y) >= 0.5 {
+        return;
+    }
+    let (wx, wy) = (wp0.x, wp0.y);
+    let owner = f_snap.owner;
+
+    // Pick the endpoint nearest the waypoint (within 2.0 ly); ties broken by id order.
+    let mut matched: Option<(f32, WormholeId, f32, f32, f32, f32)> = None;
+    if universe.enable_wormholes {
+        for wh in universe.wormholes.values() {
+            for (ex, ey, ox, oy) in [(wh.ax, wh.ay, wh.bx, wh.by), (wh.bx, wh.by, wh.ax, wh.ay)] {
+                let d = (wx - ex).hypot(wy - ey);
+                if d <= 2.0 && matched.is_none_or(|m| d < m.0) {
+                    matched = Some((d, wh.id, ex, ey, ox, oy));
+                }
+            }
+        }
+    }
+    let Some((_, wh_id, from_x, from_y, to_x, to_y)) = matched else {
+        // Wormhole collapsed, disabled, or no endpoint at wp0: clear stale Wormhole task
+        // so the fleet does not sit idle forever showing "Entering Wormhole".
+        if let Some(f) = universe.fleets.get_mut(&fid) {
+            if let Some(wp) = f.waypoints.first_mut() {
+                wp.task = WaypointTask::None;
+            }
+            if f.waypoints.len() > 1 {
+                advance_or_rotate_waypoint(f);
+            }
+        }
+        return;
+    };
+
+    if let Some(f) = universe.fleets.get_mut(&fid) {
+        f.x = to_x;
+        f.y = to_y;
+        advance_or_rotate_waypoint(f);
+    }
+    // Observers must not see a pre-jump heading attached to the exit endpoint.
+    universe.fleet_motion.remove(&fid);
+    moved_fleets.insert(fid);
+    if let Some(emp) = universe.empires.get_mut(&owner) {
+        emp.known_wormhole_links.insert(wh_id);
+    }
+    if let Some(wh) = universe.wormholes.get_mut(&wh_id) {
+        if rng.gen::<f32>() < 0.15 {
+            wh.stability = wh.stability.degrade();
+        }
+    }
+    push_log(
+        universe,
+        owner,
+        TurnEvent::WormholeJump {
+            fleet_id: fid,
+            from_x,
+            from_y,
+            to_x,
+            to_y,
+        },
+    );
+}
+
+fn advance_mystery_traders_and_refresh_intercepts(universe: &mut UniverseState) {
+    if universe.mystery_traders.is_empty() {
+        return;
+    }
+    let tids: Vec<TraderId> = universe.mystery_traders.keys().copied().collect();
+    for tid in tids {
+        if let Some(tr) = universe.mystery_traders.get_mut(&tid) {
+            let dx = tr.dest_x - tr.x;
+            let dy = tr.dest_y - tr.y;
+            let dist = dx.hypot(dy);
+            let step = (tr.warp.clamp(1, 13) as f32).powi(2);
+            if dist <= step + 0.05 {
+                tr.x = tr.dest_x;
+                tr.y = tr.dest_y;
+            } else if dist > 0.0 {
+                tr.x += (dx / dist) * step;
+                tr.y += (dy / dist) * step;
+            }
+        }
+    }
+    // Refresh any fleet waypoint targeting a Mystery Trader to the Trader's updated coordinates.
+    let trader_pos: BTreeMap<TraderId, (f32, f32)> = universe
+        .mystery_traders
+        .iter()
+        .map(|(&id, t)| (id, (t.x, t.y)))
+        .collect();
+    for f in universe.fleets.values_mut() {
+        for wp in &mut f.waypoints {
+            if let WaypointTask::InterceptTrader { trader_id } = wp.task {
+                if let Some(&(tx, ty)) = trader_pos.get(&trader_id) {
+                    wp.x = tx;
+                    wp.y = ty;
+                    wp.planet_id = None;
+                } else {
+                    wp.task = WaypointTask::None;
+                }
+            }
+        }
+    }
+}
+
+fn resolve_mystery_trader_trades(universe: &mut UniverseState) {
+    if universe.mystery_traders.is_empty() {
+        return;
+    }
+    let mut mt_rng = ChaCha8Rng::seed_from_u64(
+        universe.seed ^ (universe.year as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x4D54_5244,
+    );
+    let tids: Vec<TraderId> = universe.mystery_traders.keys().copied().collect();
+    let mut departed: Vec<TraderId> = Vec::new();
+
+    for tid in tids {
+        let Some(tr_snap) = universe.mystery_traders.get(&tid).cloned() else {
+            continue;
+        };
+        let matching_fids: Vec<FleetId> = universe
+            .fleets
+            .values()
+            .filter(|f| {
+                f.total_ships() > 0
+                    // Only fleets explicitly ordered to meet this Trader trade; stray or AI
+                    // freighters passing by are never absorbed.
+                    && f.waypoints.first().is_some_and(|wp| {
+                        wp.task == WaypointTask::InterceptTrader { trader_id: tid }
+                    })
+                    && f.cargo_minerals.total() >= tr_snap.min_minerals
+                    && (f.x - tr_snap.x).hypot(f.y - tr_snap.y) <= 2.5
+                    && !tr_snap.visited_empires.contains(&f.owner)
+            })
+            .map(|f| f.id)
+            .collect();
+
+        for fid in matching_fids {
+            let Some(f_snap) = universe.fleets.get(&fid).cloned() else {
+                continue;
+            };
+            let already_visited = universe
+                .mystery_traders
+                .get(&tid)
+                .is_some_and(|t| t.visited_empires.contains(&f_snap.owner));
+            if already_visited {
+                continue;
+            }
+            // Absorb fleet and minerals
+            retire_fleet(universe, fid);
+            universe.fleets.remove(&fid);
+            if let Some(tr) = universe.mystery_traders.get_mut(&tid) {
+                tr.visited_empires.insert(f_snap.owner);
+            }
+            let minerals_given = f_snap.cargo_minerals.total();
+
+            let mut unlocked_part = None;
+            let mut tech_boosts: Vec<(TechField, u8)> = Vec::new();
+
+            if let Some(emp) = universe.empires.get_mut(&f_snap.owner) {
+                let remaining_parts: Vec<crate::state::ComponentId> = MYSTERY_TRADER_COMPONENTS
+                    .iter()
+                    .copied()
+                    .filter(|cid| !emp.unlocked_mt_parts.contains(cid))
+                    .collect();
+                if !remaining_parts.is_empty() {
+                    let pick = remaining_parts[mt_rng.gen_range(0..remaining_parts.len())];
+                    emp.unlocked_mt_parts.insert(pick);
+                    unlocked_part = Some(pick);
+                }
+                let boost_count = if unlocked_part.is_some() { 1 } else { 2 };
+                for _ in 0..boost_count {
+                    let upgradeable: Vec<TechField> = TechField::ALL
+                        .iter()
+                        .copied()
+                        .filter(|&tf| emp.tech.get(tf) < 26)
+                        .collect();
+                    if upgradeable.is_empty() {
+                        break;
+                    }
+                    let field = upgradeable[mt_rng.gen_range(0..upgradeable.len())];
+                    let new_lvl = (emp.tech.get(field) + 1).min(26);
+                    emp.tech.set(field, new_lvl);
+                    tech_boosts.push((field, new_lvl));
+                }
+            }
+
+            push_log(
+                universe,
+                f_snap.owner,
+                TurnEvent::MysteryTraderTrade {
+                    fleet_name: f_snap.name,
+                    minerals_given,
+                    unlocked_part,
+                    tech_boosts,
+                },
+            );
+        }
+
+        if (tr_snap.x - tr_snap.dest_x).hypot(tr_snap.y - tr_snap.dest_y) <= 0.5 {
+            departed.push(tid);
+        }
+    }
+
+    if !departed.is_empty() {
+        let emp_ids: Vec<EmpireId> = universe.empires.keys().copied().collect();
+        for tid in departed {
+            universe.mystery_traders.remove(&tid);
+            for &eid in &emp_ids {
+                push_log(
+                    universe,
+                    eid,
+                    TurnEvent::MysteryTraderDeparted { trader_id: tid },
+                );
+            }
+        }
+    }
+}
+
+fn resolve_wormhole_lifecycle(universe: &mut UniverseState) {
+    if !universe.enable_wormholes {
+        return;
+    }
+    let mut wh_rng = ChaCha8Rng::seed_from_u64(
+        universe.seed ^ (universe.year as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x574F_524D,
+    );
+    let margin = 35.0f32
+        .min(universe.width * 0.15)
+        .min(universe.height * 0.15);
+    let max_x = (universe.width - margin).max(margin + 1.0);
+    let max_y = (universe.height - margin).max(margin + 1.0);
+    let wh_ids: Vec<WormholeId> = universe.wormholes.keys().copied().collect();
+    let pre_endpoints: Vec<(WormholeId, crate::state::WormholeSide, f32, f32)> = universe
+        .wormholes
+        .values()
+        .flat_map(|wh| {
+            [
+                (wh.id, crate::state::WormholeSide::A, wh.ax, wh.ay),
+                (wh.id, crate::state::WormholeSide::B, wh.bx, wh.by),
+            ]
+        })
+        .collect();
+    let mut collapsed: Vec<(WormholeId, f32, f32)> = Vec::new();
+
+    for wid in wh_ids {
+        // Snapshot other wormholes' positions so drifted endpoints keep >=25 ly separation.
+        let other_endpoints: Vec<(f32, f32)> = universe
+            .wormholes
+            .iter()
+            .filter(|(&id, _)| id != wid)
+            .flat_map(|(_, w)| [(w.ax, w.ay), (w.bx, w.by)])
+            .collect();
+        let Some(wh) = universe.wormholes.get_mut(&wid) else {
+            continue;
+        };
+        wh.age = wh.age.saturating_add(1);
+        // Subtle annual endpoint drift (10% chance per endpoint), respecting planet/wormhole spacing.
+        if wh_rng.gen::<f32>() < 0.10 {
+            for _ in 0..12 {
+                let ang = wh_rng.gen_range(0.0..std::f32::consts::TAU);
+                let dist = wh_rng.gen_range(5.0..=14.0);
+                let nx = (wh.ax + ang.cos() * dist).clamp(margin, max_x).round();
+                let ny = (wh.ay + ang.sin() * dist).clamp(margin, max_y).round();
+                let near_planet = universe
+                    .planets
+                    .iter()
+                    .any(|p| (p.x - nx).hypot(p.y - ny) < 20.0);
+                let near_other = (wh.bx - nx).hypot(wh.by - ny) < 25.0
+                    || other_endpoints
+                        .iter()
+                        .any(|&(ox, oy)| (ox - nx).hypot(oy - ny) < 25.0);
+                if !near_planet && !near_other {
+                    wh.ax = nx;
+                    wh.ay = ny;
+                    break;
+                }
+            }
+        }
+        if wh_rng.gen::<f32>() < 0.10 {
+            for _ in 0..12 {
+                let ang = wh_rng.gen_range(0.0..std::f32::consts::TAU);
+                let dist = wh_rng.gen_range(5.0..=14.0);
+                let nx = (wh.bx + ang.cos() * dist).clamp(margin, max_x).round();
+                let ny = (wh.by + ang.sin() * dist).clamp(margin, max_y).round();
+                let near_planet = universe
+                    .planets
+                    .iter()
+                    .any(|p| (p.x - nx).hypot(p.y - ny) < 20.0);
+                let near_other = (wh.ax - nx).hypot(wh.ay - ny) < 25.0
+                    || other_endpoints
+                        .iter()
+                        .any(|&(ox, oy)| (ox - nx).hypot(oy - ny) < 25.0);
+                if !near_planet && !near_other {
+                    wh.bx = nx;
+                    wh.by = ny;
+                    break;
+                }
+            }
+        }
+        if wh_rng.gen::<f32>() < 0.04 {
+            wh.stability = wh.stability.degrade();
+        }
+        if wh.stability == WormholeStability::Volatile && wh_rng.gen::<f32>() < 0.20 {
+            collapsed.push((wid, wh.ax, wh.ay));
+        }
+    }
+
+    for (wid, cx, cy) in collapsed {
+        universe.wormholes.remove(&wid);
+        let direct_knowers: Vec<EmpireId> = universe
+            .empires
+            .iter_mut()
+            .filter_map(|(&eid, emp)| {
+                if emp.known_wormhole_links.remove(&wid) {
+                    Some(eid)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if !direct_knowers.is_empty() {
+            let notify_empires: Vec<EmpireId> = universe
+                .empires
+                .keys()
+                .copied()
+                .filter(|&eid| {
+                    direct_knowers
+                        .iter()
+                        .any(|&kid| same_team(universe, eid, kid))
+                })
+                .collect();
+            for eid in notify_empires {
+                push_log(universe, eid, TurnEvent::WormholeCollapsed { x: cx, y: cy });
+            }
+        }
+    }
+
+    // Refresh fleet Wormhole waypoints after drift/collapse so fleets never fly to stale
+    // coordinates or stall at a collapsed endpoint.
+    for f in universe.fleets.values_mut() {
+        for wp in &mut f.waypoints {
+            if wp.task == WaypointTask::Wormhole {
+                let mut best: Option<(f32, WormholeId, crate::state::WormholeSide)> = None;
+                for &(wid, side, ox, oy) in &pre_endpoints {
+                    let d = (wp.x - ox).hypot(wp.y - oy);
+                    if d <= 2.5 && best.is_none_or(|b| d < b.0) {
+                        best = Some((d, wid, side));
+                    }
+                }
+                if let Some((_, wid, side)) = best {
+                    if let Some(wh) = universe.wormholes.get(&wid) {
+                        let (nx, ny) = match side {
+                            crate::state::WormholeSide::A => (wh.ax, wh.ay),
+                            crate::state::WormholeSide::B => (wh.bx, wh.by),
+                        };
+                        wp.x = nx;
+                        wp.y = ny;
+                        wp.planet_id = None;
+                    } else {
+                        wp.task = WaypointTask::None;
+                    }
+                } else {
+                    wp.task = WaypointTask::None;
+                }
+            }
+        }
+    }
+
+    let target = crate::galaxy::target_wormhole_count(universe.width, universe.height);
+    if universe.wormholes.len() < target && wh_rng.gen::<f32>() < 0.12 {
+        crate::galaxy::spawn_single_wormhole(universe, &mut wh_rng);
+    }
+}
+
+fn resolve_mystery_trader_spawns(universe: &mut UniverseState) {
+    if !universe.enable_mystery_trader
+        || universe.year < 2415
+        || !universe.mystery_traders.is_empty()
+    {
+        return;
+    }
+    let mut mt_rng = ChaCha8Rng::seed_from_u64(
+        universe.seed ^ (universe.year as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x4D54_5245,
+    );
+    if mt_rng.gen::<f32>() >= 0.10 {
+        return;
+    }
+    let w = universe.width;
+    let h = universe.height;
+    let pad = 10.0f32.min(w * 0.05).min(h * 0.05);
+    let edge = mt_rng.gen_range(0u8..4);
+    let (sx, sy, dx, dy) = match edge {
+        0 => (
+            pad,
+            mt_rng.gen_range(pad..=(h - pad).max(pad + 1.0)),
+            (w - pad).max(pad + 1.0),
+            mt_rng.gen_range(pad..=(h - pad).max(pad + 1.0)),
+        ),
+        1 => (
+            (w - pad).max(pad + 1.0),
+            mt_rng.gen_range(pad..=(h - pad).max(pad + 1.0)),
+            pad,
+            mt_rng.gen_range(pad..=(h - pad).max(pad + 1.0)),
+        ),
+        2 => (
+            mt_rng.gen_range(pad..=(w - pad).max(pad + 1.0)),
+            pad,
+            mt_rng.gen_range(pad..=(w - pad).max(pad + 1.0)),
+            (h - pad).max(pad + 1.0),
+        ),
+        _ => (
+            mt_rng.gen_range(pad..=(w - pad).max(pad + 1.0)),
+            (h - pad).max(pad + 1.0),
+            mt_rng.gen_range(pad..=(w - pad).max(pad + 1.0)),
+            pad,
+        ),
+    };
+    let warp = mt_rng.gen_range(7u8..=9);
+    let min_minerals = 5000u32;
+    let tid = universe.next_trader_id;
+    universe.next_trader_id = universe.next_trader_id.saturating_add(1);
+    let trader = MysteryTrader {
+        id: tid,
+        x: sx.round(),
+        y: sy.round(),
+        dest_x: dx.round(),
+        dest_y: dy.round(),
+        warp,
+        min_minerals,
+        visited_empires: BTreeSet::new(),
+    };
+    let ev = TurnEvent::MysteryTraderArrived {
+        trader_id: tid,
+        x: trader.x,
+        y: trader.y,
+        dest_x: trader.dest_x,
+        dest_y: trader.dest_y,
+        warp,
+        min_minerals,
+    };
+    universe.mystery_traders.insert(tid, trader);
+    let emp_ids: Vec<EmpireId> = universe.empires.keys().copied().collect();
+    for eid in emp_ids {
+        push_log(universe, eid, ev.clone());
+    }
 }
 
 fn move_fleets(universe: &mut UniverseState) -> (BTreeSet<FleetId>, BTreeSet<FleetId>) {
+    advance_mystery_traders_and_refresh_intercepts(universe);
     let fids: Vec<FleetId> = universe.fleets.keys().copied().collect();
     let mut moved_fleets = BTreeSet::new();
     let mut no_repair_fleets = BTreeSet::new();
     let mut used_warps: BTreeMap<FleetId, u8> = BTreeMap::new();
     let mut mine_rng = ChaCha8Rng::seed_from_u64(
         universe.seed ^ (universe.year as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x4D49_4E45,
+    );
+    let mut wh_jump_rng = ChaCha8Rng::seed_from_u64(
+        universe.seed ^ (universe.year as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x5748_4A4D,
     );
 
     // Pass 1: Move non-intercepting fleets along planned waypoints.
@@ -2477,6 +2953,7 @@ fn move_fleets(universe: &mut UniverseState) -> (BTreeSet<FleetId>, BTreeSet<Fle
             &mut no_repair_fleets,
             &mut used_warps,
             &mut mine_rng,
+            &mut wh_jump_rng,
         );
     }
 
@@ -2538,6 +3015,7 @@ fn move_fleets(universe: &mut UniverseState) -> (BTreeSet<FleetId>, BTreeSet<Fle
             &mut no_repair_fleets,
             &mut used_warps,
             &mut mine_rng,
+            &mut wh_jump_rng,
         );
     }
 
@@ -2590,6 +3068,7 @@ fn move_fleets(universe: &mut UniverseState) -> (BTreeSet<FleetId>, BTreeSet<Fle
                 &mut no_repair_fleets,
                 &mut used_warps,
                 &mut mine_rng,
+                &mut wh_jump_rng,
             );
         }
     }
@@ -5577,10 +6056,8 @@ fn resolve_planet_economies_and_research(
                         }
                         QueueItemKind::Scanner => {
                             p.has_scanner = true;
-                            economy_logs.push((
-                                owner,
-                                TurnEvent::ScannerCompleted { planet_id: p.id },
-                            ));
+                            economy_logs
+                                .push((owner, TurnEvent::ScannerCompleted { planet_id: p.id }));
                             item.count = 0;
                             break;
                         }
@@ -6928,12 +7405,9 @@ mod tests {
             },
         )
         .unwrap();
-        let rate_per_ship = compute_design_stats_for_race(
-            &miner_design,
-            &g.empires[&1].tech,
-            &g.empires[&1].race,
-        )
-        .mining_rate;
+        let rate_per_ship =
+            compute_design_stats_for_race(&miner_design, &g.empires[&1].tech, &g.empires[&1].race)
+                .mining_rate;
         assert!(rate_per_ship > 0);
         let ship_count = (500 / rate_per_ship).max(1);
         g.fleets.insert(
@@ -6963,11 +7437,26 @@ mod tests {
         );
         resolve_turn(&mut g, &BTreeMap::new());
         let hw_after = g.planets.iter().find(|p| p.id == hw_id).unwrap();
-        assert_eq!(hw_after.concentrations.ironium, 30, "HW ironium must stop at 30");
-        assert_eq!(hw_after.mining_depletion_accum.ironium, 0, "HW accum must reset at floor 30");
-        assert_eq!(hw_after.concentrations.boranium, 30, "HW boranium must stay at 30");
-        assert_eq!(hw_after.mining_depletion_accum.boranium, 0, "HW accum must reset when already at floor");
-        assert_eq!(hw_after.concentrations.germanium, 49, "500+ mine-years at conc=50 drops 50->49");
+        assert_eq!(
+            hw_after.concentrations.ironium, 30,
+            "HW ironium must stop at 30"
+        );
+        assert_eq!(
+            hw_after.mining_depletion_accum.ironium, 0,
+            "HW accum must reset at floor 30"
+        );
+        assert_eq!(
+            hw_after.concentrations.boranium, 30,
+            "HW boranium must stay at 30"
+        );
+        assert_eq!(
+            hw_after.mining_depletion_accum.boranium, 0,
+            "HW accum must reset when already at floor"
+        );
+        assert_eq!(
+            hw_after.concentrations.germanium, 49,
+            "500+ mine-years at conc=50 drops 50->49"
+        );
     }
 
     #[test]
@@ -7980,9 +8469,12 @@ mod tests {
         resolve_turn(&mut g, &orders2);
 
         assert_eq!(g.planets[target_idx].owner, Some(1));
-        assert!(g.turn_logs[&1]
-            .iter()
-            .any(|ev| crate::turn_log::format_turn_event(&g, 1, ev).contains("with 700 colonists")));
+        assert!(
+            g.turn_logs[&1]
+                .iter()
+                .any(|ev| crate::turn_log::format_turn_event(&g, 1, ev)
+                    .contains("with 700 colonists"))
+        );
         assert!(
             g.planets[target_idx].population >= 700 && g.planets[target_idx].population < 1_000
         );
@@ -9778,10 +10270,9 @@ mod tests {
             "Sweeper fleet must remain visible on the turn it clears the minefield to 0"
         );
         assert!(
-            v1_clear
-                .turn_log
-                .iter()
-                .any(|e| e.message.contains("swept and cleared") && e.message.contains("(620, 640)")),
+            v1_clear.turn_log.iter().any(
+                |e| e.message.contains("swept and cleared") && e.message.contains("(620, 640)")
+            ),
             "Cleared mine-sweep log must include exact coordinates (620, 640): {:?}",
             v1_clear.turn_log
         );
@@ -10185,12 +10676,9 @@ mod tests {
             }
         ));
         assert!(
-            g.turn_logs
-                .get(&1)
-                .is_some_and(|l| l.iter().any(|ev| {
-                    crate::turn_log::format_turn_event(&g, 1, ev)
-                        .contains("scrambled to intercept")
-                })),
+            g.turn_logs.get(&1).is_some_and(|l| l.iter().any(|ev| {
+                crate::turn_log::format_turn_event(&g, 1, ev).contains("scrambled to intercept")
+            })),
             "Patrol scramble should be logged"
         );
 
@@ -11877,8 +12365,7 @@ mod tests {
         assert_eq!(g.fleets[&9101].cargo_minerals, Minerals::zero());
         assert!(
             g.turn_logs[&1].iter().any(|ev| {
-                crate::turn_log::format_turn_event(&g, 1, ev)
-                    .contains("+I:4 B:1 G:0 kT to surface")
+                crate::turn_log::format_turn_event(&g, 1, ev).contains("+I:4 B:1 G:0 kT to surface")
             }),
             "Expected surface deposit log, got: {:?}",
             g.turn_logs[&1]
@@ -12031,8 +12518,7 @@ mod tests {
         ord.insert(2, o2);
         resolve_turn(&mut g, &ord);
         assert!(g.turn_logs[&1].iter().any(|ev| {
-            crate::turn_log::format_turn_event(&g, 1, ev)
-                .contains("not in orbit of any planet")
+            crate::turn_log::format_turn_event(&g, 1, ev).contains("not in orbit of any planet")
         }));
         assert_eq!(g.fleets[&9300].waypoints[0].task, WaypointTask::None);
         assert!(
@@ -13608,8 +14094,11 @@ mod tests {
         let freighter_did = {
             let d_id = g.next_design_id;
             g.next_design_id += 1;
-            g.empires.get_mut(&1).unwrap().designs.push(
-                crate::state::ShipDesign {
+            g.empires
+                .get_mut(&1)
+                .unwrap()
+                .designs
+                .push(crate::state::ShipDesign {
                     id: d_id,
                     name: "Salvager".to_string(),
                     hull: HullId::SmallFreighter,
@@ -13618,8 +14107,7 @@ mod tests {
                         component: ComponentId::QuickJump5,
                         count: 1,
                     }],
-                },
-            );
+                });
             d_id
         };
         let scout_cost = {
@@ -13686,7 +14174,11 @@ mod tests {
             },
         );
         resolve_turn(&mut g, &BTreeMap::new());
-        assert_eq!(g.salvage.len(), 1, "co-located scraps must merge into one pile");
+        assert_eq!(
+            g.salvage.len(),
+            1,
+            "co-located scraps must merge into one pile"
+        );
         let (&sid, sal) = g.salvage.iter().next().unwrap();
         let exp_i = (scout_cost.minerals.ironium * 2 * 33) / 100
             + 20
@@ -13701,10 +14193,13 @@ mod tests {
             + 15;
         assert_eq!(sal.minerals, Minerals::new(exp_i, exp_b, exp_g));
         // Retired fleet names preserved for TurnEvent rendering
-        assert_eq!(g.retired_fleets.get(&f1).map(String::as_str), Some("Alpha Scrap"));
-        assert!(g.turn_logs[&1].iter().any(|ev| {
-            crate::turn_log::format_turn_event(&g, 1, ev).contains("Alpha Scrap")
-        }));
+        assert_eq!(
+            g.retired_fleets.get(&f1).map(String::as_str),
+            Some("Alpha Scrap")
+        );
+        assert!(g.turn_logs[&1]
+            .iter()
+            .any(|ev| { crate::turn_log::format_turn_event(&g, 1, ev).contains("Alpha Scrap") }));
 
         // 2. FleetOp::TransferSalvage loads up to free hold & removes empty salvage
         let hauler = 9103;
@@ -13754,11 +14249,14 @@ mod tests {
         }];
         resolve_turn(&mut g, &BTreeMap::new());
         // 7 ironium decayed to 0 at turn step 4 BEFORE waypoint-1? No! Waypoint-0 ran at step 1!
-        assert!(!g.salvage.contains_key(&sid), "emptied salvage must be removed");
+        assert!(
+            !g.salvage.contains_key(&sid),
+            "emptied salvage must be removed"
+        );
         assert_eq!(g.fleets[&hauler].cargo_minerals, Minerals::new(17, 5, 5));
-        assert!(g.turn_logs[&1]
-            .iter()
-            .any(|ev| matches!(ev, TurnEvent::SalvageLoaded { fleet_id, .. } if *fleet_id == hauler)));
+        assert!(g.turn_logs[&1].iter().any(
+            |ev| matches!(ev, TurnEvent::SalvageLoaded { fleet_id, .. } if *fleet_id == hauler)
+        ));
 
         // 4. Annual decay reduces each mineral by max(10, 10%) and removes depleted piles
         spawn_or_merge_salvage(&mut g, 200.0, 200.0, Minerals::new(200, 50, 9));
@@ -13826,7 +14324,10 @@ mod tests {
         let f1 = &g.fleets[&fid];
         assert_eq!(coord_key(f1.x, f1.y), coord_key(hw.x, hw.y));
         assert!(f1.fuel >= start_fuel, "Hold must not burn fuel");
-        assert!(f1.armor_damage.is_empty(), "Hold at starbase must repair armor");
+        assert!(
+            f1.armor_damage.is_empty(),
+            "Hold at starbase must repair armor"
+        );
         assert_eq!(f1.waypoints.len(), 1);
         assert_eq!(f1.waypoints[0].task, WaypointTask::Hold);
         assert_eq!(f1.waypoints[0].planet_id, Some(hw.id));
@@ -13835,7 +14336,10 @@ mod tests {
         resolve_turn(&mut g, &BTreeMap::new());
         let f2 = &g.fleets[&fid];
         assert_eq!(coord_key(f2.x, f2.y), coord_key(hw.x, hw.y));
-        assert_eq!(f2.fuel, fuel_after_t1, "Hold must burn 0 fuel on subsequent turn");
+        assert_eq!(
+            f2.fuel, fuel_after_t1,
+            "Hold must burn 0 fuel on subsequent turn"
+        );
         assert_eq!(f2.waypoints.len(), 1);
         assert_eq!(f2.waypoints[0].task, WaypointTask::Hold);
     }
@@ -13908,8 +14412,427 @@ mod tests {
         resolve_turn(&mut g, &BTreeMap::new());
         let f2 = &g.fleets[&fid];
         assert_eq!(coord_key(f2.x, f2.y), coord_key(dest.x, dest.y));
-        assert_eq!(f2.fuel, fuel_on_arrival, "Hold after arrival must burn 0 fuel");
+        assert_eq!(
+            f2.fuel, fuel_on_arrival,
+            "Hold after arrival must burn 0 fuel"
+        );
         assert_eq!(f2.waypoints.len(), 1);
         assert_eq!(f2.waypoints[0].task, WaypointTask::Hold);
+    }
+
+    #[test]
+    fn wormhole_fog_of_war_and_traversal_and_toggle() {
+        let mut g = generate_galaxy(42, 24, 2);
+        // Default off: no wormholes initially or after turns
+        assert!(!g.enable_wormholes);
+        assert!(g.wormholes.is_empty());
+        resolve_turn(&mut g, &BTreeMap::new());
+        assert!(g.wormholes.is_empty());
+
+        // Enable wormholes and place a known pair with A near Empire 1's homeworld and B far away
+        g.enable_wormholes = true;
+        let hw = g
+            .planets
+            .iter()
+            .find(|p| p.owner == Some(1))
+            .unwrap()
+            .clone();
+        let ax = (hw.x + 15.0).min(g.width - 10.0);
+        let ay = hw.y;
+        let bx = (g.width - 40.0).max(ax + 120.0).min(g.width - 10.0);
+        let by = (g.height - 40.0).max(40.0);
+        g.wormholes.insert(
+            1,
+            crate::state::Wormhole {
+                id: 1,
+                ax,
+                ay,
+                bx,
+                by,
+                stability: WormholeStability::RockSolid,
+                age: 0,
+            },
+        );
+        g.next_wormhole_id = 2;
+
+        // Before traversal: scanning A reveals A with dest_x == None (never leaks B!)
+        let v_before = crate::visibility::build_player_view(&g, 1).unwrap();
+        let vis_a = v_before
+            .visible_wormholes
+            .iter()
+            .find(|w| w.wormhole_id == 1 && w.side == crate::state::WormholeSide::A)
+            .expect("Endpoint A within homeworld scanner range must be visible");
+        assert_eq!(vis_a.dest_x, None);
+        assert_eq!(vis_a.dest_y, None);
+
+        // Send a fleet to Endpoint A with WaypointTask::Wormhole
+        let fid = *g.fleets.iter().find(|(_, f)| f.owner == 1).unwrap().0;
+        {
+            let f = g.fleets.get_mut(&fid).unwrap();
+            f.x = ax;
+            f.y = ay;
+            f.waypoints = vec![Waypoint {
+                x: ax,
+                y: ay,
+                planet_id: None,
+                target_fleet_id: None,
+                warp: 5,
+                task: WaypointTask::Wormhole,
+            }];
+        }
+        resolve_turn(&mut g, &BTreeMap::new());
+
+        // Fleet jumped to B, empire recorded link, and PlayerView now exposes dest coords
+        let f_after = &g.fleets[&fid];
+        assert!(
+            (f_after.x - bx).hypot(f_after.y - by) <= 15.0,
+            "Fleet should have jumped to Endpoint B (allowing for optional Step 9 drift)"
+        );
+        assert!(g.empires[&1].known_wormhole_links.contains(&1));
+        let v_after = crate::visibility::build_player_view(&g, 1).unwrap();
+        let vis_a_after = v_after
+            .visible_wormholes
+            .iter()
+            .find(|w| w.wormhole_id == 1 && w.side == crate::state::WormholeSide::A)
+            .unwrap();
+        assert!(vis_a_after.dest_x.is_some());
+        assert!(vis_a_after.dest_y.is_some());
+    }
+
+    #[test]
+    fn mystery_trader_intercept_trade_unlocks_part_and_gates_designer() {
+        let mut g = generate_galaxy(77, 24, 2);
+        // Default off: no mystery traders
+        assert!(!g.enable_mystery_trader);
+        assert!(g.mystery_traders.is_empty());
+
+        // Before trading: LangstonShell is rejected even at max tech
+        let mut test_emp = g.empires[&1].clone();
+        test_emp.tech = crate::state::TechLevels::new(26, 26, 26, 26, 26, 26);
+        let mt_design = crate::state::ShipDesign {
+            id: 0,
+            name: "Langston Test".to_string(),
+            hull: HullId::Destroyer,
+            slots: vec![
+                crate::state::SlotAssignment {
+                    slot_index: 0,
+                    component: crate::state::ComponentId::QuickJump5,
+                    count: 1,
+                },
+                crate::state::SlotAssignment {
+                    slot_index: 4,
+                    component: crate::state::ComponentId::LangstonShell,
+                    count: 1,
+                },
+            ],
+        };
+        assert!(
+            crate::rules::validate_design_strict_for_empire(&mt_design, &test_emp).is_err(),
+            "Un-unlocked Mystery Trader part must be rejected"
+        );
+
+        // Spawn a Mystery Trader and send a mineral-laden fleet to intercept it
+        g.enable_mystery_trader = true;
+        let hw = g
+            .planets
+            .iter()
+            .find(|p| p.owner == Some(1))
+            .unwrap()
+            .clone();
+        g.mystery_traders.insert(
+            1,
+            MysteryTrader {
+                id: 1,
+                x: hw.x,
+                y: hw.y,
+                dest_x: hw.x + 20.0,
+                dest_y: hw.y,
+                warp: 5,
+                min_minerals: 5000,
+                visited_empires: BTreeSet::new(),
+            },
+        );
+        let fid = *g.fleets.iter().find(|(_, f)| f.owner == 1).unwrap().0;
+        {
+            let f = g.fleets.get_mut(&fid).unwrap();
+            f.x = hw.x;
+            f.y = hw.y;
+            f.fuel = 500;
+            f.cargo_minerals = Minerals::new(2000, 2000, 1500);
+            f.waypoints = vec![Waypoint {
+                x: hw.x,
+                y: hw.y,
+                planet_id: None,
+                target_fleet_id: None,
+                warp: 6,
+                task: WaypointTask::InterceptTrader { trader_id: 1 },
+            }];
+        }
+
+        resolve_turn(&mut g, &BTreeMap::new());
+
+        // Fleet absorbed, MT part unlocked, tech boosted, and trade logged
+        assert!(
+            !g.fleets.contains_key(&fid),
+            "Traded fleet must be absorbed"
+        );
+        assert_eq!(g.empires[&1].unlocked_mt_parts.len(), 1);
+        assert!(
+            g.turn_logs[&1]
+                .iter()
+                .any(|e| matches!(e, TurnEvent::MysteryTraderTrade { .. })),
+            "Expected MysteryTraderTrade event in turn_logs"
+        );
+
+        // Once unlocked, validate_design_strict_for_empire accepts LangstonShell even at tech 0
+        test_emp.tech = crate::state::TechLevels::new(0, 0, 0, 5, 0, 0);
+        test_emp
+            .unlocked_mt_parts
+            .insert(crate::state::ComponentId::LangstonShell);
+        assert!(
+            crate::rules::validate_design_strict_for_empire(&mt_design, &test_emp).is_ok(),
+            "Unlocked Mystery Trader part must be accepted"
+        );
+    }
+
+    #[test]
+    fn wormhole_no_jump_mid_route_through_unrelated_endpoint() {
+        let mut g = generate_galaxy(42, 24, 2);
+        g.enable_wormholes = true;
+        let fid = *g.fleets.iter().find(|(_, f)| f.owner == 1).unwrap().0;
+        let (fx, fy) = (g.fleets[&fid].x, g.fleets[&fid].y);
+        let dir = if fx + 200.0 < g.width { 1.0 } else { -1.0 };
+        // Unrelated endpoint lying on the route 25 ly ahead; target wormhole #2 far away.
+        g.wormholes.insert(
+            1,
+            crate::state::Wormhole {
+                id: 1,
+                ax: fx + dir * 25.0,
+                ay: fy,
+                bx: 5.0,
+                by: 5.0,
+                stability: WormholeStability::RockSolid,
+                age: 0,
+            },
+        );
+        g.wormholes.insert(
+            2,
+            crate::state::Wormhole {
+                id: 2,
+                ax: (fx + dir * 200.0).clamp(10.0, g.width - 10.0),
+                ay: fy,
+                bx: 15.0,
+                by: 15.0,
+                stability: WormholeStability::RockSolid,
+                age: 0,
+            },
+        );
+        g.next_wormhole_id = 3;
+        let wp_x = g.wormholes[&2].ax;
+        {
+            let f = g.fleets.get_mut(&fid).unwrap();
+            f.fuel = 5000;
+            f.waypoints = vec![Waypoint {
+                x: wp_x,
+                y: fy,
+                planet_id: None,
+                target_fleet_id: None,
+                warp: 5,
+                task: WaypointTask::Wormhole,
+            }];
+        }
+        resolve_turn(&mut g, &BTreeMap::new());
+        let f = &g.fleets[&fid];
+        assert!(
+            (f.x - 5.0).hypot(f.y - 5.0) > 20.0,
+            "Fleet must not jump through an endpoint it merely passed"
+        );
+        assert_eq!(
+            f.waypoints.first().map(|w| &w.task),
+            Some(&WaypointTask::Wormhole)
+        );
+        assert!(!g.empires[&1].known_wormhole_links.contains(&1));
+    }
+
+    #[test]
+    fn mystery_trader_ignores_fleets_without_intercept_order() {
+        let mut g = generate_galaxy(77, 24, 2);
+        g.enable_mystery_trader = true;
+        let hw = g
+            .planets
+            .iter()
+            .find(|p| p.owner == Some(2))
+            .unwrap()
+            .clone();
+        g.mystery_traders.insert(
+            1,
+            MysteryTrader {
+                id: 1,
+                x: hw.x,
+                y: hw.y,
+                dest_x: hw.x,
+                dest_y: hw.y + 200.0,
+                warp: 1,
+                min_minerals: 5000,
+                visited_empires: BTreeSet::new(),
+            },
+        );
+        let fid = *g.fleets.iter().find(|(_, f)| f.owner == 2).unwrap().0;
+        {
+            let f = g.fleets.get_mut(&fid).unwrap();
+            f.x = hw.x;
+            f.y = hw.y + 1.0;
+            f.cargo_minerals = Minerals::new(2000, 2000, 1500);
+            f.waypoints.clear();
+        }
+        resolve_turn(&mut g, &BTreeMap::new());
+        assert!(
+            g.fleets.contains_key(&fid),
+            "A laden fleet without an InterceptTrader order must never be absorbed"
+        );
+        assert!(g.empires[&2].unlocked_mt_parts.is_empty());
+    }
+
+    #[test]
+    fn wormhole_collapse_clears_fleet_task_and_notifies_team() {
+        let mut g = generate_galaxy(55, 24, 3);
+        g.enable_wormholes = true;
+        g.teams.insert(1, 1);
+        g.teams.insert(2, 1);
+        g.teams.insert(3, 2);
+        // Pick a seed/year where Volatile has a 20% chance to collapse; iterate years until collapse
+        g.wormholes.insert(
+            1,
+            crate::state::Wormhole {
+                id: 1,
+                ax: 50.0,
+                ay: 50.0,
+                bx: 350.0,
+                by: 350.0,
+                stability: WormholeStability::Volatile,
+                age: 10,
+            },
+        );
+        g.next_wormhole_id = 2;
+        g.empires.get_mut(&1).unwrap().known_wormhole_links.insert(1);
+        let fid = *g.fleets.iter().find(|(_, f)| f.owner == 1).unwrap().0;
+        {
+            let f = g.fleets.get_mut(&fid).unwrap();
+            f.x = 50.0;
+            f.y = 50.0;
+            f.waypoints = vec![Waypoint {
+                x: 50.0,
+                y: 50.0,
+                planet_id: None,
+                target_fleet_id: None,
+                warp: 5,
+                task: WaypointTask::Wormhole,
+            }];
+        }
+        // Run resolve_wormhole_lifecycle directly across years until collapse triggers
+        let mut collapsed = false;
+        for _ in 0..40 {
+            resolve_wormhole_lifecycle(&mut g);
+            if !g.wormholes.contains_key(&1) {
+                collapsed = true;
+                break;
+            }
+            g.year += 1;
+        }
+        assert!(collapsed, "Volatile wormhole should collapse within 40 years");
+        assert!(
+            g.turn_logs
+                .get(&1)
+                .is_some_and(|l| l.iter().any(|e| matches!(e, TurnEvent::WormholeCollapsed { .. }))),
+            "Knower empire must be notified on collapse"
+        );
+        assert!(
+            g.turn_logs
+                .get(&2)
+                .is_some_and(|l| l.iter().any(|e| matches!(e, TurnEvent::WormholeCollapsed { .. }))),
+            "Teammate must also be notified on collapse"
+        );
+        assert!(
+            !g.turn_logs
+                .get(&3)
+                .is_some_and(|l| l.iter().any(|e| matches!(e, TurnEvent::WormholeCollapsed { .. }))),
+            "Enemy empire must not be notified on collapse"
+        );
+        assert_eq!(
+            g.fleets[&fid].waypoints[0].task,
+            WaypointTask::None,
+            "Collapsed wormhole waypoint must be cleared so fleet does not stall"
+        );
+    }
+
+    #[test]
+    fn mystery_trader_view_hides_visited_and_allows_one_trade_per_empire() {
+        let mut g = generate_galaxy(88, 24, 2);
+        g.enable_mystery_trader = true;
+        let hw = g.planets.iter().find(|p| p.owner == Some(1)).unwrap().clone();
+        g.mystery_traders.insert(
+            1,
+            MysteryTrader {
+                id: 1,
+                x: hw.x,
+                y: hw.y,
+                dest_x: hw.x + 100.0,
+                dest_y: hw.y,
+                warp: 5,
+                min_minerals: 5000,
+                visited_empires: BTreeSet::new(),
+            },
+        );
+        let emp1_fids: Vec<FleetId> = g
+            .fleets
+            .iter()
+            .filter(|(_, f)| f.owner == 1)
+            .map(|(&id, _)| id)
+            .collect();
+        assert!(emp1_fids.len() >= 2);
+        for &fid in &emp1_fids[..2] {
+            let f = g.fleets.get_mut(&fid).unwrap();
+            f.x = hw.x;
+            f.y = hw.y;
+            f.fuel = 500;
+            f.cargo_minerals = Minerals::new(2000, 2000, 1500);
+            f.waypoints = vec![Waypoint {
+                x: hw.x,
+                y: hw.y,
+                planet_id: None,
+                target_fleet_id: None,
+                warp: 6,
+                task: WaypointTask::InterceptTrader { trader_id: 1 },
+            }];
+        }
+        resolve_turn(&mut g, &BTreeMap::new());
+        // Only one of the two fleets from Empire 1 should be absorbed
+        let absorbed = emp1_fids[..2]
+            .iter()
+            .filter(|fid| !g.fleets.contains_key(fid))
+            .count();
+        assert_eq!(absorbed, 1, "Only one fleet per empire may trade with the same trader");
+
+        // Empire 1 sees you_traded == true; Empire 2 sees you_traded == false
+        let v1 = crate::visibility::build_player_view(&g, 1).unwrap();
+        let v2 = crate::visibility::build_player_view(&g, 2).unwrap();
+        assert!(v1.mystery_traders[0].you_traded);
+        assert!(!v2.mystery_traders[0].you_traded);
+    }
+
+    #[test]
+    fn wormholes_and_mystery_trader_deterministic_replay() {
+        let mut g1 = generate_galaxy(123, 24, 2);
+        g1.enable_wormholes = true;
+        g1.enable_mystery_trader = true;
+        g1.year = 2415;
+        crate::galaxy::seed_initial_wormholes(&mut g1);
+
+        let mut g2 = g1.clone();
+        for _ in 0..5 {
+            resolve_turn(&mut g1, &BTreeMap::new());
+            resolve_turn(&mut g2, &BTreeMap::new());
+        }
+        assert_eq!(g1, g2, "Wormholes + Mystery Trader simulation must be strictly deterministic");
     }
 }

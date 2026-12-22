@@ -9,6 +9,8 @@ pub type DesignId = u32;
 pub type MinefieldId = u32;
 pub type PacketId = u32;
 pub type SalvageId = u32;
+pub type WormholeId = u32;
+pub type TraderId = u32;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Salvage {
@@ -16,6 +18,101 @@ pub struct Salvage {
     pub x: f32,
     pub y: f32,
     pub minerals: Minerals,
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+pub enum WormholeStability {
+    #[default]
+    RockSolid,
+    Stable,
+    MostlyStable,
+    Average,
+    SlightlyVolatile,
+    Volatile,
+}
+
+impl WormholeStability {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            WormholeStability::RockSolid => "Rock Solid",
+            WormholeStability::Stable => "Stable",
+            WormholeStability::MostlyStable => "Mostly Stable",
+            WormholeStability::Average => "Average",
+            WormholeStability::SlightlyVolatile => "Slightly Volatile",
+            WormholeStability::Volatile => "Volatile",
+        }
+    }
+
+    pub fn degrade(self) -> Self {
+        match self {
+            WormholeStability::RockSolid => WormholeStability::Stable,
+            WormholeStability::Stable => WormholeStability::MostlyStable,
+            WormholeStability::MostlyStable => WormholeStability::Average,
+            WormholeStability::Average => WormholeStability::SlightlyVolatile,
+            WormholeStability::SlightlyVolatile => WormholeStability::Volatile,
+            WormholeStability::Volatile => WormholeStability::Volatile,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Wormhole {
+    pub id: WormholeId,
+    pub ax: f32,
+    pub ay: f32,
+    pub bx: f32,
+    pub by: f32,
+    pub stability: WormholeStability,
+    #[serde(default)]
+    pub age: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WormholeSide {
+    A,
+    B,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WormholeEndpointView {
+    pub wormhole_id: WormholeId,
+    pub side: WormholeSide,
+    pub x: f32,
+    pub y: f32,
+    pub stability: WormholeStability,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dest_x: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dest_y: Option<f32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MysteryTrader {
+    pub id: TraderId,
+    pub x: f32,
+    pub y: f32,
+    pub dest_x: f32,
+    pub dest_y: f32,
+    pub warp: u8,
+    pub min_minerals: u32,
+    #[serde(default)]
+    pub visited_empires: BTreeSet<EmpireId>,
+}
+
+/// Fog-of-war safe view of a Mystery Trader: hides which other empires traded.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MysteryTraderView {
+    pub id: TraderId,
+    pub x: f32,
+    pub y: f32,
+    pub dest_x: f32,
+    pub dest_y: f32,
+    pub warp: u8,
+    pub min_minerals: u32,
+    #[serde(default)]
+    pub you_traded: bool,
 }
 
 fn default_true() -> bool {
@@ -466,10 +563,16 @@ pub enum ComponentId {
     AnnihilatorBomb,
     RetroBomb,
     HushABoom,
+    // Mystery Trader exclusive components
+    LangstonShell,
+    EnigmaPulsar,
+    AntiMatterTorpedo,
+    AlienMiner,
+    MegaPolyShell,
 }
 
 impl ComponentId {
-    pub const ALL: [ComponentId; 153] = [
+    pub const ALL: [ComponentId; 158] = [
         ComponentId::QuickJump5,
         ComponentId::LongHump6,
         ComponentId::DaddyLongLegs7,
@@ -623,6 +726,11 @@ impl ComponentId {
         ComponentId::AnnihilatorBomb,
         ComponentId::RetroBomb,
         ComponentId::HushABoom,
+        ComponentId::LangstonShell,
+        ComponentId::EnigmaPulsar,
+        ComponentId::AntiMatterTorpedo,
+        ComponentId::AlienMiner,
+        ComponentId::MegaPolyShell,
     ];
 }
 
@@ -1257,6 +1365,10 @@ pub enum WaypointTask {
         dest_planet_id: PlanetId,
     },
     StealCargo,
+    Wormhole,
+    InterceptTrader {
+        trader_id: TraderId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1421,6 +1533,10 @@ pub struct Empire {
     pub designs: Vec<ShipDesign>,
     pub planet_intel: BTreeMap<PlanetId, PlanetIntel>,
     pub seen_designs: BTreeMap<String, ShipDesign>,
+    #[serde(default)]
+    pub known_wormhole_links: BTreeSet<WormholeId>,
+    #[serde(default)]
+    pub unlocked_mt_parts: BTreeSet<ComponentId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1781,6 +1897,35 @@ pub enum TurnEvent {
         y: f32,
         minerals: Minerals,
     },
+    WormholeJump {
+        fleet_id: FleetId,
+        from_x: f32,
+        from_y: f32,
+        to_x: f32,
+        to_y: f32,
+    },
+    WormholeCollapsed {
+        x: f32,
+        y: f32,
+    },
+    MysteryTraderArrived {
+        trader_id: TraderId,
+        x: f32,
+        y: f32,
+        dest_x: f32,
+        dest_y: f32,
+        warp: u8,
+        min_minerals: u32,
+    },
+    MysteryTraderTrade {
+        fleet_name: String,
+        minerals_given: u32,
+        unlocked_part: Option<ComponentId>,
+        tech_boosts: Vec<(TechField, u8)>,
+    },
+    MysteryTraderDeparted {
+        trader_id: TraderId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1825,6 +1970,18 @@ pub struct UniverseState {
     pub salvage: BTreeMap<SalvageId, Salvage>,
     #[serde(default = "default_one")]
     pub next_salvage_id: SalvageId,
+    #[serde(default)]
+    pub enable_wormholes: bool,
+    #[serde(default)]
+    pub wormholes: BTreeMap<WormholeId, Wormhole>,
+    #[serde(default = "default_one")]
+    pub next_wormhole_id: WormholeId,
+    #[serde(default)]
+    pub enable_mystery_trader: bool,
+    #[serde(default)]
+    pub mystery_traders: BTreeMap<TraderId, MysteryTrader>,
+    #[serde(default = "default_one")]
+    pub next_trader_id: TraderId,
     pub replays: Vec<BattleReplay>,
     pub turn_logs: BTreeMap<EmpireId, Vec<TurnEvent>>,
     #[serde(default)]
@@ -1932,6 +2089,14 @@ pub struct PlayerView {
     pub visible_packets: Vec<MineralPacket>,
     #[serde(default)]
     pub visible_salvage: Vec<Salvage>,
+    #[serde(default)]
+    pub enable_wormholes: bool,
+    #[serde(default)]
+    pub visible_wormholes: Vec<WormholeEndpointView>,
+    #[serde(default)]
+    pub enable_mystery_trader: bool,
+    #[serde(default)]
+    pub mystery_traders: Vec<MysteryTraderView>,
     pub recent_replays: Vec<BattleReplay>,
     pub turn_log: Vec<RenderedTurnLogEntry>,
     #[serde(default)]

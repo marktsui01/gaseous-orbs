@@ -336,6 +336,8 @@ fn synthetic_default_empire(emp: &Empire) -> Empire {
         designs: Vec::new(),
         planet_intel: BTreeMap::new(),
         seen_designs: BTreeMap::new(),
+        known_wormhole_links: std::collections::BTreeSet::new(),
+        unlocked_mt_parts: std::collections::BTreeSet::new(),
     }
 }
 
@@ -2112,7 +2114,9 @@ pub fn best_known_enemy_starbase_for_planet(
         let mut alive: BTreeMap<u32, u32> = rep
             .initial_stacks
             .iter()
-            .filter(|s| is_hostile_empire(view, s.empire_id) && hull_spec(s.design.hull).is_starbase)
+            .filter(|s| {
+                is_hostile_empire(view, s.empire_id) && hull_spec(s.design.hull).is_starbase
+            })
             .map(|s| (s.stack_id, s.count))
             .collect();
         if alive.is_empty() {

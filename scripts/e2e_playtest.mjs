@@ -152,7 +152,7 @@ async function main() {
     const cat = await apiJson(baseUrl, "GET", "/api/catalog");
     assert.equal(cat.status, 200);
     assert.equal(cat.data.hulls.length, 36);
-    assert.equal(cat.data.components.length, 153);
+    assert.equal(cat.data.components.length, 158);
     assert(cat.data.defense_cost.resources > 0, "expected defense_cost in catalog");
     assert.equal(cat.data.planet_scanner_cost.resources, 50);
     assert.equal(Object.keys(cat.data.packet_costs).length, 4);

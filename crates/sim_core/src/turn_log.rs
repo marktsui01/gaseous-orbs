@@ -105,7 +105,12 @@ pub fn event_category(event: &TurnEvent) -> TurnEventCategory {
         | TurnEvent::ResearchComplete { .. }
         | TurnEvent::MinefieldDetonated { .. }
         | TurnEvent::MinefieldSweptByUs { .. }
-        | TurnEvent::SalvageLoaded { .. } => TurnEventCategory::Info,
+        | TurnEvent::SalvageLoaded { .. }
+        | TurnEvent::WormholeJump { .. }
+        | TurnEvent::MysteryTraderArrived { .. }
+        | TurnEvent::MysteryTraderDeparted { .. } => TurnEventCategory::Info,
+        TurnEvent::WormholeCollapsed { .. } => TurnEventCategory::Warning,
+        TurnEvent::MysteryTraderTrade { .. } => TurnEventCategory::Success,
     }
 }
 
@@ -114,23 +119,37 @@ pub fn event_target(
     viewer_empire_id: EmpireId,
     event: &TurnEvent,
 ) -> Option<TurnEventTarget> {
-    match *event {
-        TurnEvent::ResearchComplete { .. } => Some(TurnEventTarget::Tech),
+    match event {
+        TurnEvent::ResearchComplete { .. } | TurnEvent::MysteryTraderTrade { .. } => {
+            Some(TurnEventTarget::Tech)
+        }
         TurnEvent::MinefieldHitOwnFleet { fleet_id, x, y, .. }
         | TurnEvent::FleetScrappedInSpace { fleet_id, x, y, .. }
         | TurnEvent::SalvageLoaded { fleet_id, x, y, .. } => {
-            live_owned_fleet_target(universe, viewer_empire_id, fleet_id)
-                .or(Some(TurnEventTarget::Coords { x, y }))
+            live_owned_fleet_target(universe, viewer_empire_id, *fleet_id)
+                .or(Some(TurnEventTarget::Coords { x: *x, y: *y }))
         }
+        TurnEvent::WormholeJump {
+            fleet_id,
+            to_x,
+            to_y,
+            ..
+        } => live_owned_fleet_target(universe, viewer_empire_id, *fleet_id)
+            .or(Some(TurnEventTarget::Coords { x: *to_x, y: *to_y })),
         TurnEvent::MinefieldStruckEnemy { x, y, .. }
         | TurnEvent::MinefieldDetonated { x, y, .. }
         | TurnEvent::MinefieldSweptByUs { x, y, .. }
-        | TurnEvent::MinefieldSweptByEnemy { x, y, .. } => Some(TurnEventTarget::Coords { x, y }),
+        | TurnEvent::MinefieldSweptByEnemy { x, y, .. }
+        | TurnEvent::WormholeCollapsed { x, y }
+        | TurnEvent::MysteryTraderArrived { x, y, .. } => {
+            Some(TurnEventTarget::Coords { x: *x, y: *y })
+        }
+        TurnEvent::MysteryTraderDeparted { .. } => None,
         TurnEvent::BattleSummary {
             planet_id, x, y, ..
         } => planet_id
             .map(TurnEventTarget::Planet)
-            .or(Some(TurnEventTarget::Coords { x, y })),
+            .or(Some(TurnEventTarget::Coords { x: *x, y: *y })),
         TurnEvent::PatrolScrambled { fleet_id, .. }
         | TurnEvent::InterceptLostTarget { fleet_id, .. }
         | TurnEvent::CheapEngineStalled { fleet_id }
@@ -139,27 +158,28 @@ pub fn event_target(
         | TurnEvent::StealCargoMissingScanner { fleet_id }
         | TurnEvent::MineLayFailed { fleet_id, .. }
         | TurnEvent::MinefieldDetonationHitOwnFleet { fleet_id, .. } => {
-            live_owned_fleet_target(universe, viewer_empire_id, fleet_id)
+            live_owned_fleet_target(universe, viewer_empire_id, *fleet_id)
         }
         TurnEvent::StargateJumped {
             fleet_id,
             dest_planet_id,
             ..
-        } => live_owned_fleet_target(universe, viewer_empire_id, fleet_id)
-            .or(Some(TurnEventTarget::Planet(dest_planet_id))),
+        } => live_owned_fleet_target(universe, viewer_empire_id, *fleet_id)
+            .or(Some(TurnEventTarget::Planet(*dest_planet_id))),
         TurnEvent::StargateFailed {
             fleet_id,
             origin_planet_id,
             reason,
-        } => live_owned_fleet_target(universe, viewer_empire_id, fleet_id).or_else(|| {
-            match reason {
+        } => {
+            live_owned_fleet_target(universe, viewer_empire_id, *fleet_id).or_else(|| match *reason
+            {
                 StargateFailureReason::RangeExceeded { dest_planet_id, .. }
                 | StargateFailureReason::CrushedByOverload { dest_planet_id } => {
                     Some(TurnEventTarget::Planet(dest_planet_id))
                 }
                 _ => origin_planet_id.map(TurnEventTarget::Planet),
-            }
-        }),
+            })
+        }
         TurnEvent::FleetScrappedAtPlanet {
             fleet_id,
             planet_id,
@@ -191,8 +211,8 @@ pub fn event_target(
             fleet_id,
             planet_id,
             ..
-        } => live_owned_fleet_target(universe, viewer_empire_id, fleet_id)
-            .or(Some(TurnEventTarget::Planet(planet_id))),
+        } => live_owned_fleet_target(universe, viewer_empire_id, *fleet_id)
+            .or(Some(TurnEventTarget::Planet(*planet_id))),
         TurnEvent::ArSurfaceTroopsPerished {
             fleet_id,
             planet_id,
@@ -204,7 +224,7 @@ pub fn event_target(
             ..
         } => fleet_id
             .and_then(|fid| live_owned_fleet_target(universe, viewer_empire_id, fid))
-            .or(Some(TurnEventTarget::Planet(planet_id))),
+            .or(Some(TurnEventTarget::Planet(*planet_id))),
         TurnEvent::CargoOrderFailed {
             fleet_id,
             planet_id,
@@ -224,7 +244,7 @@ pub fn event_target(
             fleet_id,
             planet_id,
             ..
-        } => live_owned_fleet_target(universe, viewer_empire_id, fleet_id)
+        } => live_owned_fleet_target(universe, viewer_empire_id, *fleet_id)
             .or_else(|| planet_id.map(TurnEventTarget::Planet)),
         TurnEvent::PlanetSurveyed { planet_id, .. }
         | TurnEvent::PacketCaught { planet_id, .. }
@@ -242,13 +262,13 @@ pub fn event_target(
         | TurnEvent::ColonyPerishedHostileEnv { planet_id, .. }
         | TurnEvent::ScannerCompleted { planet_id }
         | TurnEvent::StarbaseCompleted { planet_id, .. } => {
-            Some(TurnEventTarget::Planet(planet_id))
+            Some(TurnEventTarget::Planet(*planet_id))
         }
     }
 }
 
 pub fn event_has_finite_coords(event: &TurnEvent) -> bool {
-    match *event {
+    match event {
         TurnEvent::MinefieldHitOwnFleet { x, y, .. }
         | TurnEvent::MinefieldStruckEnemy { x, y, .. }
         | TurnEvent::BattleSummary { x, y, .. }
@@ -256,7 +276,22 @@ pub fn event_has_finite_coords(event: &TurnEvent) -> bool {
         | TurnEvent::MinefieldDetonated { x, y, .. }
         | TurnEvent::MinefieldSweptByUs { x, y, .. }
         | TurnEvent::MinefieldSweptByEnemy { x, y, .. }
-        | TurnEvent::SalvageLoaded { x, y, .. } => x.is_finite() && y.is_finite(),
+        | TurnEvent::SalvageLoaded { x, y, .. }
+        | TurnEvent::WormholeCollapsed { x, y } => x.is_finite() && y.is_finite(),
+        TurnEvent::WormholeJump {
+            from_x,
+            from_y,
+            to_x,
+            to_y,
+            ..
+        } => from_x.is_finite() && from_y.is_finite() && to_x.is_finite() && to_y.is_finite(),
+        TurnEvent::MysteryTraderArrived {
+            x,
+            y,
+            dest_x,
+            dest_y,
+            ..
+        } => x.is_finite() && y.is_finite() && dest_x.is_finite() && dest_y.is_finite(),
         _ => true,
     }
 }
@@ -1009,6 +1044,65 @@ pub fn format_turn_event(
             x,
             y
         ),
+        TurnEvent::WormholeJump {
+            fleet_id,
+            from_x,
+            from_y,
+            to_x,
+            to_y,
+        } => format!(
+            "{} jumped through a wormhole from ({:.0}, {:.0}) to ({:.0}, {:.0})!",
+            fleet_name(universe, fleet_id),
+            from_x,
+            from_y,
+            to_x,
+            to_y
+        ),
+        TurnEvent::WormholeCollapsed { x, y } => format!(
+            "A known wormhole near ({:.0}, {:.0}) collapsed into subspace!",
+            x, y
+        ),
+        TurnEvent::MysteryTraderArrived {
+            x,
+            y,
+            dest_x,
+            dest_y,
+            warp,
+            min_minerals,
+            ..
+        } => format!(
+            "The Mystery Trader entered the galaxy at ({:.0}, {:.0}) heading for ({:.0}, {:.0}) at Warp {} (trade ≥{} kT minerals).",
+            x, y, dest_x, dest_y, warp, min_minerals
+        ),
+        TurnEvent::MysteryTraderTrade {
+            ref fleet_name,
+            minerals_given,
+            unlocked_part,
+            ref tech_boosts,
+        } => {
+            let mut rewards = Vec::new();
+            if let Some(cid) = unlocked_part {
+                rewards.push(format!(
+                    "unlocked {}",
+                    crate::rules::component_spec(cid).name
+                ));
+            }
+            for (field, lvl) in tech_boosts {
+                rewards.push(format!("{:?} -> Lv {}", field, lvl));
+            }
+            let reward_txt = if rewards.is_empty() {
+                "a mysterious blessing".to_string()
+            } else {
+                rewards.join(", ")
+            };
+            format!(
+                "The Mystery Trader absorbed {} ({} kT minerals) and rewarded your empire: {}!",
+                fleet_name, minerals_given, reward_txt
+            )
+        }
+        TurnEvent::MysteryTraderDeparted { .. } => {
+            "The Mystery Trader has departed the galaxy.".to_string()
+        }
     }
 }
 

@@ -9,6 +9,7 @@ use crate::spatial::SpatialGrid;
 use crate::state::{
     DesignId, Empire, EmpireId, Fleet, FleetId, Lrt, Minefield, PlanetId, PlanetIntel,
     PlanetReportView, PlayerView, Prt, ScannedFleet, ShipDesign, UniverseState,
+    WormholeEndpointView, WormholeSide,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -781,18 +782,74 @@ pub fn build_player_view(universe: &UniverseState, empire_id: EmpireId) -> Optio
         .filter(|s| {
             s.minerals.total() > 0
                 && (colocated_coords.contains(&coord_key(s.x, s.y))
-                    || idx
-                        .grid
-                        .any_within(s.x, s.y, idx.max_reach, |_, _, src| {
-                            if src.from_minefield {
-                                return false;
-                            }
-                            let d2 = (s.x - src.x).powi(2) + (s.y - src.y).powi(2);
-                            (src.normal_range > 0.0 && d2 <= src.normal_range * src.normal_range)
-                                || (src.pen_range > 0.0 && d2 <= src.pen_range * src.pen_range)
-                        }))
+                    || idx.grid.any_within(s.x, s.y, idx.max_reach, |_, _, src| {
+                        if src.from_minefield {
+                            return false;
+                        }
+                        let d2 = (s.x - src.x).powi(2) + (s.y - src.y).powi(2);
+                        (src.normal_range > 0.0 && d2 <= src.normal_range * src.normal_range)
+                            || (src.pen_range > 0.0 && d2 <= src.pen_range * src.pen_range)
+                    }))
         })
         .cloned()
+        .collect();
+
+    let team_known_wh: BTreeSet<crate::state::WormholeId> = universe
+        .empires
+        .iter()
+        .filter(|(&eid, _)| same_team(universe, empire_id, eid))
+        .flat_map(|(_, emp)| emp.known_wormhole_links.iter().copied())
+        .collect();
+    let point_in_scan = |x: f32, y: f32| -> bool {
+        colocated_coords.contains(&coord_key(x, y))
+            || idx.grid.any_within(x, y, idx.max_reach, |_, _, src| {
+                if src.from_minefield {
+                    return false;
+                }
+                let d2 = (x - src.x).powi(2) + (y - src.y).powi(2);
+                (src.normal_range > 0.0 && d2 <= src.normal_range * src.normal_range)
+                    || (src.pen_range > 0.0 && d2 <= src.pen_range * src.pen_range)
+            })
+    };
+    let mut visible_wormholes = Vec::new();
+    for wh in universe.wormholes.values() {
+        let linked = team_known_wh.contains(&wh.id);
+        if point_in_scan(wh.ax, wh.ay) || linked {
+            visible_wormholes.push(WormholeEndpointView {
+                wormhole_id: wh.id,
+                side: WormholeSide::A,
+                x: wh.ax,
+                y: wh.ay,
+                stability: wh.stability,
+                dest_x: if linked { Some(wh.bx) } else { None },
+                dest_y: if linked { Some(wh.by) } else { None },
+            });
+        }
+        if point_in_scan(wh.bx, wh.by) || linked {
+            visible_wormholes.push(WormholeEndpointView {
+                wormhole_id: wh.id,
+                side: WormholeSide::B,
+                x: wh.bx,
+                y: wh.by,
+                stability: wh.stability,
+                dest_x: if linked { Some(wh.ax) } else { None },
+                dest_y: if linked { Some(wh.ay) } else { None },
+            });
+        }
+    }
+    let mystery_traders = universe
+        .mystery_traders
+        .values()
+        .map(|tr| crate::state::MysteryTraderView {
+            id: tr.id,
+            x: tr.x,
+            y: tr.y,
+            dest_x: tr.dest_x,
+            dest_y: tr.dest_y,
+            warp: tr.warp,
+            min_minerals: tr.min_minerals,
+            you_traded: tr.visited_empires.contains(&empire_id),
+        })
         .collect();
 
     let mut replay_index_map: BTreeMap<usize, usize> = BTreeMap::new();
@@ -878,6 +935,10 @@ pub fn build_player_view(universe: &UniverseState, empire_id: EmpireId) -> Optio
         visible_minefields,
         visible_packets,
         visible_salvage,
+        enable_wormholes: universe.enable_wormholes,
+        visible_wormholes,
+        enable_mystery_trader: universe.enable_mystery_trader,
+        mystery_traders,
         recent_replays,
         turn_log,
         log_history,
@@ -892,7 +953,13 @@ pub fn build_omniscient_view(
         .empires
         .get(&focus_empire_id)
         .map(|e| (focus_empire_id, e.clone()))
-        .or_else(|| universe.empires.iter().next().map(|(&id, e)| (id, e.clone())))?;
+        .or_else(|| {
+            universe
+                .empires
+                .iter()
+                .next()
+                .map(|(&id, e)| (id, e.clone()))
+        })?;
 
     let planet_reports = universe
         .planets
@@ -948,9 +1015,8 @@ pub fn build_omniscient_view(
                 continue;
             }
             if let Some(d) = owner_emp.designs.iter().find(|d| d.id == did) {
-                est_mass += compute_design_stats_for_race(d, &owner_emp.tech, &owner_emp.race)
-                    .mass
-                    * cnt;
+                est_mass +=
+                    compute_design_stats_for_race(d, &owner_emp.tech, &owner_emp.race).mass * cnt;
                 ships_by_design.push((d.clone(), cnt));
             }
         }
@@ -986,6 +1052,41 @@ pub fn build_omniscient_view(
         .values()
         .filter(|s| s.minerals.total() > 0)
         .cloned()
+        .collect();
+    let mut visible_wormholes = Vec::new();
+    for wh in universe.wormholes.values() {
+        visible_wormholes.push(WormholeEndpointView {
+            wormhole_id: wh.id,
+            side: WormholeSide::A,
+            x: wh.ax,
+            y: wh.ay,
+            stability: wh.stability,
+            dest_x: Some(wh.bx),
+            dest_y: Some(wh.by),
+        });
+        visible_wormholes.push(WormholeEndpointView {
+            wormhole_id: wh.id,
+            side: WormholeSide::B,
+            x: wh.bx,
+            y: wh.by,
+            stability: wh.stability,
+            dest_x: Some(wh.ax),
+            dest_y: Some(wh.ay),
+        });
+    }
+    let mystery_traders = universe
+        .mystery_traders
+        .values()
+        .map(|tr| crate::state::MysteryTraderView {
+            id: tr.id,
+            x: tr.x,
+            y: tr.y,
+            dest_x: tr.dest_x,
+            dest_y: tr.dest_y,
+            warp: tr.warp,
+            min_minerals: tr.min_minerals,
+            you_traded: tr.visited_empires.contains(&resolved_focus_id),
+        })
         .collect();
     let recent_replays = universe.replays.clone();
     let identity_replay_map: BTreeMap<usize, usize> =
@@ -1046,6 +1147,10 @@ pub fn build_omniscient_view(
         visible_minefields,
         visible_packets,
         visible_salvage,
+        enable_wormholes: universe.enable_wormholes,
+        visible_wormholes,
+        enable_mystery_trader: universe.enable_mystery_trader,
+        mystery_traders,
         recent_replays,
         turn_log,
         log_history,
@@ -1932,7 +2037,12 @@ mod tests {
     fn visible_salvage_respects_scanner_range_and_colocation() {
         use crate::state::{Minerals, Salvage};
         let mut g = generate_galaxy(55, 18, 2);
-        let home = g.planets.iter().find(|p| p.owner == Some(1)).unwrap().clone();
+        let home = g
+            .planets
+            .iter()
+            .find(|p| p.owner == Some(1))
+            .unwrap()
+            .clone();
         // Close salvage (within scanner range of homeworld)
         g.salvage.insert(
             701,
@@ -1944,8 +2054,16 @@ mod tests {
             },
         );
         // Far salvage (outside scanner range)
-        let far_x = if home.x > g.width * 0.5 { 2.0 } else { g.width - 2.0 };
-        let far_y = if home.y > g.height * 0.5 { 2.0 } else { g.height - 2.0 };
+        let far_x = if home.x > g.width * 0.5 {
+            2.0
+        } else {
+            g.width - 2.0
+        };
+        let far_y = if home.y > g.height * 0.5 {
+            2.0
+        } else {
+            g.height - 2.0
+        };
         g.salvage.insert(
             702,
             Salvage {
@@ -2059,7 +2177,10 @@ mod tests {
         assert!(omni.owned_planets.is_empty());
         assert!(omni.owned_fleets.is_empty());
         assert_eq!(omni.planet_reports.len(), g.planets.len());
-        assert!(omni.planet_reports.iter().all(|r| r.in_scanner_range && r.intel.is_some()));
+        assert!(omni
+            .planet_reports
+            .iter()
+            .all(|r| r.in_scanner_range && r.intel.is_some()));
 
         let p2_rep = omni
             .planet_reports
@@ -2072,7 +2193,11 @@ mod tests {
         assert_eq!(p2_intel.last_seen_year, g.year);
         assert!(p2_rep.max_pop.is_some());
 
-        let sf = omni.scanned_fleets.iter().find(|f| f.id == cloaked_id).unwrap();
+        let sf = omni
+            .scanned_fleets
+            .iter()
+            .find(|f| f.id == cloaked_id)
+            .unwrap();
         assert_eq!(sf.owner, 2);
         assert_eq!(sf.total_ships, 3);
         assert!(!sf.ships_by_design.is_empty());

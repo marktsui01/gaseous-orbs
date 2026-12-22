@@ -20,8 +20,8 @@ use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 use sim_ai::ai;
 use sim_core::galaxy::{
-    generate_galaxy_full, generate_galaxy_with_custom_races, planet_count_for, UniverseDensity,
-    UniverseSize,
+    generate_galaxy_full, generate_galaxy_with_custom_races, planet_count_for,
+    seed_initial_wormholes, UniverseDensity, UniverseSize,
 };
 use sim_core::planet_names::PlanetNameTheme;
 use sim_core::rules::{
@@ -30,8 +30,9 @@ use sim_core::rules::{
     evaluate_race_points, hull_trait_req, is_hostile, next_terraform_step, packet_cost,
     packet_cost_for_race, planet_gross_resources, race_preset, same_team,
     starbase_upgrade_cost_for_race, team_of, tech_level_cost_for_race,
-    validate_design_strict_for_race, ComponentSpec, HullSpec, RacePointsBreakdown, TraitReq,
-    ALCHEMY_COST, DEFENSE_COST, FACTORY_COST, MINE_COST, PLANET_SCANNER_COST, TERRAFORM_COST,
+    validate_design_strict_for_empire, ComponentSpec, HullSpec, RacePointsBreakdown, TraitReq,
+    ALCHEMY_COST, DEFENSE_COST, FACTORY_COST, MINE_COST, MYSTERY_TRADER_COMPONENTS,
+    PLANET_SCANNER_COST, TERRAFORM_COST,
 };
 use sim_core::scenarios::{all_scenario_metas, build_scenario, ScenarioMeta};
 use sim_core::state::{
@@ -155,6 +156,7 @@ struct CatalogResponse {
     alchemy_cost: Cost,
     packet_costs: BTreeMap<&'static str, Cost>,
     tech_fields: [TechField; 6],
+    mystery_trader_components: &'static [ComponentId],
 }
 
 #[derive(Deserialize)]
@@ -254,6 +256,10 @@ pub struct CreateGameRequest {
     pub public_scores: Option<bool>,
     #[serde(default)]
     pub public_spectate: Option<bool>,
+    #[serde(default)]
+    pub enable_wormholes: Option<bool>,
+    #[serde(default)]
+    pub enable_mystery_trader: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -416,6 +422,10 @@ pub struct CreateLobbyRequest {
     #[serde(default)]
     pub public_spectate: Option<bool>,
     #[serde(default)]
+    pub enable_wormholes: Option<bool>,
+    #[serde(default)]
+    pub enable_mystery_trader: Option<bool>,
+    #[serde(default)]
     pub num_humans: Option<usize>,
     #[serde(default)]
     pub num_empires: Option<usize>,
@@ -451,6 +461,10 @@ pub struct UpdateLobbyConfigRequest {
     pub public_scores: Option<bool>,
     #[serde(default)]
     pub public_spectate: Option<bool>,
+    #[serde(default)]
+    pub enable_wormholes: Option<bool>,
+    #[serde(default)]
+    pub enable_mystery_trader: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -698,7 +712,10 @@ pub fn build_router(db: Arc<Db>, web_dir: impl Into<PathBuf>) -> Router {
             get(get_public_score_history_handler),
         )
         .route("/api/games/:id/lobby", get(get_lobby_handler))
-        .route("/api/games/:id/lobby/config", put(update_lobby_config_handler))
+        .route(
+            "/api/games/:id/lobby/config",
+            put(update_lobby_config_handler),
+        )
         .route("/api/games/:id/lobby/seat", put(update_lobby_seat_handler))
         .route("/api/games/:id/lobby/leave", post(leave_lobby_handler))
         .route(
@@ -1008,13 +1025,7 @@ fn build_spectator_state_response(
         return Ok(resp);
     }
 
-    let focus_eid = stored
-        .universe
-        .empires
-        .keys()
-        .next()
-        .copied()
-        .unwrap_or(1);
+    let focus_eid = stored.universe.empires.keys().next().copied().unwrap_or(1);
     let view = build_omniscient_view(&stored.universe, focus_eid).ok_or_else(|| {
         ApiError(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1032,10 +1043,7 @@ fn build_spectator_state_response(
     for (&eid, emp) in &stored.universe.empires {
         let mut dmap = BTreeMap::new();
         for d in &emp.designs {
-            dmap.insert(
-                d.id,
-                compute_design_stats_for_race(d, &emp.tech, &emp.race),
-            );
+            dmap.insert(d.id, compute_design_stats_for_race(d, &emp.tech, &emp.race));
         }
         design_stats_by_empire.insert(eid, dmap);
 
@@ -1177,7 +1185,10 @@ fn parse_pov_empire(
     if raw.eq_ignore_ascii_case("omniscient") || raw.eq_ignore_ascii_case("all") {
         return Ok(None);
     }
-    if let Some(num) = raw.strip_prefix("empire:").or_else(|| raw.strip_prefix("Empire:")) {
+    if let Some(num) = raw
+        .strip_prefix("empire:")
+        .or_else(|| raw.strip_prefix("Empire:"))
+    {
         let eid: EmpireId = num
             .parse()
             .map_err(|_| ApiError(StatusCode::BAD_REQUEST, format!("Invalid pov '{}'", raw)))?;
@@ -1433,7 +1444,11 @@ fn validate_orders_strings(orders: &EmpireOrders) -> Result<(), ApiError> {
             ..
         } = op
         {
-            validate_optional_single_line(Some(name.as_str()), "Fleet name", MAX_ENTITY_NAME_CHARS)?;
+            validate_optional_single_line(
+                Some(name.as_str()),
+                "Fleet name",
+                MAX_ENTITY_NAME_CHARS,
+            )?;
         }
     }
     for d in &orders.new_designs {
@@ -1498,6 +1513,7 @@ async fn catalog() -> Json<CatalogResponse> {
         alchemy_cost: ALCHEMY_COST,
         packet_costs,
         tech_fields: TechField::ALL,
+        mystery_trader_components: &MYSTERY_TRADER_COMPONENTS,
     })
 }
 
@@ -1571,12 +1587,9 @@ async fn create_from_scenario(
             format!("Scenario '{}' not found", req.scenario_id),
         )
     })?;
-    let game_name = validate_optional_single_line(
-        req.name.as_deref(),
-        "Game name",
-        MAX_GAME_NAME_CHARS,
-    )?
-    .unwrap_or_else(|| built.meta.name.to_string());
+    let game_name =
+        validate_optional_single_line(req.name.as_deref(), "Game name", MAX_GAME_NAME_CHARS)?
+            .unwrap_or_else(|| built.meta.name.to_string());
 
     let public_spectate = req.public_spectate.unwrap_or(true);
     let (game_id, timeline) = state
@@ -1708,12 +1721,9 @@ async fn create_game(
         .num_planets
         .unwrap_or_else(|| planet_count_for(size_preset, density_preset))
         .clamp(12, 1000);
-    let name = validate_optional_single_line(
-        req.name.as_deref(),
-        "Game name",
-        MAX_GAME_NAME_CHARS,
-    )?
-    .unwrap_or_else(|| format!("Sector {}", seed % 10_000));
+    let name =
+        validate_optional_single_line(req.name.as_deref(), "Game name", MAX_GAME_NAME_CHARS)?
+            .unwrap_or_else(|| format!("Sector {}", seed % 10_000));
 
     let human_empire_id: EmpireId = 1;
     let ai_difficulty = match req
@@ -1770,6 +1780,11 @@ async fn create_game(
         }
     }
     universe.public_scores = req.public_scores.unwrap_or(true);
+    universe.enable_wormholes = req.enable_wormholes.unwrap_or(false);
+    universe.enable_mystery_trader = req.enable_mystery_trader.unwrap_or(false);
+    if universe.enable_wormholes {
+        seed_initial_wormholes(&mut universe);
+    }
     let staged_orders = EmpireOrders::default();
 
     let db = state.db.clone();
@@ -1918,6 +1933,8 @@ fn parse_lobby_map_params(req: &CreateLobbyRequest) -> Result<LobbyConfig, ApiEr
         height: h,
         public_scores: req.public_scores.unwrap_or(true),
         public_spectate: req.public_spectate.unwrap_or(true),
+        enable_wormholes: req.enable_wormholes.unwrap_or(false),
+        enable_mystery_trader: req.enable_mystery_trader.unwrap_or(false),
     })
 }
 
@@ -1971,8 +1988,7 @@ async fn create_lobby_handler(
                     if eid == 1 { host_race.clone() } else { None },
                 )
             } else {
-                let (_, cheese, label) =
-                    parse_lobby_ai_strategy_opt(sp.ai_difficulty.as_deref())?;
+                let (_, cheese, label) = parse_lobby_ai_strategy_opt(sp.ai_difficulty.as_deref())?;
                 let parsed_race = match sp.ai_race_prt.as_deref() {
                     Some(raw) => parse_ai_race_prt_opt(raw)?,
                     None => None,
@@ -2005,7 +2021,10 @@ async fn create_lobby_handler(
     } else {
         let num_humans = req.num_humans.unwrap_or(1).clamp(1, 16);
         let min_empires = num_humans.max(2);
-        let num_empires = req.num_empires.unwrap_or(min_empires).clamp(min_empires, 16);
+        let num_empires = req
+            .num_empires
+            .unwrap_or(min_empires)
+            .clamp(min_empires, 16);
         (1..=num_empires)
             .map(|idx| {
                 let eid = idx as EmpireId;
@@ -2025,18 +2044,15 @@ async fn create_lobby_handler(
 
     let human_total = seats.iter().filter(|s| s.is_human).count();
     let invite_code = generate_invite_code();
-    let name = validate_optional_single_line(
-        req.name.as_deref(),
-        "Game name",
-        MAX_GAME_NAME_CHARS,
-    )?
-    .unwrap_or_else(|| {
-        if human_total >= 2 {
-            format!("MP Sector {}", &invite_code[..4])
-        } else {
-            format!("Custom Sector {}", &invite_code[..4])
-        }
-    });
+    let name =
+        validate_optional_single_line(req.name.as_deref(), "Game name", MAX_GAME_NAME_CHARS)?
+            .unwrap_or_else(|| {
+                if human_total >= 2 {
+                    format!("MP Sector {}", &invite_code[..4])
+                } else {
+                    format!("Custom Sector {}", &invite_code[..4])
+                }
+            });
 
     let lobby = state
         .db
@@ -2307,13 +2323,16 @@ async fn update_lobby_config_handler(
     };
     let public_scores = req.public_scores.unwrap_or(lobby.config.public_scores);
     let public_spectate = req.public_spectate.unwrap_or(lobby.config.public_spectate);
+    let enable_wormholes = req
+        .enable_wormholes
+        .unwrap_or(lobby.config.enable_wormholes);
+    let enable_mystery_trader = req
+        .enable_mystery_trader
+        .unwrap_or(lobby.config.enable_mystery_trader);
 
-    let next_name = validate_optional_single_line(
-        req.name.as_deref(),
-        "Game name",
-        MAX_GAME_NAME_CHARS,
-    )?
-    .unwrap_or_else(|| lobby.name.clone());
+    let next_name =
+        validate_optional_single_line(req.name.as_deref(), "Game name", MAX_GAME_NAME_CHARS)?
+            .unwrap_or_else(|| lobby.name.clone());
     let next_config = LobbyConfig {
         seed,
         universe_size: size_str.to_string(),
@@ -2324,6 +2343,8 @@ async fn update_lobby_config_handler(
         height,
         public_scores,
         public_spectate,
+        enable_wormholes,
+        enable_mystery_trader,
     };
     let gameplay_changed = next_config.universe_size != lobby.config.universe_size
         || next_config.universe_density != lobby.config.universe_density
@@ -2332,7 +2353,9 @@ async fn update_lobby_config_handler(
         || (next_config.height - lobby.config.height).abs() > f32::EPSILON
         || next_config.seed != lobby.config.seed
         || next_config.public_scores != lobby.config.public_scores
-        || next_config.public_spectate != lobby.config.public_spectate;
+        || next_config.public_spectate != lobby.config.public_spectate
+        || next_config.enable_wormholes != lobby.config.enable_wormholes
+        || next_config.enable_mystery_trader != lobby.config.enable_mystery_trader;
 
     let updated = state
         .db
@@ -2496,7 +2519,12 @@ async fn start_lobby_handler(
         .iter()
         .copied()
         .filter(|p| !used_ai_prts.contains(p))
-        .chain(all_prts.iter().copied().filter(|p| used_ai_prts.contains(p)))
+        .chain(
+            all_prts
+                .iter()
+                .copied()
+                .filter(|p| used_ai_prts.contains(p)),
+        )
         .collect();
 
     let mut ai_num = 0usize;
@@ -2566,6 +2594,11 @@ async fn start_lobby_handler(
         }
     }
     universe.public_scores = public_scores;
+    universe.enable_wormholes = lobby.config.enable_wormholes;
+    universe.enable_mystery_trader = lobby.config.enable_mystery_trader;
+    if universe.enable_wormholes {
+        seed_initial_wormholes(&mut universe);
+    }
     sim_core::visibility::refresh_all_intel(&mut universe);
 
     let db = state.db.clone();
@@ -2705,7 +2738,7 @@ async fn preview_design(
             )
         })?;
 
-    match validate_design_strict_for_race(&design, &emp.tech, &emp.race) {
+    match validate_design_strict_for_empire(&design, emp) {
         Ok(()) => Ok(Json(PreviewDesignResponse {
             valid: true,
             error: None,
@@ -3188,7 +3221,7 @@ fn resolve_game_turn_sync(
                         )
                     })?;
                 for nd in &orders.new_designs {
-                    validate_design_strict_for_race(nd, &emp.tech, &emp.race)
+                    validate_design_strict_for_empire(nd, emp)
                         .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
                 }
             }
@@ -3786,12 +3819,9 @@ async fn import_game(
             format!("Unsupported save format '{}'", payload.format),
         ));
     }
-    let clean_name = validate_optional_single_line(
-        Some(&payload.name),
-        "Game name",
-        MAX_GAME_NAME_CHARS,
-    )?
-    .unwrap_or_else(|| "Imported Sector".to_string());
+    let clean_name =
+        validate_optional_single_line(Some(&payload.name), "Game name", MAX_GAME_NAME_CHARS)?
+            .unwrap_or_else(|| "Imported Sector".to_string());
     validate_orders_strings(&payload.staged_orders)?;
     validate_import_universe(&payload.universe, payload.human_empire_id)
         .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
@@ -3863,7 +3893,6 @@ async fn get_history(
         nodes,
     }))
 }
-
 
 async fn get_turn_replays(
     State(state): State<AppState>,
@@ -4132,20 +4161,12 @@ async fn rename_branch_handler(
     Path(game_id): Path<i64>,
     Json(req): Json<RenameBranchRequest>,
 ) -> Result<Json<HistoryResponse>, ApiError> {
-    let old_clean = validate_single_line_str(
-        &req.old_name,
-        "Branch name",
-        false,
-        MAX_BRANCH_NAME_CHARS,
-    )
-    .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
-    let new_clean = validate_single_line_str(
-        &req.new_name,
-        "Branch name",
-        false,
-        MAX_BRANCH_NAME_CHARS,
-    )
-    .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+    let old_clean =
+        validate_single_line_str(&req.old_name, "Branch name", false, MAX_BRANCH_NAME_CHARS)
+            .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+    let new_clean =
+        validate_single_line_str(&req.new_name, "Branch name", false, MAX_BRANCH_NAME_CHARS)
+            .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
     let _guard = state.lock_game(game_id).await;
     state
         .db

@@ -319,6 +319,10 @@ const els = {
   lobbyCfgSeed: document.getElementById("lobby-cfg-seed"),
   lobbyCfgPublicScores: document.getElementById("lobby-cfg-public-scores"),
   lobbyCfgPublicSpectate: document.getElementById("lobby-cfg-public-spectate"),
+  lobbyCfgWormholes: document.getElementById("lobby-cfg-wormholes"),
+  lobbyCfgMysteryTrader: document.getElementById("lobby-cfg-mystery-trader"),
+  newGameWormholes: document.getElementById("new-game-wormholes"),
+  newGameMysteryTrader: document.getElementById("new-game-mystery-trader"),
   lobbyTeamsSummary: document.getElementById("lobby-teams-summary"),
   btnLobbyAddHuman: document.getElementById("btn-lobby-add-human"),
   btnLobbyAddSeat: document.getElementById("btn-lobby-add-seat"),
@@ -772,8 +776,9 @@ function plotFleetWaypoint(fleetId, pt) {
     [];
   const maxWarp = fleetMaxWarp(state.gameState, fleet);
   // Suggest Colonize automatically only if fleet actually has a Colony / Orbital Construction pod
-  let defaultTask = "None";
+  let defaultTask = pt.task ?? "None";
   if (
+    pt.task == null &&
     pt.target_fleet_id == null &&
     pt.planet_id != null &&
     fleet.cargo_colonists > 0 &&
@@ -3258,7 +3263,11 @@ function formatLobbyMapSummary(cfg) {
   const seed = cfg.seed != null ? `Seed ${cfg.seed}` : "Random seed";
   const scores = cfg.public_scores !== false ? "Public Scores" : "Private Scores";
   const spec = cfg.public_spectate !== false ? "Public Spectate" : "Private Spectate";
-  return `${sz} (${dims}) • ${den} • ${cfg.num_planets} planets • ${theme} • ${seed} • ${scores} • ${spec}`;
+  const extras = [];
+  if (cfg.enable_wormholes) extras.push("Wormholes");
+  if (cfg.enable_mystery_trader) extras.push("Mystery Trader");
+  const extraTxt = extras.length ? ` • ${extras.join(" + ")}` : "";
+  return `${sz} (${dims}) • ${den} • ${cfg.num_planets} planets • ${theme} • ${seed} • ${scores} • ${spec}${extraTxt}`;
 }
 
 function syncLobbyMapInputsFromState(lobby, { force = false } = {}) {
@@ -3275,6 +3284,8 @@ function syncLobbyMapInputsFromState(lobby, { force = false } = {}) {
   if (els.lobbyCfgSeed) els.lobbyCfgSeed.value = cfg.seed != null ? String(cfg.seed) : "";
   if (els.lobbyCfgPublicScores) els.lobbyCfgPublicScores.checked = cfg.public_scores !== false;
   if (els.lobbyCfgPublicSpectate) els.lobbyCfgPublicSpectate.checked = cfg.public_spectate !== false;
+  if (els.lobbyCfgWormholes) els.lobbyCfgWormholes.checked = Boolean(cfg.enable_wormholes);
+  if (els.lobbyCfgMysteryTrader) els.lobbyCfgMysteryTrader.checked = Boolean(cfg.enable_mystery_trader);
 }
 
 function readLobbyMapPayloadFromDom() {
@@ -3292,6 +3303,8 @@ function readLobbyMapPayloadFromDom() {
   const seed = !clear_seed && Number.isFinite(parsedSeed) ? Math.max(0, Math.floor(parsedSeed)) : undefined;
   const public_scores = Boolean(els.lobbyCfgPublicScores?.checked);
   const public_spectate = Boolean(els.lobbyCfgPublicSpectate?.checked);
+  const enable_wormholes = Boolean(els.lobbyCfgWormholes?.checked);
+  const enable_mystery_trader = Boolean(els.lobbyCfgMysteryTrader?.checked);
   return {
     name: nameRaw || undefined,
     universe_size,
@@ -3302,6 +3315,8 @@ function readLobbyMapPayloadFromDom() {
     seed,
     public_scores,
     public_spectate,
+    enable_wormholes,
+    enable_mystery_trader,
   };
 }
 
@@ -3319,7 +3334,9 @@ function readLobbyMapPayloadIfChanged(lobby) {
     p.num_planets !== cfg.num_planets ||
     nextSeed !== (cfg.seed ?? null) ||
     p.public_scores !== (cfg.public_scores !== false) ||
-    p.public_spectate !== (cfg.public_spectate !== false);
+    p.public_spectate !== (cfg.public_spectate !== false) ||
+    p.enable_wormholes !== Boolean(cfg.enable_wormholes) ||
+    p.enable_mystery_trader !== Boolean(cfg.enable_mystery_trader);
   return changed ? p : null;
 }
 
@@ -3853,6 +3870,8 @@ function wireStaticControls() {
       const ai_difficulty = document.getElementById("new-game-ai-difficulty")?.value || "standard";
       const race = raceWizard.getRaceConfig() || undefined;
       const public_spectate = els.newGamePublicSpectate ? Boolean(els.newGamePublicSpectate.checked) : true;
+      const enable_wormholes = Boolean(els.newGameWormholes?.checked);
+      const enable_mystery_trader = Boolean(els.newGameMysteryTrader?.checked);
       try {
         try { await flushPendingOrders(); } catch {}
         const gs = await api.createGame({
@@ -3866,6 +3885,8 @@ function wireStaticControls() {
           ai_difficulty,
           race,
           public_spectate,
+          enable_wormholes,
+          enable_mystery_trader,
         });
         applyLoadedGame(gs, false);
         closeModal("modal-games");
@@ -4831,6 +4852,8 @@ function wireMpControls() {
       const ai_difficulty = document.getElementById("new-game-ai-difficulty")?.value || "standard";
       const race = raceWizard.getRaceConfig() || undefined;
       const public_spectate = els.newGamePublicSpectate ? Boolean(els.newGamePublicSpectate.checked) : true;
+      const enable_wormholes = Boolean(els.newGameWormholes?.checked);
+      const enable_mystery_trader = Boolean(els.newGameMysteryTrader?.checked);
       try {
         try { await flushPendingOrders(); } catch {}
         const lobby = await api.createLobby({
@@ -4845,6 +4868,8 @@ function wireMpControls() {
           ai_difficulty,
           race,
           public_spectate,
+          enable_wormholes,
+          enable_mystery_trader,
         });
         closeModal("modal-games");
         initializeLobbyModalState(lobby);
@@ -5003,6 +5028,8 @@ function wireMpControls() {
   els.lobbyCfgNameTheme?.addEventListener("change", () => saveLobbyConfigNow());
   els.lobbyCfgPublicScores?.addEventListener("change", () => saveLobbyConfigNow());
   els.lobbyCfgPublicSpectate?.addEventListener("change", () => saveLobbyConfigNow());
+  els.lobbyCfgWormholes?.addEventListener("change", () => saveLobbyConfigNow());
+  els.lobbyCfgMysteryTrader?.addEventListener("change", () => saveLobbyConfigNow());
   els.lobbyCfgName?.addEventListener("input", scheduleLobbyConfigSave);
   els.lobbyCfgName?.addEventListener("change", saveLobbyConfigNow);
   els.lobbyCfgPlanets?.addEventListener("input", scheduleLobbyConfigSave);

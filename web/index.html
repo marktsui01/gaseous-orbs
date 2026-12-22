@@ -383,10 +383,20 @@
                 </select>
               </label>
             </div>
-            <label class="rw-inline-check lobby-map-check" style="margin-bottom:8px;">
+            <label class="rw-inline-check lobby-map-check" style="margin-bottom:6px;">
               <input id="new-game-public-spectate" type="checkbox" checked />
               Allow Public Spectating (resolved turns visible to guests)
             </label>
+            <div class="row-actions" style="flex-wrap:wrap;gap:14px;margin-bottom:8px;">
+              <label class="rw-inline-check lobby-map-check" title="Spawn traversable, shifting wormhole pairs across the galaxy">
+                <input id="new-game-wormholes" type="checkbox" />
+                Enable Wormholes
+              </label>
+              <label class="rw-inline-check lobby-map-check" title="Periodically send a Mystery Trader across the galaxy to trade ≥5,000 kT minerals for exclusive parts and tech">
+                <input id="new-game-mystery-trader" type="checkbox" />
+                Enable Mystery Trader
+              </label>
+            </div>
             <div class="row-actions" style="flex-wrap:wrap;gap:8px;">
               <button id="btn-create-game" class="btn btn-primary">Launch New Game</button>
               <button id="btn-create-mp-lobby" class="btn btn-secondary" type="button" title="Configure custom solo or multiplayer seats, teams, AI races, and AI strategies">Custom Game / Multiplayer</button>
@@ -690,6 +700,16 @@
               <input id="lobby-cfg-public-spectate" type="checkbox" checked />
               Allow Public Spectating (resolved turns visible to guests)
             </label>
+            <div class="row-actions" style="flex-wrap:wrap;gap:14px;">
+              <label class="rw-inline-check lobby-map-check" title="Spawn traversable, shifting wormhole pairs across the galaxy">
+                <input id="lobby-cfg-wormholes" type="checkbox" />
+                Enable Wormholes
+              </label>
+              <label class="rw-inline-check lobby-map-check" title="Periodically send a Mystery Trader across the galaxy to trade ≥5,000 kT minerals for exclusive parts and tech">
+                <input id="lobby-cfg-mystery-trader" type="checkbox" />
+                Enable Mystery Trader
+              </label>
+            </div>
           </div>
         </div>
 

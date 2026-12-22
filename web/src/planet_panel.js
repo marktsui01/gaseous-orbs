@@ -77,6 +77,7 @@ const WAYPOINT_TASKS = [
   "Route",
   "RemoteMine",
   "Stargate",
+  "Wormhole",
   "StealCargo",
   "LayMines",
   "Patrol",
@@ -179,6 +180,7 @@ function taskMode(task) {
     if ("Transport" in task) return "Transport";
     if ("LoadMinerals" in task) return "__STRUCTURED__";
     if ("CargoTransfer" in task) return "__STRUCTURED__";
+    if ("InterceptTrader" in task) return "__STRUCTURED__";
   }
   return "None";
 }
@@ -1388,13 +1390,20 @@ function renderFleetTab(container, ctx, scannedFleet) {
               return `<option value="${w}" ${wp.warp === w ? "selected" : ""}>W${w}${tag}</option>`;
             })
             .join("");
-          const legacyLabel = curMode === "__STRUCTURED__"
-            ? wp.task?.LoadMinerals ? "LoadMinerals" : "CargoTransfer"
+          const structuredLabel = curMode === "__STRUCTURED__"
+            ? wp.task?.InterceptTrader
+              ? `Intercept Trader #${wp.task.InterceptTrader.trader_id}`
+              : wp.task?.LoadMinerals
+                ? "LoadMinerals (legacy)"
+                : "CargoTransfer (legacy)"
             : null;
+          const visibleTasks = WAYPOINT_TASKS.filter(
+            (t) => t !== "Wormhole" || view.enable_wormholes || curMode === "Wormhole"
+          );
           const taskOpts = (curMode === "__STRUCTURED__"
-            ? `<option value="__STRUCTURED__" selected>${legacyLabel} (legacy)</option>`
+            ? `<option value="__STRUCTURED__" selected>${structuredLabel}</option>`
             : "") +
-            WAYPOINT_TASKS.map(
+            visibleTasks.map(
               (t) => `<option value="${t}" ${curMode === t ? "selected" : ""}>${t === "Hold" ? "Guard / Hold" : t}</option>`
             ).join("");
 

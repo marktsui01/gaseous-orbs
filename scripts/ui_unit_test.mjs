@@ -240,7 +240,7 @@ async function main() {
     assert.equal(catResp.status, 200);
     const catalog = await catResp.json();
     assert.equal(catalog.hulls.length, 36);
-    assert.equal(catalog.components.length, 153);
+    assert.equal(catalog.components.length, 158);
     assert.equal(catalog.race_presets.length, 10);
     assert(catalog.hull_traits?.BattleCruiser?.req_prt === "Wm");
     assert(catalog.component_traits?.CrobySharmor?.req_prt === "Is");
@@ -2686,6 +2686,23 @@ async function main() {
       assert.equal(holdFlAfter.waypoints[0].task, "Hold");
       assert.equal(isFleetGuarding(afterHold, holdFlAfter), true);
       assert.equal(isFleetIdle(afterHold, holdFlAfter), false);
+
+      // Wormholes & Mystery Trader UI helpers + catalog checks
+      const catRes = await fetch(`${baseUrl}/api/catalog`);
+      assert.equal(catRes.status, 200);
+      const catJson = await catRes.json();
+      assert(Array.isArray(catJson.mystery_trader_components), "catalog must list mystery_trader_components");
+      assert.equal(catJson.mystery_trader_components.length, 5);
+      const whStatus = describeFleetMapStatus(afterHold, {
+        ...holdFlAfter,
+        waypoints: [{ x: holdFlAfter.x, y: holdFlAfter.y, warp: 5, task: "Wormhole" }],
+      });
+      assert.equal(whStatus.label, "Entering Wormhole");
+      const mtStatus = describeFleetMapStatus(afterHold, {
+        ...holdFlAfter,
+        waypoints: [{ x: 100, y: 100, warp: 5, task: { InterceptTrader: { trader_id: 1 } } }],
+      });
+      assert.equal(mtStatus.label, "Intercept Mystery Trader");
     }
   } finally {
     await stopServer(child);

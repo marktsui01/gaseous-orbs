@@ -7,13 +7,13 @@ use crate::spatial::SpatialGrid;
 use crate::state::{
     AiDifficulty, BattlePlan, DesignId, Empire, EmpireId, Environment, Fleet, HullId, Lrt,
     Minerals, NextResearchPolicy, Planet, PlanetId, Prt, RaceConfig, TechField, UniverseState,
-    Waypoint, WaypointTask,
+    Waypoint, WaypointTask, Wormhole, WormholeStability,
 };
 use rand::seq::SliceRandom;
 use rand::Rng;
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha8Rng;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -701,6 +701,8 @@ fn generate_galaxy_internal(
                 next_research: NextResearchPolicy::SameField,
                 planet_intel: BTreeMap::new(),
                 seen_designs: BTreeMap::new(),
+                known_wormhole_links: BTreeSet::new(),
+                unlocked_mt_parts: BTreeSet::new(),
             },
         );
     }
@@ -727,6 +729,12 @@ fn generate_galaxy_internal(
         next_packet_id: 1,
         salvage: BTreeMap::new(),
         next_salvage_id: 1,
+        enable_wormholes: false,
+        wormholes: BTreeMap::new(),
+        next_wormhole_id: 1,
+        enable_mystery_trader: false,
+        mystery_traders: BTreeMap::new(),
+        next_trader_id: 1,
         replays: Vec::new(),
         turn_logs: BTreeMap::new(),
         log_history: BTreeMap::new(),
@@ -737,6 +745,103 @@ fn generate_galaxy_internal(
     };
     crate::visibility::refresh_all_intel(&mut universe);
     universe
+}
+
+pub fn target_wormhole_count(width: f32, height: f32) -> usize {
+    let max_dim = width.max(height);
+    if max_dim <= 500.0 {
+        1
+    } else if max_dim <= 900.0 {
+        2
+    } else if max_dim <= 1300.0 {
+        3
+    } else if max_dim <= 1700.0 {
+        4
+    } else {
+        5
+    }
+}
+
+pub fn pick_wormhole_endpoint(
+    universe: &UniverseState,
+    rng: &mut ChaCha8Rng,
+    other: Option<(f32, f32)>,
+) -> (f32, f32) {
+    let margin = 35.0f32
+        .min(universe.width * 0.15)
+        .min(universe.height * 0.15);
+    let min_x = margin;
+    let max_x = (universe.width - margin).max(min_x + 1.0);
+    let min_y = margin;
+    let max_y = (universe.height - margin).max(min_y + 1.0);
+    let min_pair_sep = (universe.width.min(universe.height) * 0.25).max(80.0);
+
+    for _ in 0..80 {
+        let x = rng.gen_range(min_x..=max_x).round();
+        let y = rng.gen_range(min_y..=max_y).round();
+        if let Some((ox, oy)) = other {
+            if (x - ox).hypot(y - oy) < min_pair_sep {
+                continue;
+            }
+        }
+        let near_planet = universe
+            .planets
+            .iter()
+            .any(|p| (p.x - x).hypot(p.y - y) < 20.0);
+        if near_planet {
+            continue;
+        }
+        let near_wh = universe
+            .wormholes
+            .values()
+            .any(|w| (w.ax - x).hypot(w.ay - y) < 25.0 || (w.bx - x).hypot(w.by - y) < 25.0);
+        if near_wh {
+            continue;
+        }
+        return (x, y);
+    }
+    (
+        rng.gen_range(min_x..=max_x).round(),
+        rng.gen_range(min_y..=max_y).round(),
+    )
+}
+
+pub fn spawn_single_wormhole(universe: &mut UniverseState, rng: &mut ChaCha8Rng) {
+    let (ax, ay) = pick_wormhole_endpoint(universe, rng, None);
+    let (bx, by) = pick_wormhole_endpoint(universe, rng, Some((ax, ay)));
+    let roll = rng.gen_range(0u8..10);
+    let stability = match roll {
+        0..=2 => WormholeStability::RockSolid,
+        3..=5 => WormholeStability::Stable,
+        6..=7 => WormholeStability::MostlyStable,
+        _ => WormholeStability::Average,
+    };
+    let id = universe.next_wormhole_id;
+    universe.next_wormhole_id = universe.next_wormhole_id.saturating_add(1);
+    universe.wormholes.insert(
+        id,
+        Wormhole {
+            id,
+            ax,
+            ay,
+            bx,
+            by,
+            stability,
+            age: 0,
+        },
+    );
+}
+
+pub fn seed_initial_wormholes(universe: &mut UniverseState) {
+    if !universe.enable_wormholes || !universe.wormholes.is_empty() {
+        return;
+    }
+    let mut rng =
+        ChaCha8Rng::seed_from_u64(universe.seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x574F_524D);
+    let count = target_wormhole_count(universe.width, universe.height);
+    for _ in 0..count {
+        spawn_single_wormhole(universe, &mut rng);
+    }
 }
 
 #[cfg(test)]
