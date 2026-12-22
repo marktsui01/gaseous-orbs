@@ -6252,7 +6252,8 @@ fn resolve_planet_economies_and_research(
             let needed = tech_level_cost_for_race(field, cur + 1, emp.tech.total(), &emp.race);
             let have = *emp.research_progress.get(&field).unwrap_or(&0);
             if have >= needed {
-                emp.research_progress.insert(field, have - needed);
+                let overflow = have - needed;
+                emp.research_progress.insert(field, overflow);
                 emp.tech.set(field, cur + 1);
                 leveled = true;
                 logs.push((
@@ -6263,22 +6264,30 @@ fn resolve_planet_economies_and_research(
                     },
                 ));
                 if follow_policy {
-                    match emp.next_research {
-                        NextResearchPolicy::SameField => {}
+                    let next_field = match emp.next_research {
+                        NextResearchPolicy::SameField => field,
                         NextResearchPolicy::LowestField => {
-                            field = TechField::ALL
+                            let nf = TechField::ALL
                                 .iter()
                                 .copied()
                                 .min_by_key(|f| emp.tech.get(*f))
                                 .unwrap_or(field);
-                            emp.research_field = field;
+                            emp.research_field = nf;
+                            nf
                         }
                         NextResearchPolicy::Field(next_f) => {
-                            field = next_f;
                             emp.research_field = next_f;
                             emp.next_research = NextResearchPolicy::SameField;
+                            next_f
                         }
+                    };
+                    if next_field != field && overflow > 0 {
+                        // Carry overflow RP into the newly focused field so it isn't stranded
+                        // above 100% in the completed field.
+                        emp.research_progress.insert(field, 0);
+                        *emp.research_progress.entry(next_field).or_insert(0) += overflow;
                     }
+                    field = next_field;
                 }
             } else {
                 break;
@@ -6401,6 +6410,27 @@ fn resolve_planet_economies_and_research(
                 if spy_pts > 0 {
                     apply_rp(emp, f, spy_pts, false, &mut economy_logs);
                 }
+            }
+            emp.research_invested = *emp.research_progress.get(&emp.research_field).unwrap_or(&0);
+        }
+    }
+
+    // Flush any pre-existing stranded research progress that already meets or exceeds the next level cost.
+    for emp in universe.empires.values_mut() {
+        let mut any_leveled = false;
+        for f in TechField::ALL {
+            let cur = emp.tech.get(f);
+            if cur < 26 {
+                let have = emp.research_progress.get(&f).copied().unwrap_or(0);
+                let needed = tech_level_cost_for_race(f, cur + 1, emp.tech.total(), &emp.race);
+                if have >= needed && apply_rp(emp, f, 0, false, &mut economy_logs) {
+                    any_leveled = true;
+                }
+            }
+        }
+        if any_leveled {
+            if emp.race.prt == Prt::Ca {
+                ca_leveled_empires.insert(emp.id);
             }
             emp.research_invested = *emp.research_progress.get(&emp.research_field).unwrap_or(&0);
         }
@@ -7240,6 +7270,73 @@ mod tests {
         );
         assert_eq!(emp.research_field, TechField::Construction);
         assert_eq!(emp.next_research, NextResearchPolicy::SameField);
+    }
+
+    #[test]
+    fn research_overflow_carries_over_on_policy_switch_and_flushes_stranded() {
+        let mut g = generate_galaxy(52, 16, 2);
+        {
+            let emp = g.empires.get_mut(&1).unwrap();
+            emp.tech = TechLevels::new(1, 1, 1, 1, 0, 0);
+            emp.research_field = TechField::Electronics;
+            emp.next_research = NextResearchPolicy::Field(TechField::Construction);
+            emp.research_progress.clear();
+        }
+        let p = g.planets.iter_mut().find(|p| p.owner == Some(1)).unwrap();
+        p.population = 1_000_000;
+        p.factories = 100;
+        p.queue.clear();
+
+        resolve_turn(&mut g, &BTreeMap::new());
+
+        let emp = &g.empires[&1];
+        assert!(
+            emp.tech.electronics >= 1,
+            "Electronics should have leveled up"
+        );
+        assert_eq!(emp.research_field, TechField::Construction);
+        assert_eq!(
+            emp.research_progress
+                .get(&TechField::Electronics)
+                .copied()
+                .unwrap_or(0),
+            0,
+            "Completed field should not retain stranded overflow RP after policy switch"
+        );
+        assert!(
+            emp.tech.construction > 1
+                || emp
+                    .research_progress
+                    .get(&TechField::Construction)
+                    .copied()
+                    .unwrap_or(0)
+                    > 0,
+            "Overflow RP should have carried over into Construction"
+        );
+
+        // Also verify pre-existing stranded RP (>100%) in an unfocused field is flushed on turn resolution.
+        {
+            let emp = g.empires.get_mut(&1).unwrap();
+            let el_cur = emp.tech.electronics;
+            let needed = tech_level_cost_for_race(
+                TechField::Electronics,
+                el_cur + 1,
+                emp.tech.total(),
+                &emp.race,
+            );
+            emp.research_progress
+                .insert(TechField::Electronics, needed + 50);
+            emp.research_field = TechField::Construction;
+            emp.next_research = NextResearchPolicy::SameField;
+        }
+        let el_before = g.empires[&1].tech.electronics;
+        resolve_turn(&mut g, &BTreeMap::new());
+        let emp = &g.empires[&1];
+        assert_eq!(
+            emp.tech.electronics,
+            el_before + 1,
+            "Stranded RP above 100% in an unfocused field should level up on turn resolution"
+        );
     }
 
     #[test]
