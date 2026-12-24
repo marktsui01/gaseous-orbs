@@ -14,3 +14,4 @@ __pycache__/
 *.log
 /backups/
 /scripts/backup_fly_db.sh
+/TODO.md
