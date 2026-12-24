@@ -138,6 +138,8 @@ async function main() {
     isTeammate,
     listStargatePlanets,
     moveWaypoint,
+    arenaShareUrl,
+    parseArenaParamsFromSearch,
     parseQueueKind,
     parseSpectateGameIdFromSearch,
     raceQueueUnitCost,
@@ -2455,6 +2457,27 @@ async function main() {
     assert.equal(parseSpectateGameIdFromSearch("?spectate=abc"), null);
     assert.equal(parseSpectateGameIdFromSearch("?spectate=0"), null);
     assert.equal(parseSpectateGameIdFromSearch(""), null);
+
+    // AI Arena URL helpers
+    assert.equal(
+      arenaShareUrl(7, 0, "https://gaseous-orbs.fly.dev/"),
+      "https://gaseous-orbs.fly.dev/?arena_series=7&arena_game=0"
+    );
+    assert.equal(arenaShareUrl(0, 0, "https://example.com"), "");
+    assert.equal(arenaShareUrl(7, -1, "https://example.com"), "");
+    assert.deepEqual(parseArenaParamsFromSearch("?arena_series=12&arena_game=0"), {
+      seriesId: 12,
+      gameIndex: 0,
+    });
+    assert.deepEqual(parseArenaParamsFromSearch("?foo=1&arena_series=5&arena_game=3"), {
+      seriesId: 5,
+      gameIndex: 3,
+    });
+    assert.equal(parseArenaParamsFromSearch("?arena_series=0&arena_game=0"), null);
+    assert.equal(parseArenaParamsFromSearch("?arena_series=5&arena_game=-1"), null);
+    assert.equal(parseArenaParamsFromSearch("?arena_series=5&arena_game=abc"), null);
+    assert.equal(parseArenaParamsFromSearch("?arena_series=5"), null);
+    assert.equal(parseArenaParamsFromSearch(""), null);
     assert.equal(
       canTogglePublicSpectate({ public_spectate: false, status: "active", human_count: 2 }).allowed,
       false

@@ -2,6 +2,7 @@ use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
 mod arena;
+mod arena_bridge;
 mod battle_lab;
 mod matrix;
 mod play;
@@ -60,6 +61,8 @@ fn main() {
             }
         }
         Some("arena") => arena::run_arena(&args[2..]),
+        Some("arena-local") => arena_bridge::run_arena_local(&args[2..]),
+        Some("arena-bridge") => arena_bridge::run_arena_bridge(&args[2..]),
         Some("play") => play::run_play(&args[2..]),
         Some("battle-lab") => battle_lab::run_battle_lab(&args[2..]),
         Some("matrix") => matrix::run_matrix(&args[2..]),
@@ -70,6 +73,8 @@ fn main() {
             println!("  sweep [--turns N] [--seed S] [--planets P] [--empires E] [--until-victory] [--report-every K]");
             println!("  scenarios [list | write [--dir scenarios] | sweep [--turns N]]");
             println!("  arena --suite <micro-duel|classic-4way|all-prt-royale|sparring-gauntlet|huge-stress> [--seeds N] [--turns N] [--ab champ cand] [--jsonl path]");
+            println!("  arena-local --cmd \"<bot>\" --prt <prt> [--tier silver] [--max-turns 220] [--pairs N] [--seed S]");
+            println!("  arena-bridge --url <host> --token <stars_...> (--bot-id <id> | --series-id <id>) --cmd \"<bot>\" [--tier silver] [--max-turns 220] [--pairs N]");
             println!("  play <new|fork|status|audit-gov|cmd|step> --session <path> ...");
             println!(
                 "  battle-lab <inspect|resim> --session <path> [--index K] [--tactic brawl|kite]"

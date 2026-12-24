@@ -943,7 +943,11 @@ impl Db {
         let conn = if path == ":memory:" {
             Connection::open_in_memory().map_err(|e| format!("Failed to open memory db: {}", e))?
         } else {
-            Connection::open(path).map_err(|e| format!("Failed to open sqlite {}: {}", path, e))?
+            let c = Connection::open(path)
+                .map_err(|e| format!("Failed to open sqlite {}: {}", path, e))?;
+            c.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
+                .map_err(|e| format!("Failed to enable WAL mode: {}", e))?;
+            c
         };
         conn.execute_batch(
             "

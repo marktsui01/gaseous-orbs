@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+arena_core = { path = "../arena_core" }
 axum = { workspace = true }
 rand = { workspace = true }
 rand_chacha = { workspace = true }
@@ -16,6 +17,7 @@ sim_ai = { path = "../sim_ai" }
 sim_core = { path = "../sim_core" }
 tokio = { workspace = true }
 tower-http = { workspace = true }
+zstd = { workspace = true }
 
 [dev-dependencies]
 tower = { workspace = true }

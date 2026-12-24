@@ -308,7 +308,72 @@ export const api = {
       { auth: false }
     );
   },
+  arenaListMyBots: () => requestJson("/api/arena/v1/bots"),
+  arenaSaveBot: (payload) =>
+    requestJson("/api/arena/v1/bots", { method: "POST", body: payload }),
+  arenaLeaderboard: ({ tier = null, prt = null, category = null } = {}) => {
+    const params = new URLSearchParams();
+    if (tier && tier !== "all") params.set("tier", String(tier));
+    if (prt && prt !== "all") params.set("prt", String(prt));
+    if (category && category !== "all") params.set("category", String(category));
+    const qs = params.toString();
+    return requestJson(qs ? `/api/arena/v1/leaderboard?${qs}` : "/api/arena/v1/leaderboard", {
+      auth: false,
+    });
+  },
+  arenaGetSeries: (seriesId) =>
+    requestJson(`/api/arena/v1/series/${seriesId}`, { auth: false }),
+  arenaAbandonRun: (seriesId) =>
+    requestJson(`/api/arena/v1/runs/${seriesId}/abandon`, { method: "POST" }),
+  arenaGetGame: (seriesId, gameIdx, { turnId = null, pov = null, empireId = null } = {}) => {
+    const params = new URLSearchParams();
+    if (turnId != null) params.set("turn_id", String(turnId));
+    if (pov) params.set("pov", String(pov));
+    if (empireId != null) params.set("empire_id", String(empireId));
+    const qs = params.toString();
+    const base = `/api/arena/v1/series/${seriesId}/games/${gameIdx}`;
+    return requestJson(qs ? `${base}?${qs}` : base, { auth: false });
+  },
+  arenaGetHistory: (seriesId, gameIdx, { pov = null } = {}) => {
+    const params = new URLSearchParams();
+    if (pov) params.set("pov", String(pov));
+    const qs = params.toString();
+    const base = `/api/arena/v1/series/${seriesId}/games/${gameIdx}/history`;
+    return requestJson(qs ? `${base}?${qs}` : base, { auth: false });
+  },
+  arenaGetTurnReplays: (seriesId, gameIdx, turnId, { pov = null } = {}) => {
+    const params = new URLSearchParams();
+    if (pov) params.set("pov", String(pov));
+    const qs = params.toString();
+    const base = `/api/arena/v1/series/${seriesId}/games/${gameIdx}/history/${turnId}/replays`;
+    return requestJson(qs ? `${base}?${qs}` : base, { auth: false });
+  },
+  arenaGetScoreHistory: (seriesId, gameIdx) =>
+    requestJson(`/api/arena/v1/series/${seriesId}/games/${gameIdx}/score-history`, {
+      auth: false,
+    }),
 };
+
+export function arenaShareUrl(seriesId, gameIdx, origin = globalThis.location?.origin || "") {
+  const sNum = Number(seriesId);
+  const gNum = Number(gameIdx);
+  if (!Number.isInteger(sNum) || sNum <= 0 || !Number.isInteger(gNum) || gNum < 0) return "";
+  const base = String(origin || "").replace(/\/+$/, "");
+  return `${base}/?arena_series=${sNum}&arena_game=${gNum}`;
+}
+
+export function parseArenaParamsFromSearch(search = "") {
+  const params = new URLSearchParams(String(search || ""));
+  const rawSeries = params.get("arena_series");
+  const rawGame = params.get("arena_game");
+  if (!rawSeries || !/^\d+$/.test(rawSeries.trim())) return null;
+  if (!rawGame || !/^\d+$/.test(rawGame.trim())) return null;
+  const seriesId = Number(rawSeries.trim());
+  const gameIndex = Number(rawGame.trim());
+  if (!Number.isSafeInteger(seriesId) || seriesId <= 0) return null;
+  if (!Number.isSafeInteger(gameIndex) || gameIndex < 0) return null;
+  return { seriesId, gameIndex };
+}
 
 export function spectateShareUrl(gameId, origin = globalThis.location?.origin || "") {
   const idNum = Number(gameId);

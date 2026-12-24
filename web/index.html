@@ -69,6 +69,9 @@
           <button id="btn-hud-alerts" class="btn btn-secondary hidden" type="button" aria-expanded="false" aria-haspopup="true" title="Pre-Turn Empire Alerts">! 0</button>
           <div id="hud-alerts-popover" class="hud-alerts-popover hidden" role="menu" aria-label="Pre-Turn Alerts"></div>
         </div>
+        <button id="btn-arena" class="btn btn-secondary" title="AI Arena Leaderboard &amp; Replays">
+          AI Arena
+        </button>
         <button id="btn-tech-tree" class="btn btn-secondary" title="Tech Tree &amp; Research Strategy (T)">
           Tech Tree
         </button>
@@ -268,6 +271,7 @@
             <button id="btn-mob-designer" class="btn" type="button">Designer</button>
             <button id="btn-mob-vcr" class="btn" type="button">Battles <span id="mob-vcr-badge" class="count-pill hidden">0</span></button>
             <button id="btn-mob-games" class="btn" type="button">Sectors &amp; Saves</button>
+            <button id="btn-mob-arena" class="btn" type="button">AI Arena</button>
             <button id="btn-mob-text-scale" class="btn" type="button">Text: 100%</button>
             <button id="btn-mob-theme" class="btn" type="button">Theme: Soft</button>
             <button id="btn-mob-account" class="btn" type="button">Account</button>
@@ -429,12 +433,26 @@
                   <button type="button" class="quick-chip" data-pub-type="solo">Solo vs AI</button>
                 </div>
               </div>
-              <button id="btn-refresh-public-games" class="btn btn-secondary btn-sm" type="button">Refresh</button>
+              <div class="row-actions" style="gap:6px;">
+                <button id="btn-games-open-arena" class="btn btn-secondary btn-sm" type="button">AI Arena</button>
+                <button id="btn-refresh-public-games" class="btn btn-secondary btn-sm" type="button">Refresh</button>
+              </div>
             </div>
             <div id="public-games-list" class="saved-games-list"></div>
           </div>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- AI Arena Leaderboard & My Bots Modal -->
+  <div id="modal-arena" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="AI Arena">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h2>AI Arena</h2>
+        <button class="btn-icon modal-close" data-close="modal-arena" aria-label="Close">✕</button>
+      </div>
+      <div id="arena-modal-body" class="modal-body"></div>
     </div>
   </div>
 
@@ -586,7 +604,10 @@
 
         <div class="panel-box row-between" style="gap:8px;flex-wrap:wrap;">
           <span class="muted small-note">Just browsing? Watch ongoing or finished public matches without an account.</span>
-          <button id="btn-auth-watch-public" class="btn btn-secondary btn-sm" type="button">Watch Public Games (Guest)</button>
+          <div class="row-actions" style="gap:6px;flex-wrap:wrap;">
+            <button id="btn-auth-watch-public" class="btn btn-secondary btn-sm" type="button">Watch Public Games (Guest)</button>
+            <button id="btn-auth-open-arena" class="btn btn-secondary btn-sm" type="button">AI Arena</button>
+          </div>
         </div>
       </div>
     </div>

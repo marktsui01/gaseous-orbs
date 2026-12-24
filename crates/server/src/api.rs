@@ -53,6 +53,7 @@ use tower_http::services::ServeDir;
 #[derive(Clone)]
 pub struct AppState {
     pub db: Arc<Db>,
+    pub arena: Arc<crate::arena_api::ArenaRunManager>,
     pub game_locks: Arc<Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>>,
 }
 
@@ -668,13 +669,26 @@ pub struct ExportSavePayload {
 }
 
 pub fn build_router(db: Arc<Db>, web_dir: impl Into<PathBuf>) -> Router {
+    let arena_db = Arc::new(
+        crate::arena_db::ArenaDb::open_in_memory().expect("Failed to init in-memory arena db"),
+    );
+    build_router_with_arena(db, arena_db, web_dir)
+}
+
+pub fn build_router_with_arena(
+    db: Arc<Db>,
+    arena_db: Arc<crate::arena_db::ArenaDb>,
+    web_dir: impl Into<PathBuf>,
+) -> Router {
     let state = AppState {
         db,
+        arena: Arc::new(crate::arena_api::ArenaRunManager::new(arena_db)),
         game_locks: Arc::new(Mutex::new(HashMap::new())),
     };
     let serve_dir = ServeDir::new(web_dir.into()).append_index_html_on_directories(true);
 
     Router::new()
+        .merge(crate::arena_api::arena_router())
         .route("/api/health", get(health))
         .route("/api/auth/register", post(register_user))
         .route("/api/auth/login", post(login_with_token))
@@ -984,7 +998,7 @@ fn sanitize_spectator_seats(seats: &[SeatInfo]) -> Vec<SeatInfo> {
         .collect()
 }
 
-fn build_spectator_state_response(
+pub(crate) fn build_spectator_state_response(
     stored: &StoredGame,
     pov_empire_id: Option<EmpireId>,
 ) -> Result<GameStateResponse, ApiError> {
@@ -1166,7 +1180,7 @@ fn build_spectator_state_response(
     })
 }
 
-fn parse_pov_empire(
+pub(crate) fn parse_pov_empire(
     pov: Option<&str>,
     empire_id: Option<EmpireId>,
 ) -> Result<Option<EmpireId>, ApiError> {
@@ -1363,7 +1377,7 @@ const MAX_IMPORTED_LOG_HISTORY_PER_EMPIRE: usize = 256;
 const MAX_IMPORTED_REPLAYS: usize = 512;
 const MAX_IMPORTED_REPLAY_EVENTS: usize = 8_192;
 
-fn validate_single_line_str(
+pub(crate) fn validate_single_line_str(
     raw: &str,
     label: &str,
     allow_empty: bool,
@@ -1433,7 +1447,7 @@ fn validate_and_normalize_race(race: &mut RaceConfig) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn validate_orders_strings(orders: &EmpireOrders) -> Result<(), ApiError> {
+pub(crate) fn validate_orders_strings(orders: &EmpireOrders) -> Result<(), ApiError> {
     for name in orders.fleet_renames.values() {
         validate_single_line_str(name, "Fleet name", false, MAX_ENTITY_NAME_CHARS)
             .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;

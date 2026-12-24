@@ -1,5 +1,6 @@
 import {
   api,
+  arenaShareUrl,
   armTwoClickConfirm,
   buildTimelineNavigation,
   canTogglePublicSpectate,
@@ -19,6 +20,7 @@ import {
   isTeammate,
   lastGameStorageKey,
   loadSavedAccounts,
+  parseArenaParamsFromSearch,
   parseSpectateGameIdFromSearch,
   removeSavedAccount,
   resolveBattleLocationTarget,
@@ -27,6 +29,7 @@ import {
   spectateShareUrl,
   upsertSavedAccount,
 } from "./api.js";
+import { ArenaModalController } from "./arena.js";
 import { DesignerController } from "./designer.js";
 import { renderInspector } from "./planet_panel.js";
 import { ReportsController } from "./reports.js";
@@ -149,6 +152,7 @@ const state = {
   publicFilterType: "all",
   publicGamesLoading: false,
   spectatorGameId: null,
+  spectatorArena: null,
   spectatorPov: "omniscient",
   spectatorFocusEmpireId: 1,
   spectatorListFilter: "all",
@@ -952,6 +956,38 @@ const victoryModal = new VictoryModalController(document.getElementById("victory
   },
 });
 
+const arenaModal = new ArenaModalController(
+  document.getElementById("arena-modal-body"),
+  {
+    getAuthUser: () => state.authUser,
+    onWatchGame: (seriesId, gameIndex) => {
+      enterArenaSpectatorMode(seriesId, gameIndex);
+    },
+    onOpenScoreGraph: async (seriesId, gameIndex) => {
+      victoryModal.setLoading(`Arena Series #${seriesId} Game ${gameIndex + 1}`);
+      openModal("modal-victory");
+      try {
+        const scoreData = await api.arenaGetScoreHistory(seriesId, gameIndex);
+        victoryModal.open(scoreData, { focusVictoryTab: false, isMultiplayer: false });
+      } catch (err) {
+        toast(`Failed to load Arena score graph: ${err.message}`, true);
+        closeModal("modal-victory");
+      }
+    },
+    onRequireAuth: () => {
+      closeModal("modal-arena", { force: true });
+      openAuthModal(loadSavedAccounts().length > 0 ? "choose" : "register", "Sign in to register and run your own Arena bots.");
+    },
+    onToast: (msg, isErr = false) => toast(msg, isErr),
+    onCopyText: (text, btn) => copyTextWithFeedback(text, btn),
+  }
+);
+
+async function openArenaModal(tab = null, seriesId = null) {
+  openModal("modal-arena");
+  await arenaModal.open({ tab, seriesId });
+}
+
 async function openVictoryModal({ focusVictoryTab = false, branch = null, fullBranch = false } = {}) {
   const gs = state.gameState;
   if (!gs) return;
@@ -962,15 +998,23 @@ async function openVictoryModal({ focusVictoryTab = false, branch = null, fullBr
   openModal("modal-victory");
   try {
     const activeBranch = branch || state.preferredBranch || gs.timeline?.branch_name || null;
-    const scoreData = isSpectating()
-      ? await api.getPublicScoreHistory(gs.game_id, {
-          branch: activeBranch,
-          fullBranch,
-          turnId: gs.timeline?.current_turn_id ?? null,
-        })
-      : await api.getScoreHistory(gs.game_id, activeBranch, fullBranch);
+    const scoreData = state.spectatorArena
+      ? await api.arenaGetScoreHistory(
+          state.spectatorArena.seriesId,
+          state.spectatorArena.gameIndex
+        )
+      : isSpectating()
+        ? await api.getPublicScoreHistory(gs.game_id, {
+            branch: activeBranch,
+            fullBranch,
+            turnId: gs.timeline?.current_turn_id ?? null,
+          })
+        : await api.getScoreHistory(gs.game_id, activeBranch, fullBranch);
     if (state.gameState?.game_id !== gs.game_id) return;
-    victoryModal.open(scoreData, { focusVictoryTab, isMultiplayer: gs.mode === "multi" });
+    victoryModal.open(scoreData, {
+      focusVictoryTab,
+      isMultiplayer: !state.spectatorArena && gs.mode === "multi",
+    });
   } catch (err) {
     toast(`Failed to load score graphs: ${err.message}`, true);
     closeModal("modal-victory");
@@ -1079,7 +1123,12 @@ function closeModal(id, { force = false } = {}) {
   const el = document.getElementById(id);
   if (!el || el.classList.contains("hidden")) return;
   el.classList.add("hidden");
-  if (!force && id === "modal-games" && !state.authUser && !state.gameState) {
+  if (
+    !force &&
+    (id === "modal-games" || id === "modal-arena") &&
+    !state.authUser &&
+    !state.gameState
+  ) {
     openAuthModal(loadSavedAccounts().length > 0 ? "choose" : "register");
     return;
   }
@@ -1211,11 +1260,17 @@ async function refreshTimelineHistory() {
     return;
   }
   try {
-    const res = isSpectating()
-      ? await api.getPublicHistory(gid, {
-          pov: state.spectatorPov === "omniscient" ? null : state.spectatorPov,
-        })
-      : await api.getHistory(gid);
+    const res = state.spectatorArena
+      ? await api.arenaGetHistory(
+          state.spectatorArena.seriesId,
+          state.spectatorArena.gameIndex,
+          { pov: state.spectatorPov === "omniscient" ? null : state.spectatorPov }
+        )
+      : isSpectating()
+        ? await api.getPublicHistory(gid, {
+            pov: state.spectatorPov === "omniscient" ? null : state.spectatorPov,
+          })
+        : await api.getHistory(gid);
     if (reqSeq !== state.historyReqSeq || state.gameState?.game_id !== gid) return;
     state.historyGameId = gid;
     state.historyNodes = res.nodes || [];
@@ -1252,8 +1307,30 @@ function renderSpectatorNewTurnBanner() {
 function setSpectateUrlParam(gameId) {
   try {
     const url = new URL(window.location.href);
-    if (gameId != null) url.searchParams.set("spectate", String(gameId));
-    else url.searchParams.delete("spectate");
+    if (gameId != null) {
+      url.searchParams.set("spectate", String(gameId));
+      url.searchParams.delete("arena_series");
+      url.searchParams.delete("arena_game");
+    } else {
+      url.searchParams.delete("spectate");
+    }
+    window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+  } catch {
+    // ignore restricted history environments
+  }
+}
+
+function setArenaUrlParams(seriesId, gameIndex) {
+  try {
+    const url = new URL(window.location.href);
+    if (seriesId != null && gameIndex != null) {
+      url.searchParams.set("arena_series", String(seriesId));
+      url.searchParams.set("arena_game", String(gameIndex));
+      url.searchParams.delete("spectate");
+    } else {
+      url.searchParams.delete("arena_series");
+      url.searchParams.delete("arena_game");
+    }
     window.history.replaceState({}, "", url.pathname + url.search + url.hash);
   } catch {
     // ignore restricted history environments
@@ -1320,6 +1397,7 @@ async function enterSpectatorMode(
     cancelPendingSave();
     stopMpPolling();
     stopLobbyPolling();
+    stopSpectatorPolling();
     stopReplay(false);
     let initialTurnId = turnId;
     let prefetchedHistory = null;
@@ -1333,6 +1411,7 @@ async function enterSpectatorMode(
       pov,
       turnId: initialTurnId,
     });
+    state.spectatorArena = null;
     state.spectatorGameId = Number(gameId);
     state.spectatorPov = pov;
     state.spectatorFocusEmpireId = gs.spectator_empires?.[0]?.id ?? 1;
@@ -1342,6 +1421,7 @@ async function enterSpectatorMode(
     setSpectateUrlParam(gameId);
     closeModal("modal-auth", { force: true });
     closeModal("modal-games", { force: true });
+    closeModal("modal-arena", { force: true });
     closeModal("modal-lobby");
     applyLoadedGame(gs, false, { clearLastGame: false });
     if (prefetchedHistory?.nodes) {
@@ -1373,13 +1453,81 @@ async function enterSpectatorMode(
   }
 }
 
+async function enterArenaSpectatorMode(
+  seriesId,
+  gameIndex,
+  { startReplayFromBeginning = false, pov = "omniscient", turnId = null } = {}
+) {
+  try {
+    try {
+      await flushPendingOrders();
+    } catch {}
+    cancelPendingSave();
+    stopMpPolling();
+    stopLobbyPolling();
+    stopSpectatorPolling();
+    stopReplay(false);
+    let initialTurnId = turnId;
+    const prefetchedHistory = await api.arenaGetHistory(seriesId, gameIndex, {
+      pov: pov === "omniscient" ? null : pov,
+    });
+    if (startReplayFromBeginning && initialTurnId == null) {
+      initialTurnId = prefetchedHistory?.nodes?.[0]?.id ?? null;
+    }
+    const gs = await api.arenaGetGame(seriesId, gameIndex, {
+      pov,
+      turnId: initialTurnId,
+    });
+    state.spectatorArena = {
+      seriesId: Number(seriesId),
+      gameIndex: Number(gameIndex),
+      title: gs.name,
+    };
+    state.spectatorGameId = Number(gs.game_id);
+    state.spectatorPov = pov;
+    state.spectatorFocusEmpireId = gs.spectator_empires?.[0]?.id ?? 1;
+    state.spectatorListFilter = "all";
+    state.spectatorFollowLive = false;
+    state.spectatorPendingLatest = null;
+    setArenaUrlParams(seriesId, gameIndex);
+    closeModal("modal-auth", { force: true });
+    closeModal("modal-games", { force: true });
+    closeModal("modal-arena", { force: true });
+    closeModal("modal-lobby");
+    applyLoadedGame(gs, false, { clearLastGame: false });
+    if (prefetchedHistory?.nodes) {
+      state.historyGameId = Number(gs.game_id);
+      state.historyNodes = prefetchedHistory.nodes;
+      syncTimelineControls();
+    }
+    if (startReplayFromBeginning) {
+      await startReplay(initialTurnId);
+    } else {
+      toast(`Spectating Arena "${gs.name}" (Yr ${gs.game_status.year})`);
+    }
+  } catch (err) {
+    setArenaUrlParams(null, null);
+    const errMsg = `Cannot open Arena replay: ${err.message}`;
+    if (!state.gameState) {
+      closeModal("modal-auth", { force: true });
+      await openArenaModal("leaderboard", Number(seriesId));
+    }
+    toast(errMsg, true);
+  }
+}
+
 async function switchSpectatorPov(nextPov) {
   if (!isSpectating()) return;
   const gid = state.spectatorGameId || state.gameState?.game_id;
   const turnId = state.gameState?.timeline?.current_turn_id ?? null;
   if (!gid) return;
   try {
-    const gs = await api.getPublicGame(gid, { pov: nextPov, turnId });
+    const gs = state.spectatorArena
+      ? await api.arenaGetGame(state.spectatorArena.seriesId, state.spectatorArena.gameIndex, {
+          pov: nextPov,
+          turnId,
+        })
+      : await api.getPublicGame(gid, { pov: nextPov, turnId });
     state.spectatorPov = nextPov;
     state.turnReplaysCache.clear();
     if (nextPov.startsWith("empire:")) {
@@ -1393,16 +1541,23 @@ async function switchSpectatorPov(nextPov) {
 }
 
 async function exitSpectatorMode() {
+  const prevArenaSeriesId = state.spectatorArena?.seriesId ?? null;
   stopSpectatorPolling();
   stopReplay(false);
   vcrViewer.stop();
   setSpectateUrlParam(null);
+  setArenaUrlParams(null, null);
+  state.spectatorArena = null;
   state.spectatorGameId = null;
   state.spectatorPov = "omniscient";
   state.spectatorPendingLatest = null;
   state.spectatorFollowLive = false;
   renderSpectatorNewTurnBanner();
   applyLoadedGame(null, false, { clearLastGame: false });
+  if (prevArenaSeriesId != null) {
+    await openArenaModal("leaderboard", prevArenaSeriesId);
+    return;
+  }
   if (state.authUser) {
     try {
       await loadInitialGameForCurrentUser();
@@ -1632,12 +1787,17 @@ async function checkoutTurnId(turnId, { keepReplay = false, keepBranch = null } 
         await state.saveChain.catch(() => {});
       }
     }
-    const nextState = isSpec
-      ? await api.getPublicGame(gs.game_id, {
+    const nextState = state.spectatorArena
+      ? await api.arenaGetGame(state.spectatorArena.seriesId, state.spectatorArena.gameIndex, {
           turnId,
           pov: state.spectatorPov,
         })
-      : await api.checkoutTurn(gs.game_id, turnId);
+      : isSpec
+        ? await api.getPublicGame(gs.game_id, {
+            turnId,
+            pov: state.spectatorPov,
+          })
+        : await api.checkoutTurn(gs.game_id, turnId);
     if (isSpec && nextState.timeline?.is_leaf) {
       state.spectatorPendingLatest = null;
     }
@@ -1681,11 +1841,18 @@ async function openHistoricalTurnVcr(turnId, replayIndex = 0) {
     if (state.loadingTurnVcrKey === cacheKey) return;
     state.loadingTurnVcrKey = cacheKey;
     try {
-      const res = isSpectating()
-        ? await api.getPublicTurnReplays(gs.game_id, turnId, {
-            pov: state.spectatorPov === "omniscient" ? null : state.spectatorPov,
-          })
-        : await api.getTurnReplays(gs.game_id, turnId);
+      const res = state.spectatorArena
+        ? await api.arenaGetTurnReplays(
+            state.spectatorArena.seriesId,
+            state.spectatorArena.gameIndex,
+            turnId,
+            { pov: state.spectatorPov === "omniscient" ? null : state.spectatorPov }
+          )
+        : isSpectating()
+          ? await api.getPublicTurnReplays(gs.game_id, turnId, {
+              pov: state.spectatorPov === "omniscient" ? null : state.spectatorPov,
+            })
+          : await api.getTurnReplays(gs.game_id, turnId);
       replays = res.replays || [];
       state.turnReplaysCache.set(cacheKey, replays);
     } catch (err) {
@@ -2616,10 +2783,12 @@ function applyLoadedGame(
     vcrViewer.stop();
     state.gameState = null;
     state.spectatorGameId = null;
+    state.spectatorArena = null;
     state.spectatorPendingLatest = null;
     state.spectatorFollowLive = false;
     if (!keepSpectateUrl) {
       setSpectateUrlParam(null);
+      setArenaUrlParams(null, null);
     }
     state.replayOriginTurnId = null;
     state.replayOriginBranch = null;
@@ -2695,8 +2864,10 @@ function applyLoadedGame(
   if (!nextState.spectator) {
     stopSpectatorPolling();
     state.spectatorGameId = null;
+    state.spectatorArena = null;
     state.spectatorPendingLatest = null;
     setSpectateUrlParam(null);
+    setArenaUrlParams(null, null);
     if (state.authUser) {
       localStorage.setItem(lastGameStorageKey(state.authUser.id), String(nextState.game_id));
     }
@@ -3859,6 +4030,17 @@ function wireStaticControls() {
     closeModal("modal-auth", { force: true });
     await openGamesModal("public");
   });
+  document.getElementById("btn-auth-open-arena")?.addEventListener("click", async () => {
+    closeModal("modal-auth", { force: true });
+    await openArenaModal("leaderboard");
+  });
+  document.getElementById("btn-games-open-arena")?.addEventListener("click", async () => {
+    closeModal("modal-games", { force: true });
+    await openArenaModal("leaderboard");
+  });
+  document.getElementById("btn-arena")?.addEventListener("click", async () => {
+    await openArenaModal("leaderboard");
+  });
 
   for (const sel of [els.hudSpectatorPov, els.mobBarSpectatorPov, els.mobMenuSpectatorPov]) {
     sel?.addEventListener("change", (e) => {
@@ -3879,12 +4061,24 @@ function wireStaticControls() {
     });
   }
   els.btnSpectatorCopyLink?.addEventListener("click", () => {
-    const gid = state.spectatorGameId || state.gameState?.game_id;
-    copyTextWithFeedback(spectateShareUrl(gid, window.location.origin), els.btnSpectatorCopyLink);
+    const link = state.spectatorArena
+      ? arenaShareUrl(
+          state.spectatorArena.seriesId,
+          state.spectatorArena.gameIndex,
+          window.location.origin
+        )
+      : spectateShareUrl(state.spectatorGameId || state.gameState?.game_id, window.location.origin);
+    copyTextWithFeedback(link, els.btnSpectatorCopyLink);
   });
   els.btnMobSpectatorCopyLink?.addEventListener("click", () => {
-    const gid = state.spectatorGameId || state.gameState?.game_id;
-    copyTextWithFeedback(spectateShareUrl(gid, window.location.origin), els.btnMobSpectatorCopyLink);
+    const link = state.spectatorArena
+      ? arenaShareUrl(
+          state.spectatorArena.seriesId,
+          state.spectatorArena.gameIndex,
+          window.location.origin
+        )
+      : spectateShareUrl(state.spectatorGameId || state.gameState?.game_id, window.location.origin);
+    copyTextWithFeedback(link, els.btnMobSpectatorCopyLink);
   });
   els.btnSpectatorScores?.addEventListener("click", () => openVictoryModal());
   els.btnSpectatorExit?.addEventListener("click", () => exitSpectatorMode());
@@ -4261,6 +4455,9 @@ function wireStaticControls() {
   bindMobMenuModal("btn-mob-games", async () => {
     await openGamesModal();
   });
+  bindMobMenuModal("btn-mob-arena", async () => {
+    await openArenaModal("leaderboard");
+  });
   document.getElementById("btn-mob-text-scale")?.addEventListener("click", () => {
     const idx = TEXT_SCALES.indexOf(state.textScale);
     const next = TEXT_SCALES[(idx + 1) % TEXT_SCALES.length];
@@ -4287,6 +4484,11 @@ function wireStaticControls() {
           !document.getElementById("modal-vcr")?.classList.contains("hidden")
         ) {
           closeModal("modal-vcr");
+        } else if (
+          openModals.length > 1 &&
+          !document.getElementById("modal-victory")?.classList.contains("hidden")
+        ) {
+          closeModal("modal-victory");
         } else {
           openModals.forEach((m) => closeModal(m.id));
         }
@@ -5630,9 +5832,10 @@ function wireAuthAndAccountControls() {
 
 async function bootAuth() {
   syncAuthUi();
+  const arenaParams = parseArenaParamsFromSearch(window.location.search);
   const spectateId = parseSpectateGameIdFromSearch(window.location.search);
   const tabToken = getActiveAuthToken();
-  if (spectateId != null) {
+  if (arenaParams != null || spectateId != null) {
     const savedForSpec = !tabToken ? loadSavedAccounts() : [];
     const candidateToken = tabToken || (savedForSpec.length === 1 ? savedForSpec[0].token : null);
     if (candidateToken) {
@@ -5646,7 +5849,11 @@ async function bootAuth() {
         if (tabToken) setActiveAuthToken(null);
       }
     }
-    await enterSpectatorMode(spectateId);
+    if (arenaParams != null) {
+      await enterArenaSpectatorMode(arenaParams.seriesId, arenaParams.gameIndex);
+    } else {
+      await enterSpectatorMode(spectateId);
+    }
     return;
   }
   if (tabToken) {
