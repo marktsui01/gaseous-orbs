@@ -1,0 +1,21 @@
+[package]
+name = "arena_worker"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version = "1.98"
+
+[dependencies]
+arena_core = { path = "../arena_core" }
+libc = "0.2"
+rand = { workspace = true }
+rand_chacha = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sim_ai = { path = "../sim_ai" }
+sim_core = { path = "../sim_core" }
+ureq = { version = "2", features = ["json"] }
+wasmtime = { version = "52", default-features = false, features = ["cranelift", "runtime", "std"] }
+
+[dev-dependencies]
+wat = "1"

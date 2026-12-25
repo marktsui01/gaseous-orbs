@@ -1,35 +1,36 @@
 use crate::api::{
-    build_spectator_state_response, parse_pov_empire, validate_orders_strings,
-    validate_single_line_str, ApiError, AppState, AuthUser, HistoryResponse, ScoreEmpireInfo,
+    build_spectator_state_response, parse_pov_empire, AppState, HistoryResponse, ScoreEmpireInfo,
     ScoreHistoryResponse, ScoreTurnPoint, TurnReplaysResponse, VictoryState,
 };
 use crate::arena_db::{
-    ArenaBotRow, ArenaCheckpoint, ArenaDb, ArenaGameRow, ArenaSeriesSummaryRow,
-    NewSeriesGameSeed, NewSeriesSpec,
+    ArenaBotRow, ArenaCheckpoint, ArenaDb, ArenaGameRow, ArenaLineageEntry, ArenaSeriesSummaryRow,
+    NewSeriesGameSeed, NewSeriesSpec, WasmUploadParams, WorkerDbError,
 };
+use crate::auth::{extract_bearer_token, hash_token, UserInfo};
 use crate::db::{SeatInfo, StoredGame, TimelineState, TurnNodeMeta};
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::StatusCode;
-use axum::routing::{get, post};
-use axum::{Json, Router};
 use arena_core::{
-    compress_turn_chunk, compress_universe, decompress_turn_chunk, decompress_universe,
-    evaluate_arena_game_over, parse_stock_prt, prt_code, tier_pair_specs, validate_bot_state,
-    ArenaScorePoint, ArenaTurnRecord, BotCategory, BotTurnRequest, GameResultSummary, GauntletTier,
-    ARENA_PROTOCOL_VERSION, DEFAULT_MAX_ARENA_TURNS, DEFAULT_TIME_BUDGET_MS, TURN_CHUNK_SIZE,
+    collect_full_chunks, compress_bytes_zstd, compress_turn_chunk, compress_universe,
+    compute_house_ai_orders, constant_time_eq, count_empire_planets,
+    decompress_bytes_zstd_bounded, decompress_turn_chunk, decompress_universe,
+    evaluate_arena_game_over, parse_stock_prt, prt_code, sha256_hex, spawn_arena_universe,
+    tier_pair_specs, validate_bot_state, validate_orders_strings, validate_single_line_str,
+    ArenaScorePoint, ArenaTurnRecord, BotCategory, BotTurnRequest, FailJobRequest,
+    GameResultSummary, GauntletTier, HeartbeatResponse, SeatSpawnSpec, SubmitGameResultRequest,
+    SubmitValidationRequest, ARENA_PROTOCOL_VERSION, DEFAULT_MAX_ARENA_TURNS,
+    DEFAULT_TIME_BUDGET_MS, MAX_WASM_ARTIFACT_BYTES, WASM_MAGIC_V1,
 };
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
 use rand::rngs::OsRng;
 use rand::Rng;
-use rand_chacha::rand_core::SeedableRng;
-use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
-use sim_ai::{plan_turn_with_profile, profile_for, AiArchetype};
-use sim_core::galaxy::{generate_galaxy_with_custom_races, UniverseSize};
-use sim_core::planet_names::PlanetNameTheme;
-use sim_core::rules::{compute_empire_turn_stats, race_preset, team_of};
-use sim_core::state::{
-    AiCheeseStrategy, AiDifficulty, EmpireId, EmpireOrders, Prt, UniverseState,
-};
+use sim_core::rules::{compute_empire_turn_stats, team_of};
+use sim_core::state::{AiDifficulty, EmpireId, EmpireOrders, Prt, UniverseState};
 use sim_core::turn::resolve_turn;
 use sim_core::visibility::build_player_view;
 use std::collections::{BTreeMap, HashMap};
@@ -38,6 +39,7 @@ use std::time::Instant;
 use tokio::sync::Semaphore;
 
 const MAX_BOT_NAME_CHARS: usize = 32;
+const MAX_IDEMPOTENCY_KEY_CHARS: usize = 64;
 const MAX_ACTIVE_RUNS_IN_RAM: usize = 6;
 const IDLE_EVICT_SECS: u64 = 10 * 60;
 const RATE_BURST_TOKENS: f64 = 20.0;
@@ -46,8 +48,131 @@ const RATE_BUCKET_STALE_SECS: u64 = 120;
 const RATE_PRUNE_THRESHOLD: usize = 256;
 const LOCK_PRUNE_THRESHOLD: usize = 64;
 const MAX_CONCURRENT_CHUNK_DECODES: usize = 2;
+const MAX_CONCURRENT_WASM_UPLOADS: usize = 2;
 const DEFAULT_REPLAY_BUDGET_MB: u64 = 250;
+const DEFAULT_MAX_WASM_STORAGE_MB: u64 = 128;
+const DEFAULT_MAX_DAILY_WORKER_JOBS: i64 = 200;
 const MAX_ARENA_STEP_BODY_BYTES: usize = 4 * 1024 * 1024;
+const MAX_WORKER_CHUNK_BODY_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct ArenaApiError {
+    pub status: StatusCode,
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl ArenaApiError {
+    pub fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            code,
+            message: message.into(),
+        }
+    }
+
+    fn from_worker_db_err(e: WorkerDbError) -> Self {
+        match e {
+            WorkerDbError::NotFound(m) => Self::new(StatusCode::NOT_FOUND, "NOT_FOUND", m),
+            WorkerDbError::Forbidden(m) => Self::new(StatusCode::FORBIDDEN, "FORBIDDEN", m),
+            WorkerDbError::LeaseLost(m) => Self::new(StatusCode::CONFLICT, "LEASE_LOST", m),
+            WorkerDbError::Conflict(m) => Self::new(StatusCode::CONFLICT, "CONFLICT", m),
+            WorkerDbError::BadRequest(m) => Self::new(StatusCode::BAD_REQUEST, "VALIDATION", m),
+            WorkerDbError::Internal(m) => Self::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", m),
+        }
+    }
+}
+
+impl IntoResponse for ArenaApiError {
+    fn into_response(self) -> Response {
+        (
+            self.status,
+            Json(serde_json::json!({
+                "error": self.message,
+                "code": self.code,
+            })),
+        )
+            .into_response()
+    }
+}
+
+fn require_user(state: &AppState, headers: &HeaderMap) -> Result<UserInfo, ArenaApiError> {
+    let token = extract_bearer_token(headers).ok_or_else(|| {
+        ArenaApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "UNAUTHORIZED",
+            "Authentication required",
+        )
+    })?;
+    let hash = hash_token(token);
+    state
+        .db
+        .find_user_by_token_hash(&hash)
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?
+        .ok_or_else(|| {
+            ArenaApiError::new(
+                StatusCode::UNAUTHORIZED,
+                "UNAUTHORIZED",
+                "Invalid or expired token",
+            )
+        })
+}
+
+fn optional_user(state: &AppState, headers: &HeaderMap) -> Result<Option<UserInfo>, ArenaApiError> {
+    if headers.get(AUTHORIZATION).is_none() {
+        return Ok(None);
+    }
+    require_user(state, headers).map(Some)
+}
+
+fn require_worker_auth(state: &AppState, headers: &HeaderMap) -> Result<String, ArenaApiError> {
+    let Some(expected) = state.arena.worker_secret.as_deref() else {
+        // When ARENA_WORKER_SECRET is unset, Stage 2 internal routes appear nonexistent.
+        return Err(ArenaApiError::new(
+            StatusCode::NOT_FOUND,
+            "NOT_FOUND",
+            "Not found",
+        ));
+    };
+    let provided = extract_bearer_token(headers).ok_or_else(|| {
+        ArenaApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "UNAUTHORIZED",
+            "Missing worker bearer token",
+        )
+    })?;
+    if !constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
+        return Err(ArenaApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "UNAUTHORIZED",
+            "Invalid worker bearer token",
+        ));
+    }
+    let worker_id = headers
+        .get("x-arena-worker-id")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(|c| c.is_control()))
+        .unwrap_or("unknown")
+        .to_string();
+    Ok(worker_id)
+}
+
+fn require_lease_token(headers: &HeaderMap) -> Result<String, ArenaApiError> {
+    headers
+        .get("x-arena-lease-token")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && s.len() <= 128)
+        .map(|s| s.to_string())
+        .ok_or_else(|| {
+            ArenaApiError::new(
+                StatusCode::CONFLICT,
+                "LEASE_LOST",
+                "Missing X-Arena-Lease-Token header",
+            )
+        })
+}
 
 pub struct ActiveArenaRun {
     pub series_id: i64,
@@ -126,14 +251,26 @@ struct TokenBucket {
     last_refill: Instant,
 }
 
+pub struct ArenaRunManagerConfig {
+    pub replay_budget_bytes: u64,
+    pub disable_rate_limit: bool,
+    pub worker_secret: Option<String>,
+    pub max_wasm_storage_bytes: u64,
+    pub max_daily_worker_jobs: i64,
+}
+
 pub struct ArenaRunManager {
     pub db: Arc<ArenaDb>,
     active_runs: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<ActiveArenaRun>>>>,
     series_locks: Mutex<HashMap<i64, Weak<tokio::sync::Mutex<()>>>>,
     rate_limits: Mutex<HashMap<i64, TokenBucket>>,
     decode_semaphore: Arc<Semaphore>,
+    upload_semaphore: Arc<Semaphore>,
     replay_budget_bytes: u64,
     disable_rate_limit: bool,
+    pub worker_secret: Option<String>,
+    pub max_wasm_storage_bytes: u64,
+    pub max_daily_worker_jobs: i64,
 }
 
 impl ArenaRunManager {
@@ -143,18 +280,33 @@ impl ArenaRunManager {
             .and_then(|s| s.parse::<u64>().ok())
             .filter(|&v| v > 0)
             .unwrap_or(DEFAULT_REPLAY_BUDGET_MB);
+        let wasm_mb = std::env::var("ARENA_MAX_WASM_STORAGE_MB")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(DEFAULT_MAX_WASM_STORAGE_MB);
+        let max_daily_worker_jobs = std::env::var("ARENA_MAX_DAILY_WORKER_JOBS")
+            .ok()
+            .and_then(|s| s.parse::<i64>().ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(DEFAULT_MAX_DAILY_WORKER_JOBS);
+        let worker_secret = std::env::var("ARENA_WORKER_SECRET")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         let disable_rate_limit = std::env::var("STARS_ARENA_DISABLE_RATELIMIT")
             .ok()
             .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-        Self {
+        Self::with_config(
             db,
-            active_runs: Mutex::new(HashMap::new()),
-            series_locks: Mutex::new(HashMap::new()),
-            rate_limits: Mutex::new(HashMap::new()),
-            decode_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_CHUNK_DECODES)),
-            replay_budget_bytes: budget_mb.saturating_mul(1024 * 1024),
-            disable_rate_limit,
-        }
+            ArenaRunManagerConfig {
+                replay_budget_bytes: budget_mb.saturating_mul(1024 * 1024),
+                disable_rate_limit,
+                worker_secret,
+                max_wasm_storage_bytes: wasm_mb.saturating_mul(1024 * 1024),
+                max_daily_worker_jobs,
+            },
+        )
     }
 
     pub fn with_options(
@@ -162,14 +314,31 @@ impl ArenaRunManager {
         replay_budget_bytes: u64,
         disable_rate_limit: bool,
     ) -> Self {
+        Self::with_config(
+            db,
+            ArenaRunManagerConfig {
+                replay_budget_bytes,
+                disable_rate_limit,
+                worker_secret: None,
+                max_wasm_storage_bytes: DEFAULT_MAX_WASM_STORAGE_MB * 1024 * 1024,
+                max_daily_worker_jobs: DEFAULT_MAX_DAILY_WORKER_JOBS,
+            },
+        )
+    }
+
+    pub fn with_config(db: Arc<ArenaDb>, cfg: ArenaRunManagerConfig) -> Self {
         Self {
             db,
             active_runs: Mutex::new(HashMap::new()),
             series_locks: Mutex::new(HashMap::new()),
             rate_limits: Mutex::new(HashMap::new()),
             decode_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_CHUNK_DECODES)),
-            replay_budget_bytes,
-            disable_rate_limit,
+            upload_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_WASM_UPLOADS)),
+            replay_budget_bytes: cfg.replay_budget_bytes,
+            disable_rate_limit: cfg.disable_rate_limit,
+            worker_secret: cfg.worker_secret.filter(|s| !s.trim().is_empty()),
+            max_wasm_storage_bytes: cfg.max_wasm_storage_bytes,
+            max_daily_worker_jobs: cfg.max_daily_worker_jobs,
         }
     }
 
@@ -238,7 +407,6 @@ impl ArenaRunManager {
             }
             let target_sid = run_arc.try_lock().map(|g| g.series_id).unwrap_or(-1);
             while map.len() >= MAX_ACTIVE_RUNS_IN_RAM {
-                // Only evict unlocked runs; active turns already checkpoint synchronously every step.
                 let oldest = map
                     .iter()
                     .filter(|(&sid, _)| sid != target_sid)
@@ -274,7 +442,6 @@ impl ArenaRunManager {
         Ok(run_arc)
     }
 
-    /// Force-evicts a single active run to SQLite checkpoint (used by tests).
     pub async fn evict_run_to_checkpoint(&self, series_id: i64) -> Result<bool, String> {
         let ev = {
             let mut map = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
@@ -304,47 +471,47 @@ impl ArenaRunManager {
         }
 
         let db = self.db.clone();
-        let restored = tokio::task::spawn_blocking(move || -> Result<Option<ActiveArenaRun>, String> {
-            let Some(cp) = db.load_checkpoint(series_id)? else {
-                return Ok(None);
-            };
-            let Some(srow) = db.get_series_summary(series_id)? else {
-                return Ok(None);
-            };
-            if srow.status != "in_progress" {
-                return Ok(None);
-            }
-            let universe = decompress_universe(&cp.universe_zst)?;
-            let pending_chunk = decompress_turn_chunk(&cp.pending_chunk_zst)?;
-            let score_curve: Vec<ArenaScorePoint> = serde_json::from_str(&cp.score_curve_json)
-                .map_err(|e| format!("Corrupt Arena score_curve_json: {}", e))?;
-            let bot_prt = parse_stock_prt(&srow.bot_prt)
-                .ok_or_else(|| format!("Corrupt Arena bot_prt '{}'", srow.bot_prt))?;
-            let tier = GauntletTier::parse(&srow.tier)
-                .ok_or_else(|| format!("Corrupt Arena tier '{}'", srow.tier))?;
-            // Purge any orphaned future chunks left behind if a prior process crashed after flushing a chunk.
-            db.delete_chunks_after_year(series_id, cp.game_index, universe.year)?;
-            Ok(Some(ActiveArenaRun {
-                series_id,
-                user_id: srow.user_id,
-                bot_id: srow.bot_id,
-                bot_name: srow.bot_name,
-                bot_prt,
-                tier,
-                max_turns: srow.max_turns,
-                games_total: srow.games_total,
-                game_index: cp.game_index,
-                universe,
-                bot_state: cp.bot_state,
-                pending_chunk,
-                score_curve,
-                fault_count: cp.fault_count,
-                consecutive_faults: cp.consecutive_faults,
-                last_touched: Instant::now(),
-            }))
-        })
-        .await
-        .map_err(|e| format!("Restore checkpoint join: {}", e))??;
+        let restored =
+            tokio::task::spawn_blocking(move || -> Result<Option<ActiveArenaRun>, String> {
+                let Some(cp) = db.load_checkpoint(series_id)? else {
+                    return Ok(None);
+                };
+                let Some(srow) = db.get_series_summary(series_id)? else {
+                    return Ok(None);
+                };
+                if srow.status != "in_progress" || srow.runner != "remote" {
+                    return Ok(None);
+                }
+                let universe = decompress_universe(&cp.universe_zst)?;
+                let pending_chunk = decompress_turn_chunk(&cp.pending_chunk_zst)?;
+                let score_curve: Vec<ArenaScorePoint> = serde_json::from_str(&cp.score_curve_json)
+                    .map_err(|e| format!("Corrupt Arena score_curve_json: {}", e))?;
+                let bot_prt = parse_stock_prt(&srow.bot_prt)
+                    .ok_or_else(|| format!("Corrupt Arena bot_prt '{}'", srow.bot_prt))?;
+                let tier = GauntletTier::parse(&srow.tier)
+                    .ok_or_else(|| format!("Corrupt Arena tier '{}'", srow.tier))?;
+                db.delete_chunks_after_year(series_id, cp.game_index, universe.year)?;
+                Ok(Some(ActiveArenaRun {
+                    series_id,
+                    user_id: srow.user_id,
+                    bot_id: srow.bot_id,
+                    bot_name: srow.bot_name,
+                    bot_prt,
+                    tier,
+                    max_turns: srow.max_turns,
+                    games_total: srow.games_total,
+                    game_index: cp.game_index,
+                    universe,
+                    bot_state: cp.bot_state,
+                    pending_chunk,
+                    score_curve,
+                    fault_count: cp.fault_count,
+                    consecutive_faults: cp.consecutive_faults,
+                    last_touched: Instant::now(),
+                }))
+            })
+            .await
+            .map_err(|e| format!("Restore checkpoint join: {}", e))??;
 
         let Some(run) = restored else {
             return Ok(None);
@@ -367,36 +534,6 @@ impl ArenaRunManager {
     }
 }
 
-fn parse_difficulty(s: &str) -> AiDifficulty {
-    match s.trim().to_ascii_lowercase().as_str() {
-        "passive" => AiDifficulty::Passive,
-        "easy" => AiDifficulty::Easy,
-        "hard" => AiDifficulty::Hard,
-        "expert" => AiDifficulty::Expert,
-        _ => AiDifficulty::Standard,
-    }
-}
-
-fn parse_cheese(s: Option<&str>) -> Option<AiCheeseStrategy> {
-    match s?.trim().to_ascii_lowercase().as_str() {
-        "frigaterush" | "frigate_rush" => Some(AiCheeseStrategy::FrigateRush),
-        "ecoturtle" | "eco_turtle" => Some(AiCheeseStrategy::EcoTurtle),
-        "packetspam" | "packet_spam" => Some(AiCheeseStrategy::PacketSpam),
-        "minewall" | "mine_wall" => Some(AiCheeseStrategy::MineWall),
-        _ => None,
-    }
-}
-
-fn parse_universe_size(s: &str) -> UniverseSize {
-    match s.trim().to_ascii_lowercase().as_str() {
-        "tiny" => UniverseSize::Tiny,
-        "medium" => UniverseSize::Medium,
-        "large" => UniverseSize::Large,
-        "huge" => UniverseSize::Huge,
-        _ => UniverseSize::Small,
-    }
-}
-
 fn spawn_arena_game_universe(
     bot_name: &str,
     bot_prt: Prt,
@@ -404,40 +541,29 @@ fn spawn_arena_game_universe(
 ) -> Result<UniverseState, String> {
     let opp_prt = parse_stock_prt(&game.opp_prt)
         .ok_or_else(|| format!("Corrupt Arena opp_prt '{}'", game.opp_prt))?;
-    let opp_diff = parse_difficulty(&game.opp_difficulty);
-    let opp_cheese = parse_cheese(game.opp_cheese.as_deref());
-    let map_size = parse_universe_size(&game.map_size);
-    let (w, h) = map_size.dimensions();
+    let opp_diff = arena_core::parse_difficulty(game.opp_difficulty.as_deref().unwrap_or("Standard"));
+    let opp_cheese = arena_core::parse_cheese(game.opp_cheese.as_deref());
     let bot_eid = game.bot_empire_id;
     let opp_eid: EmpireId = if bot_eid == 1 { 2 } else { 1 };
-
-    let mut races = BTreeMap::new();
-    races.insert(bot_eid, race_preset(bot_prt));
-    races.insert(opp_eid, race_preset(opp_prt));
-
-    let mut names = BTreeMap::new();
-    names.insert(bot_eid, bot_name.to_string());
-    names.insert(opp_eid, game.opp_label.clone());
-
-    let mut u = generate_galaxy_with_custom_races(
+    Ok(spawn_arena_universe(
         game.seed,
         game.num_planets,
-        2,
-        w,
-        h,
-        &races,
-        &names,
-        PlanetNameTheme::Astronomical,
-    );
-    if let Some(opp_emp) = u.empires.get_mut(&opp_eid) {
-        opp_emp.ai_difficulty = opp_diff;
-        opp_emp.ai_cheese = opp_cheese;
-    }
-    if let Some(bot_emp) = u.empires.get_mut(&bot_eid) {
-        bot_emp.ai_difficulty = AiDifficulty::Standard;
-        bot_emp.ai_cheese = None;
-    }
-    Ok(u)
+        &game.map_size,
+        SeatSpawnSpec {
+            empire_id: bot_eid,
+            name: bot_name,
+            prt: bot_prt,
+            difficulty: AiDifficulty::Standard,
+            cheese: None,
+        },
+        SeatSpawnSpec {
+            empire_id: opp_eid,
+            name: &game.opp_label,
+            prt: opp_prt,
+            difficulty: opp_diff,
+            cheese: opp_cheese,
+        },
+    ))
 }
 
 fn build_bot_turn_request(
@@ -447,11 +573,12 @@ fn build_bot_turn_request(
     bot_empire_id: EmpireId,
     bot_state: Option<String>,
     u: &UniverseState,
-) -> Result<BotTurnRequest, ApiError> {
+) -> Result<BotTurnRequest, ArenaApiError> {
     let view = build_player_view(u, bot_empire_id).ok_or_else(|| {
-        ApiError(
+        ArenaApiError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
-            "Bot empire missing from arena universe".to_string(),
+            "INTERNAL",
+            "Bot empire missing from arena universe",
         )
     })?;
     let turn_index = u.year.saturating_sub(2400);
@@ -463,6 +590,7 @@ fn build_bot_turn_request(
         turn_index,
         year: u.year,
         time_budget_ms: DEFAULT_TIME_BUDGET_MS,
+        fuel_budget: None,
         bot_state,
         view,
     })
@@ -493,26 +621,6 @@ fn flush_chunks_sync(
     Ok(())
 }
 
-fn collect_full_chunks(
-    pending: &[ArenaTurnRecord],
-    force_flush: bool,
-) -> (Vec<Vec<ArenaTurnRecord>>, usize) {
-    let mut slices = Vec::new();
-    let mut consumed = 0usize;
-    while pending.len().saturating_sub(consumed) >= TURN_CHUNK_SIZE
-        || (force_flush && consumed < pending.len())
-    {
-        let take = pending.len().saturating_sub(consumed).min(TURN_CHUNK_SIZE);
-        slices.push(pending[consumed..consumed + take].to_vec());
-        consumed += take;
-    }
-    (slices, consumed)
-}
-
-fn count_empire_planets(u: &UniverseState, eid: EmpireId) -> u32 {
-    u.planets.iter().filter(|p| p.owner == Some(eid)).count() as u32
-}
-
 fn arena_game_to_stored(
     series_id: i64,
     bot_name: &str,
@@ -522,6 +630,11 @@ fn arena_game_to_stored(
 ) -> StoredGame {
     let bot_eid = game.bot_empire_id;
     let opp_eid: EmpireId = if bot_eid == 1 { 2 } else { 1 };
+    let opp_is_bot = game.opp_difficulty.is_none();
+    let opp_diff_label = game
+        .opp_difficulty
+        .clone()
+        .unwrap_or_else(|| "WASM Bot".to_string());
     let seats = vec![
         SeatInfo {
             empire_id: bot_eid,
@@ -538,9 +651,9 @@ fn arena_game_to_stored(
             empire_id: opp_eid,
             user_id: None,
             username: Some(game.opp_label.clone()),
-            is_human: false,
+            is_human: opp_is_bot,
             team_id: team_of(&record.universe, opp_eid),
-            ai_difficulty: game.opp_difficulty.clone(),
+            ai_difficulty: opp_diff_label,
             race: record.universe.empires.get(&opp_eid).map(|e| e.race.clone()),
             ready: true,
             submitted: false,
@@ -551,11 +664,17 @@ fn arena_game_to_stored(
     StoredGame {
         id: arena_virtual_game_id(series_id, game.game_index),
         owner_user_id: 0,
-        name: format!("Arena #{} G{}: {} vs {}", series_id, game.game_index + 1, bot_name, game.opp_label),
+        name: format!(
+            "Arena #{} G{}: {} vs {}",
+            series_id,
+            game.game_index + 1,
+            bot_name,
+            game.opp_label
+        ),
         mode: "arena".to_string(),
         status: "finished".to_string(),
         invite_code: None,
-        seed: 0, // Never expose hidden arena galaxy seed!
+        seed: 0,
         human_empire_id: bot_eid,
         is_host: false,
         universe: u,
@@ -585,7 +704,18 @@ fn arena_game_to_stored(
 
 pub fn arena_router() -> Router<AppState> {
     Router::new()
+        // Public Stage 1 + Stage 2 endpoints
         .route("/api/arena/v1/bots", get(list_my_bots).post(upsert_bot))
+        .route(
+            "/api/arena/v1/bots/wasm",
+            post(upload_wasm_bot).layer(DefaultBodyLimit::max(MAX_WASM_ARTIFACT_BYTES)),
+        )
+        .route("/api/arena/v1/bots/:bot_id", get(get_bot_detail))
+        .route(
+            "/api/arena/v1/bots/:bot_id/versions",
+            post(upload_wasm_version).layer(DefaultBodyLimit::max(MAX_WASM_ARTIFACT_BYTES)),
+        )
+        .route("/api/arena/v1/bots/:bot_id/retire", post(retire_bot))
         .route("/api/arena/v1/leaderboard", get(get_leaderboard))
         .route("/api/arena/v1/runs", post(start_run))
         .route("/api/arena/v1/runs/:series_id/turn", get(get_active_turn))
@@ -611,6 +741,42 @@ pub fn arena_router() -> Router<AppState> {
             "/api/arena/v1/series/:series_id/games/:game_index/score-history",
             get(get_arena_game_score_history),
         )
+        // Internal Worker API (404 when ARENA_WORKER_SECRET unset)
+        .route("/api/arena/internal/v1/jobs/claim", post(worker_claim_job))
+        .route(
+            "/api/arena/internal/v1/jobs/:job_id/heartbeat",
+            post(worker_heartbeat),
+        )
+        .route(
+            "/api/arena/internal/v1/bots/:bot_id/wasm",
+            get(worker_get_wasm),
+        )
+        .route(
+            "/api/arena/internal/v1/jobs/:job_id/validation",
+            post(worker_submit_validation),
+        )
+        .route(
+            "/api/arena/internal/v1/jobs/:job_id/games/:game_index/chunks/:chunk_index",
+            put(worker_put_chunk).layer(DefaultBodyLimit::max(MAX_WORKER_CHUNK_BODY_BYTES)),
+        )
+        .route(
+            "/api/arena/internal/v1/jobs/:job_id/games/:game_index/result",
+            post(worker_submit_game_result),
+        )
+        .route(
+            "/api/arena/internal/v1/jobs/:job_id/complete",
+            post(worker_complete_job),
+        )
+        .route(
+            "/api/arena/internal/v1/jobs/:job_id/fail",
+            post(worker_fail_job),
+        )
+}
+
+#[derive(Deserialize, Default)]
+struct MyBotsQuery {
+    #[serde(default)]
+    include_retired: bool,
 }
 
 #[derive(Serialize)]
@@ -622,23 +788,25 @@ struct MyBotsResponse {
 
 async fn list_my_bots(
     State(state): State<AppState>,
-    AuthUser(user): AuthUser,
-) -> Result<Json<MyBotsResponse>, ApiError> {
+    headers: HeaderMap,
+    Query(query): Query<MyBotsQuery>,
+) -> Result<Json<MyBotsResponse>, ArenaApiError> {
+    let user = require_user(&state, &headers)?;
     let bots = state
         .arena
         .db
-        .list_user_bots(user.id)
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .list_user_bots(user.id, query.include_retired)
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
     let recent_series = state
         .arena
         .db
         .list_user_recent_series(user.id, 20)
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
     let active_series_id = state
         .arena
         .db
         .active_series_for_user(user.id)
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
     Ok(Json(MyBotsResponse {
         bots,
         recent_series,
@@ -653,68 +821,103 @@ struct UpsertBotRequest {
     name: String,
     #[serde(default)]
     category: Option<String>,
-    prt: String,
+    #[serde(default)]
+    prt: Option<String>,
 }
 
 async fn upsert_bot(
     State(state): State<AppState>,
-    AuthUser(user): AuthUser,
+    headers: HeaderMap,
     Json(req): Json<UpsertBotRequest>,
-) -> Result<(StatusCode, Json<ArenaBotRow>), ApiError> {
+) -> Result<(StatusCode, Json<ArenaBotRow>), ArenaApiError> {
+    let user = require_user(&state, &headers)?;
     if !state.arena.check_rate_limit(user.id) {
-        return Err(ApiError(
+        return Err(ArenaApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
-            "Arena rate limit exceeded".to_string(),
+            "RATE_LIMITED",
+            "Arena rate limit exceeded",
         ));
     }
     let clean_name = validate_single_line_str(&req.name, "Bot name", false, MAX_BOT_NAME_CHARS)
-        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+        .map_err(|e| ArenaApiError::new(StatusCode::BAD_REQUEST, "VALIDATION", e))?;
     if clean_name.chars().count() < 2 {
-        return Err(ApiError(
+        return Err(ArenaApiError::new(
             StatusCode::BAD_REQUEST,
-            "Bot name must be at least 2 characters".to_string(),
+            "VALIDATION",
+            "Bot name must be at least 2 characters",
         ));
     }
-    let prt = parse_stock_prt(&req.prt).ok_or_else(|| {
-        ApiError(
-            StatusCode::BAD_REQUEST,
-            "Invalid stock PRT (expected one of: He, Ss, Wm, Ca, Is, Sd, Pp, It, Ar, Joat)"
-                .to_string(),
-        )
-    })?;
+    let prt_code_opt = match req.prt.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => {
+            let p = parse_stock_prt(raw).ok_or_else(|| {
+                ArenaApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "VALIDATION",
+                    "Invalid stock PRT (expected one of: He, Ss, Wm, Ca, Is, Sd, Pp, It, Ar, Joat)",
+                )
+            })?;
+            Some(prt_code(p))
+        }
+        _ => None,
+    };
     let category = match req.category.as_deref() {
-        Some(raw) => BotCategory::parse(raw).ok_or_else(|| {
-            ApiError(
+        Some(raw) if !raw.trim().is_empty() => Some(BotCategory::parse(raw).ok_or_else(|| {
+            ArenaApiError::new(
                 StatusCode::BAD_REQUEST,
-                "Invalid category (expected algorithmic, llm, or hybrid)".to_string(),
+                "VALIDATION",
+                "Invalid category (expected algorithmic, llm, or hybrid)",
             )
-        })?,
-        None => BotCategory::Algorithmic,
+        })?),
+        _ => None,
     };
     let is_create = req.bot_id.is_none();
+    if is_create && prt_code_opt.is_none() {
+        return Err(ArenaApiError::new(
+            StatusCode::BAD_REQUEST,
+            "VALIDATION",
+            "prt is required when creating a bot",
+        ));
+    }
     let bot = state
         .arena
         .db
-        .upsert_remote_bot(
+        .upsert_bot(
             req.bot_id,
             user.id,
             &user.username,
             &clean_name,
             category,
-            prt_code(prt),
+            prt_code_opt,
         )
         .map_err(|e| match e.as_str() {
-            "FORBIDDEN" => ApiError(StatusCode::FORBIDDEN, "You do not own this bot".to_string()),
-            "NOT_FOUND" => ApiError(StatusCode::NOT_FOUND, "Bot not found".to_string()),
-            "ACTIVE_SERIES_PRT_LOCKED" => ApiError(
+            "FORBIDDEN" => ArenaApiError::new(StatusCode::FORBIDDEN, "FORBIDDEN", "You do not own this bot"),
+            "NOT_FOUND" => ArenaApiError::new(StatusCode::NOT_FOUND, "NOT_FOUND", "Bot not found"),
+            "PRT_LOCKED" => ArenaApiError::new(
                 StatusCode::CONFLICT,
-                "Cannot change a bot's PRT while it has an in-progress Arena series".to_string(),
+                "PRT_LOCKED",
+                "Cannot change a bot's PRT while it has an in-progress Arena series",
             ),
-            "BOT_LIMIT_REACHED" => ApiError(
+            "PRT_IMMUTABLE_FOR_WASM" => ArenaApiError::new(
+                StatusCode::CONFLICT,
+                "PRT_IMMUTABLE_FOR_WASM",
+                "Cannot change PRT on a WASM bot in place; upload a new version instead",
+            ),
+            "BOT_NOT_EDITABLE" => ArenaApiError::new(
+                StatusCode::CONFLICT,
+                "BOT_NOT_EDITABLE",
+                "Cannot edit a retired or rejected bot",
+            ),
+            "BOT_LIMIT_REACHED" => ArenaApiError::new(
                 StatusCode::BAD_REQUEST,
-                "Maximum number of registered bots per account reached".to_string(),
+                "BOT_LIMIT_REACHED",
+                "Maximum number of registered remote bots per account (20) reached",
             ),
-            _ => ApiError(StatusCode::INTERNAL_SERVER_ERROR, e),
+            "PRT_REQUIRED" => ArenaApiError::new(
+                StatusCode::BAD_REQUEST,
+                "VALIDATION",
+                "prt is required when creating a bot",
+            ),
+            _ => ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e),
         })?;
     Ok((
         if is_create {
@@ -726,18 +929,355 @@ async fn upsert_bot(
     ))
 }
 
+fn check_wasm_upload_headers_and_bytes(
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<Option<String>, ArenaApiError> {
+    let ct = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| {
+            ArenaApiError::new(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "VALIDATION",
+                "Content-Type must be application/wasm",
+            )
+        })?;
+    let base = ct.split(';').next().unwrap_or("").trim();
+    if !base.eq_ignore_ascii_case("application/wasm") {
+        return Err(ArenaApiError::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "VALIDATION",
+            "Content-Type must be application/wasm",
+        ));
+    }
+    if body.len() > MAX_WASM_ARTIFACT_BYTES {
+        return Err(ArenaApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "PAYLOAD_TOO_LARGE",
+            "WASM upload exceeds 4 MiB limit",
+        ));
+    }
+    if body.len() < WASM_MAGIC_V1.len() || body[..WASM_MAGIC_V1.len()] != WASM_MAGIC_V1 {
+        return Err(ArenaApiError::new(
+            StatusCode::BAD_REQUEST,
+            "NOT_WASM",
+            "Upload does not start with valid WASM v1 magic bytes",
+        ));
+    }
+    let idem_key = match headers.get("idempotency-key").and_then(|v| v.to_str().ok()) {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else if trimmed.len() > MAX_IDEMPOTENCY_KEY_CHARS
+                || trimmed.chars().any(|c| c.is_control())
+            {
+                return Err(ArenaApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "VALIDATION",
+                    "Invalid Idempotency-Key header (max 64 single-line chars)",
+                ));
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        None => None,
+    };
+    Ok(idem_key)
+}
+
+fn map_wasm_db_err(e: String) -> ArenaApiError {
+    match e.as_str() {
+        "NOT_FOUND" => ArenaApiError::new(StatusCode::NOT_FOUND, "NOT_FOUND", "Bot not found"),
+        "FORBIDDEN" => ArenaApiError::new(StatusCode::FORBIDDEN, "FORBIDDEN", "You do not own this WASM bot"),
+        "WASM_BOT_LIMIT" => ArenaApiError::new(
+            StatusCode::CONFLICT,
+            "WASM_BOT_LIMIT",
+            "You already have 2 active or pending WASM bot lineages",
+        ),
+        "VALIDATION_IN_PROGRESS" => ArenaApiError::new(
+            StatusCode::CONFLICT,
+            "VALIDATION_IN_PROGRESS",
+            "Another version in this lineage is already pending validation",
+        ),
+        "NOT_LATEST_VERSION" => ArenaApiError::new(
+            StatusCode::CONFLICT,
+            "NOT_LATEST_VERSION",
+            "New version must target the active version (or latest version if none is active)",
+        ),
+        "UPLOAD_LIMIT" => ArenaApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "UPLOAD_LIMIT",
+            "Maximum of 10 WASM uploads per 24 hours reached",
+        ),
+        "DAILY_GAUNTLET_LIMIT" => ArenaApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "DAILY_GAUNTLET_LIMIT",
+            "Daily worker job budget reached; try again later",
+        ),
+        "STORAGE_LIMIT" => ArenaApiError::new(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "STORAGE_LIMIT",
+            "Arena WASM storage quota is temporarily full",
+        ),
+        _ => ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e),
+    }
+}
+
+#[derive(Deserialize)]
+struct UploadWasmQuery {
+    name: String,
+    prt: String,
+    #[serde(default)]
+    category: Option<String>,
+}
+
+async fn upload_wasm_bot(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<UploadWasmQuery>,
+    body: Bytes,
+) -> Result<(StatusCode, Json<ArenaBotRow>), ArenaApiError> {
+    let user = require_user(&state, &headers)?;
+    if !state.arena.check_rate_limit(user.id) {
+        return Err(ArenaApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "RATE_LIMITED",
+            "Arena rate limit exceeded",
+        ));
+    }
+    let idem_key = check_wasm_upload_headers_and_bytes(&headers, &body)?;
+    let clean_name = validate_single_line_str(&query.name, "Bot name", false, MAX_BOT_NAME_CHARS)
+        .map_err(|e| ArenaApiError::new(StatusCode::BAD_REQUEST, "VALIDATION", e))?;
+    if clean_name.chars().count() < 2 {
+        return Err(ArenaApiError::new(
+            StatusCode::BAD_REQUEST,
+            "VALIDATION",
+            "Bot name must be at least 2 characters",
+        ));
+    }
+    let prt = parse_stock_prt(&query.prt).ok_or_else(|| {
+        ArenaApiError::new(
+            StatusCode::BAD_REQUEST,
+            "VALIDATION",
+            "Invalid stock PRT (expected one of: He, Ss, Wm, Ca, Is, Sd, Pp, It, Ar, Joat)",
+        )
+    })?;
+    let category = match query.category.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => BotCategory::parse(raw).ok_or_else(|| {
+            ArenaApiError::new(
+                StatusCode::BAD_REQUEST,
+                "VALIDATION",
+                "Invalid category (expected algorithmic, llm, or hybrid)",
+            )
+        })?,
+        _ => BotCategory::Algorithmic,
+    };
+
+    let _permit = state
+        .arena
+        .upload_semaphore
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| {
+            ArenaApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL",
+                "Upload semaphore closed",
+            )
+        })?;
+    let raw_size_bytes = body.len() as u64;
+    let raw_vec = body.to_vec();
+    let (sha, blob_zst) = tokio::task::spawn_blocking(move || -> Result<(String, Vec<u8>), String> {
+        let sha = sha256_hex(&raw_vec);
+        let zst = compress_bytes_zstd(&raw_vec)?;
+        Ok((sha, zst))
+    })
+    .await
+    .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", format!("Compress join: {}", e)))?
+    .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
+
+    let bot = state
+        .arena
+        .db
+        .create_wasm_bot(&WasmUploadParams {
+            user_id: user.id,
+            owner_username: &user.username,
+            name: &clean_name,
+            category,
+            prt_code: prt_code(prt),
+            wasm_sha256: &sha,
+            raw_size_bytes,
+            wasm_blob_zst: &blob_zst,
+            idempotency_key: idem_key.as_deref(),
+            max_wasm_storage_bytes: state.arena.max_wasm_storage_bytes,
+            max_daily_worker_jobs: state.arena.max_daily_worker_jobs,
+        })
+        .map_err(map_wasm_db_err)?;
+
+    Ok((StatusCode::ACCEPTED, Json(bot)))
+}
+
+#[derive(Deserialize, Default)]
+struct UploadWasmVersionQuery {
+    #[serde(default)]
+    prt: Option<String>,
+}
+
+async fn upload_wasm_version(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(bot_id): Path<i64>,
+    Query(query): Query<UploadWasmVersionQuery>,
+    body: Bytes,
+) -> Result<(StatusCode, Json<ArenaBotRow>), ArenaApiError> {
+    let user = require_user(&state, &headers)?;
+    if !state.arena.check_rate_limit(user.id) {
+        return Err(ArenaApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "RATE_LIMITED",
+            "Arena rate limit exceeded",
+        ));
+    }
+    let idem_key = check_wasm_upload_headers_and_bytes(&headers, &body)?;
+    let prt_override = match query.prt.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => {
+            let p = parse_stock_prt(raw).ok_or_else(|| {
+                ArenaApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "VALIDATION",
+                    "Invalid stock PRT (expected one of: He, Ss, Wm, Ca, Is, Sd, Pp, It, Ar, Joat)",
+                )
+            })?;
+            Some(prt_code(p))
+        }
+        _ => None,
+    };
+
+    let _permit = state
+        .arena
+        .upload_semaphore
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| {
+            ArenaApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL",
+                "Upload semaphore closed",
+            )
+        })?;
+    let raw_size_bytes = body.len() as u64;
+    let raw_vec = body.to_vec();
+    let (sha, blob_zst) = tokio::task::spawn_blocking(move || -> Result<(String, Vec<u8>), String> {
+        let sha = sha256_hex(&raw_vec);
+        let zst = compress_bytes_zstd(&raw_vec)?;
+        Ok((sha, zst))
+    })
+    .await
+    .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", format!("Compress join: {}", e)))?
+    .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
+
+    let bot = state
+        .arena
+        .db
+        .create_wasm_bot_version(
+            bot_id,
+            user.id,
+            &user.username,
+            prt_override,
+            &sha,
+            raw_size_bytes,
+            &blob_zst,
+            idem_key.as_deref(),
+            state.arena.max_wasm_storage_bytes,
+            state.arena.max_daily_worker_jobs,
+        )
+        .map_err(map_wasm_db_err)?;
+
+    Ok((StatusCode::ACCEPTED, Json(bot)))
+}
+
+async fn retire_bot(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(bot_id): Path<i64>,
+) -> Result<Json<ArenaBotRow>, ArenaApiError> {
+    let user = require_user(&state, &headers)?;
+    if !state.arena.check_rate_limit(user.id) {
+        return Err(ArenaApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "RATE_LIMITED",
+            "Arena rate limit exceeded",
+        ));
+    }
+    let bot = state
+        .arena
+        .db
+        .retire_bot(bot_id, user.id)
+        .map_err(|e| match e.as_str() {
+            "NOT_FOUND" => ArenaApiError::new(StatusCode::NOT_FOUND, "NOT_FOUND", "Bot not found"),
+            "FORBIDDEN" => ArenaApiError::new(StatusCode::FORBIDDEN, "FORBIDDEN", "You do not own this bot"),
+            "ACTIVE_SERIES" => ArenaApiError::new(
+                StatusCode::CONFLICT,
+                "ACTIVE_SERIES",
+                "Cannot retire a remote bot while it has an in-progress series",
+            ),
+            "BOT_ALREADY_REJECTED" => ArenaApiError::new(
+                StatusCode::CONFLICT,
+                "BOT_ALREADY_REJECTED",
+                "Rejected bots cannot be retired",
+            ),
+            _ => ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e),
+        })?;
+    Ok(Json(bot))
+}
+
+#[derive(Serialize)]
+struct BotDetailResponse {
+    bot: ArenaBotRow,
+    recent_series: Vec<ArenaSeriesSummaryRow>,
+    lineage: Vec<ArenaLineageEntry>,
+}
+
+async fn get_bot_detail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(bot_id): Path<i64>,
+) -> Result<Json<BotDetailResponse>, ArenaApiError> {
+    let requester = optional_user(&state, &headers)?;
+    let detail = state
+        .arena
+        .db
+        .get_bot_detail(bot_id, requester.map(|u| u.id))
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?
+        .ok_or_else(|| ArenaApiError::new(StatusCode::NOT_FOUND, "NOT_FOUND", "Bot not found"))?;
+    Ok(Json(BotDetailResponse {
+        bot: detail.bot,
+        recent_series: detail.recent_series,
+        lineage: detail.lineage,
+    }))
+}
+
 #[derive(Deserialize, Default)]
 struct LeaderboardQuery {
+    #[serde(default)]
+    division: Option<String>,
     #[serde(default)]
     tier: Option<String>,
     #[serde(default)]
     prt: Option<String>,
     #[serde(default)]
     category: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
 }
 
 #[derive(Serialize)]
 struct LeaderboardResponse {
+    division: String,
     bots: Vec<ArenaBotRow>,
     replay_storage_bytes: u64,
 }
@@ -745,7 +1285,19 @@ struct LeaderboardResponse {
 async fn get_leaderboard(
     State(state): State<AppState>,
     Query(query): Query<LeaderboardQuery>,
-) -> Result<Json<LeaderboardResponse>, ApiError> {
+) -> Result<Json<LeaderboardResponse>, ArenaApiError> {
+    let division = match query.division.as_deref() {
+        Some(raw) if raw.eq_ignore_ascii_case("league_1v1") => "league_1v1",
+        Some(raw) if raw.is_empty() || raw.eq_ignore_ascii_case("gauntlet") => "gauntlet",
+        None => "gauntlet",
+        Some(_) => {
+            return Err(ArenaApiError::new(
+                StatusCode::BAD_REQUEST,
+                "VALIDATION",
+                "Invalid division (expected gauntlet or league_1v1)",
+            ))
+        }
+    };
     let tier = query
         .tier
         .as_deref()
@@ -758,13 +1310,18 @@ async fn get_leaderboard(
         .category
         .as_deref()
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+    let kind = query
+        .kind
+        .as_deref()
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
     let bots = state
         .arena
         .db
-        .list_leaderboard(tier, prt, cat)
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .list_leaderboard(division, tier, prt, cat, kind)
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
     let replay_storage_bytes = state.arena.db.total_chunk_bytes().unwrap_or(0);
     Ok(Json(LeaderboardResponse {
+        division: division.to_string(),
         bots,
         replay_storage_bytes,
     }))
@@ -782,7 +1339,7 @@ struct StartRunRequest {
 }
 
 #[derive(Serialize)]
-struct StartRunResponse {
+struct StartRemoteRunResponse {
     series_id: i64,
     bot_id: i64,
     tier: String,
@@ -793,54 +1350,68 @@ struct StartRunResponse {
     turn_request: BotTurnRequest,
 }
 
+#[derive(Serialize)]
+struct StartWorkerRunResponse {
+    series_id: i64,
+    bot_id: i64,
+    tier: String,
+    ranked: bool,
+    total_games: usize,
+    max_turns: u32,
+    status: &'static str,
+    runner: &'static str,
+}
+
 async fn start_run(
     State(state): State<AppState>,
-    AuthUser(user): AuthUser,
+    headers: HeaderMap,
     Json(req): Json<StartRunRequest>,
-) -> Result<(StatusCode, Json<StartRunResponse>), ApiError> {
+) -> Result<Response, ArenaApiError> {
+    let user = require_user(&state, &headers)?;
     if !state.arena.check_rate_limit(user.id) {
-        return Err(ApiError(
+        return Err(ArenaApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
-            "Arena rate limit exceeded".to_string(),
+            "RATE_LIMITED",
+            "Arena rate limit exceeded",
         ));
     }
     let bot = state
         .arena
         .db
         .get_bot(req.bot_id)
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?
-        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Bot not found".to_string()))?;
-    if bot.user_id != user.id || bot.kind != "remote_api" {
-        return Err(ApiError(
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?
+        .ok_or_else(|| ArenaApiError::new(StatusCode::NOT_FOUND, "NOT_FOUND", "Bot not found"))?;
+    if bot.user_id != user.id || (bot.kind != "remote_api" && bot.kind != "wasm_v1") {
+        return Err(ArenaApiError::new(
             StatusCode::FORBIDDEN,
-            "You can only run your own remote_api bots".to_string(),
+            "FORBIDDEN",
+            "You can only run your own remote_api or wasm_v1 bots",
         ));
     }
-    if let Some(active_id) = state
-        .arena
-        .db
-        .active_series_for_user(user.id)
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?
-    {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            format!(
-                "You already have an active Arena series (#{}). Complete or abandon it first.",
-                active_id
-            ),
+    if bot.status != "active" {
+        return Err(ArenaApiError::new(
+            StatusCode::FORBIDDEN,
+            "BOT_NOT_ACTIVE",
+            format!("Bot is {} and cannot start a Gauntlet run", bot.status),
         ));
     }
 
-    let bot_tier = GauntletTier::parse(&bot.current_tier)
-        .ok_or_else(|| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Corrupt bot tier '{}'", bot.current_tier)))?;
+    let bot_tier = GauntletTier::parse(&bot.current_tier).ok_or_else(|| {
+        ArenaApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL",
+            format!("Corrupt bot tier '{}'", bot.current_tier),
+        )
+    })?;
     let tier = match req.tier.as_deref() {
         Some(raw) => {
             let t = GauntletTier::parse(raw).ok_or_else(|| {
-                ApiError(StatusCode::BAD_REQUEST, "Invalid gauntlet tier".to_string())
+                ArenaApiError::new(StatusCode::BAD_REQUEST, "VALIDATION", "Invalid gauntlet tier")
             })?;
             if t.rank() > bot_tier.rank() {
-                return Err(ApiError(
+                return Err(ArenaApiError::new(
                     StatusCode::FORBIDDEN,
+                    "FORBIDDEN",
                     format!(
                         "Bot is currently in {} tier; promote before running {}",
                         bot_tier.display_name(),
@@ -856,16 +1427,18 @@ async fn start_run(
     let all_pairs = tier_pair_specs(tier);
     let max_turns = req.max_turns.unwrap_or(DEFAULT_MAX_ARENA_TURNS);
     if !(10..=DEFAULT_MAX_ARENA_TURNS).contains(&max_turns) {
-        return Err(ApiError(
+        return Err(ArenaApiError::new(
             StatusCode::BAD_REQUEST,
+            "VALIDATION",
             format!("max_turns must be between 10 and {}", DEFAULT_MAX_ARENA_TURNS),
         ));
     }
     let pair_count = match req.practice_pairs {
         Some(p) => {
             if p == 0 || p > all_pairs.len() {
-                return Err(ApiError(
+                return Err(ArenaApiError::new(
                     StatusCode::BAD_REQUEST,
+                    "VALIDATION",
                     format!("practice_pairs must be between 1 and {}", all_pairs.len()),
                 ));
             }
@@ -873,7 +1446,8 @@ async fn start_run(
         }
         None => all_pairs.len(),
     };
-    let ranked = pair_count == all_pairs.len() && max_turns == DEFAULT_MAX_ARENA_TURNS && tier == bot_tier;
+    let ranked =
+        pair_count == all_pairs.len() && max_turns == DEFAULT_MAX_ARENA_TURNS && tier == bot_tier;
 
     let mut games = Vec::with_capacity(pair_count * 2);
     for (pair_idx, spec) in all_pairs.iter().take(pair_count).enumerate() {
@@ -891,14 +1465,94 @@ async fn start_run(
                 opp_label: spec.opp_label.to_string(),
                 map_size: spec.map_size_str().to_string(),
                 num_planets: spec.num_planets,
-                opp_difficulty: format!("{:?}", spec.opp_difficulty),
+                opp_difficulty: Some(format!("{:?}", spec.opp_difficulty)),
                 opp_cheese,
             });
         }
     }
 
-    let bot_prt = parse_stock_prt(&bot.prt)
-        .ok_or_else(|| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Corrupt bot prt '{}'", bot.prt)))?;
+    if bot.kind == "wasm_v1" {
+        let total_games = games.len();
+        let series_id = state
+            .arena
+            .db
+            .create_worker_gauntlet_series(
+                &NewSeriesSpec {
+                    bot_id: bot.id,
+                    user_id: user.id,
+                    bot_name: &bot.name,
+                    bot_prt: &bot.prt,
+                    bot_category: &bot.category,
+                    tier,
+                    ranked,
+                    max_turns,
+                    games: &games,
+                },
+                state.arena.max_daily_worker_jobs,
+            )
+            .map_err(|e| match e.as_str() {
+                "NOT_FOUND" => ArenaApiError::new(StatusCode::NOT_FOUND, "NOT_FOUND", "Bot not found"),
+                "FORBIDDEN" | "TIER_LOCKED" => ArenaApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "FORBIDDEN",
+                    "Cannot start this Gauntlet tier for the selected bot",
+                ),
+                "BOT_NOT_ACTIVE" => ArenaApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "BOT_NOT_ACTIVE",
+                    "Bot is no longer active and cannot start a Gauntlet run",
+                ),
+                "ACTIVE_SERIES" => ArenaApiError::new(
+                    StatusCode::CONFLICT,
+                    "ACTIVE_SERIES",
+                    "You already have a queued or running worker Gauntlet",
+                ),
+                "DAILY_GAUNTLET_LIMIT" => ArenaApiError::new(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "DAILY_GAUNTLET_LIMIT",
+                    "Daily worker Gauntlet limit reached (12/24h per user or global budget)",
+                ),
+                _ => ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e),
+            })?;
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(StartWorkerRunResponse {
+                series_id,
+                bot_id: bot.id,
+                tier: tier.as_str().to_string(),
+                ranked,
+                total_games,
+                max_turns,
+                status: "queued",
+                runner: "worker",
+            }),
+        )
+            .into_response());
+    }
+
+    if let Some(active_id) = state
+        .arena
+        .db
+        .active_series_for_user(user.id)
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?
+    {
+        return Err(ArenaApiError::new(
+            StatusCode::CONFLICT,
+            "ACTIVE_SERIES",
+            format!(
+                "You already have an active Arena series (#{}). Complete or abandon it first.",
+                active_id
+            ),
+        ));
+    }
+
+    let bot_prt = parse_stock_prt(&bot.prt).ok_or_else(|| {
+        ArenaApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL",
+            format!("Corrupt bot prt '{}'", bot.prt),
+        )
+    })?;
 
     let series_id = state
         .arena
@@ -915,94 +1569,115 @@ async fn start_run(
             games: &games,
         })
         .map_err(|e| match e.as_str() {
-            "CONFLICT_ACTIVE_SERIES" => ApiError(
-                StatusCode::CONFLICT,
-                "You already have an active Arena series. Complete or abandon it first.".to_string(),
+            "NOT_FOUND" => ArenaApiError::new(StatusCode::NOT_FOUND, "NOT_FOUND", "Bot not found"),
+            "FORBIDDEN" | "TIER_LOCKED" => ArenaApiError::new(
+                StatusCode::FORBIDDEN,
+                "FORBIDDEN",
+                "Cannot start this Gauntlet tier for the selected bot",
             ),
-            _ => ApiError(StatusCode::INTERNAL_SERVER_ERROR, e),
+            "BOT_NOT_ACTIVE" => ArenaApiError::new(
+                StatusCode::FORBIDDEN,
+                "BOT_NOT_ACTIVE",
+                "Bot is no longer active and cannot start a Gauntlet run",
+            ),
+            "CONFLICT_ACTIVE_SERIES" => ArenaApiError::new(
+                StatusCode::CONFLICT,
+                "ACTIVE_SERIES",
+                "You already have an active Arena series. Complete or abandon it first.",
+            ),
+            _ => ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e),
         })?;
 
     let first_game = state
         .arena
         .db
         .get_series_games(series_id)
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?
         .into_iter()
         .next()
         .ok_or_else(|| {
-            ApiError(
+            ArenaApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "Created series has no games".to_string(),
+                "INTERNAL",
+                "Created series has no games",
             )
         })?;
     let total_games = games.len();
     let bot_name_clone = bot.name.clone();
     let db_for_init = state.arena.db.clone();
-    let (run, turn_request) = tokio::task::spawn_blocking(move || -> Result<(ActiveArenaRun, BotTurnRequest), ApiError> {
-        let universe = spawn_arena_game_universe(&bot_name_clone, bot_prt, &first_game)
-            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        let init_stats = compute_empire_turn_stats(&universe);
-        let pending_chunk = vec![ArenaTurnRecord {
-            year: universe.year,
-            universe: universe.clone(),
-            replays: vec![],
-        }];
-        let score_curve = vec![ArenaScorePoint {
-            year: universe.year,
-            stats: init_stats,
-        }];
-        let turn_request = build_bot_turn_request(
-            series_id,
-            0,
-            total_games,
-            first_game.bot_empire_id,
-            None,
-            &universe,
-        )?;
-        let snap = CheckpointSnapshot {
-            series_id,
-            game_index: 0,
-            bot_state: None,
-            universe: universe.clone(),
-            pending_chunk: pending_chunk.clone(),
-            score_curve: score_curve.clone(),
-            fault_count: 0,
-            consecutive_faults: 0,
-        };
-        persist_checkpoint_sync(&db_for_init, &snap)
-            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        let run = ActiveArenaRun {
-            series_id,
-            user_id: user.id,
-            bot_id: bot.id,
-            bot_name: bot_name_clone,
-            bot_prt,
-            tier,
-            max_turns,
-            games_total: total_games,
-            game_index: 0,
-            universe,
-            bot_state: None,
-            pending_chunk,
-            score_curve,
-            fault_count: 0,
-            consecutive_faults: 0,
-            last_touched: Instant::now(),
-        };
-        Ok((run, turn_request))
-    })
+    let (run, turn_request) = tokio::task::spawn_blocking(
+        move || -> Result<(ActiveArenaRun, BotTurnRequest), ArenaApiError> {
+            let universe = spawn_arena_game_universe(&bot_name_clone, bot_prt, &first_game)
+                .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
+            let init_stats = compute_empire_turn_stats(&universe);
+            let pending_chunk = vec![ArenaTurnRecord {
+                year: universe.year,
+                universe: universe.clone(),
+                replays: vec![],
+            }];
+            let score_curve = vec![ArenaScorePoint {
+                year: universe.year,
+                stats: init_stats,
+            }];
+            let turn_request = build_bot_turn_request(
+                series_id,
+                0,
+                total_games,
+                first_game.bot_empire_id,
+                None,
+                &universe,
+            )?;
+            let snap = CheckpointSnapshot {
+                series_id,
+                game_index: 0,
+                bot_state: None,
+                universe: universe.clone(),
+                pending_chunk: pending_chunk.clone(),
+                score_curve: score_curve.clone(),
+                fault_count: 0,
+                consecutive_faults: 0,
+            };
+            persist_checkpoint_sync(&db_for_init, &snap)
+                .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
+            let run = ActiveArenaRun {
+                series_id,
+                user_id: user.id,
+                bot_id: bot.id,
+                bot_name: bot_name_clone,
+                bot_prt,
+                tier,
+                max_turns,
+                games_total: total_games,
+                game_index: 0,
+                universe,
+                bot_state: None,
+                pending_chunk,
+                score_curve,
+                fault_count: 0,
+                consecutive_faults: 0,
+                last_touched: Instant::now(),
+            };
+            Ok((run, turn_request))
+        },
+    )
     .await
-    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Start worker join: {}", e)))??;
+    .map_err(|e| {
+        ArenaApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL",
+            format!("Start worker join: {}", e),
+        )
+    })??;
 
     state
         .arena
         .insert_active_run(run)
         .await
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
 
     Ok((
         StatusCode::CREATED,
-        Json(StartRunResponse {
+        Json(StartRemoteRunResponse {
             series_id,
             bot_id: bot.id,
             tier: tier.as_str().to_string(),
@@ -1012,7 +1687,8 @@ async fn start_run(
             max_turns,
             turn_request,
         }),
-    ))
+    )
+        .into_response())
 }
 
 #[derive(Deserialize)]
@@ -1050,15 +1726,18 @@ fn check_series_ownership(
     db: &ArenaDb,
     series_id: i64,
     user_id: i64,
-) -> Result<ArenaSeriesSummaryRow, ApiError> {
+) -> Result<ArenaSeriesSummaryRow, ArenaApiError> {
     let srow = db
         .get_series_summary(series_id)
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?
-        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Arena series not found".to_string()))?;
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?
+        .ok_or_else(|| {
+            ArenaApiError::new(StatusCode::NOT_FOUND, "NOT_FOUND", "Arena series not found")
+        })?;
     if srow.user_id != user_id {
-        return Err(ApiError(
+        return Err(ArenaApiError::new(
             StatusCode::FORBIDDEN,
-            "You do not own this Arena series".to_string(),
+            "FORBIDDEN",
+            "You do not own this Arena series",
         ));
     }
     Ok(srow)
@@ -1066,40 +1745,45 @@ fn check_series_ownership(
 
 async fn get_active_turn(
     State(state): State<AppState>,
-    AuthUser(user): AuthUser,
+    headers: HeaderMap,
     Path(series_id): Path<i64>,
-) -> Result<Json<StepRunResponse>, ApiError> {
+) -> Result<Json<StepRunResponse>, ArenaApiError> {
+    let user = require_user(&state, &headers)?;
     if !state.arena.check_rate_limit(user.id) {
-        return Err(ApiError(
+        return Err(ArenaApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
-            "Arena rate limit exceeded".to_string(),
+            "RATE_LIMITED",
+            "Arena rate limit exceeded",
         ));
     }
     let pre = check_series_ownership(&state.arena.db, series_id, user.id)?;
-    if pre.status != "in_progress" {
-        return Err(ApiError(
+    if pre.runner != "remote" || pre.status != "in_progress" {
+        return Err(ArenaApiError::new(
             StatusCode::CONFLICT,
-            format!("Arena series #{} is already {}", series_id, pre.status),
+            "SERIES_NOT_ACTIVE",
+            format!("Arena series #{} is not an active interactive run", series_id),
         ));
     }
 
     let _guard = state.arena.lock_series(series_id).await;
     let srow = check_series_ownership(&state.arena.db, series_id, user.id)?;
-    if srow.status != "in_progress" {
-        return Err(ApiError(
+    if srow.runner != "remote" || srow.status != "in_progress" {
+        return Err(ArenaApiError::new(
             StatusCode::CONFLICT,
-            format!("Arena series #{} is already {}", series_id, srow.status),
+            "SERIES_NOT_ACTIVE",
+            format!("Arena series #{} is not an active interactive run", series_id),
         ));
     }
     let run_arc = state
         .arena
         .get_or_restore_active_run(series_id)
         .await
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?
         .ok_or_else(|| {
-            ApiError(
+            ArenaApiError::new(
                 StatusCode::CONFLICT,
-                "Active Arena run state is unavailable; abandon and restart".to_string(),
+                "SERIES_NOT_ACTIVE",
+                "Active Arena run state is unavailable; abandon and restart",
             )
         })?;
     let (game_index, total_games, bot_state, universe) = {
@@ -1116,10 +1800,11 @@ async fn get_active_turn(
         .arena
         .db
         .get_series_games(series_id)
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
     let cur_game = games.get(game_index).ok_or_else(|| {
-        ApiError(
+        ArenaApiError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL",
             format!("Missing series game index {}", game_index),
         )
     })?;
@@ -1128,7 +1813,13 @@ async fn get_active_turn(
         build_bot_turn_request(series_id, game_index, total_games, bot_eid, bot_state, &universe)
     })
     .await
-    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Turn worker join: {}", e)))??;
+    .map_err(|e| {
+        ArenaApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL",
+            format!("Turn worker join: {}", e),
+        )
+    })??;
 
     Ok(Json(StepRunResponse {
         status: "playing",
@@ -1146,34 +1837,41 @@ async fn get_active_turn(
 
 async fn step_run(
     State(state): State<AppState>,
-    AuthUser(user): AuthUser,
+    headers: HeaderMap,
     Path(series_id): Path<i64>,
     Json(req): Json<StepRunRequest>,
-) -> Result<Json<StepRunResponse>, ApiError> {
+) -> Result<Json<StepRunResponse>, ArenaApiError> {
+    let user = require_user(&state, &headers)?;
     if !state.arena.check_rate_limit(user.id) {
-        return Err(ApiError(
+        return Err(ArenaApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
-            "Arena rate limit exceeded (sustained 10 turns/sec, burst 20)".to_string(),
+            "RATE_LIMITED",
+            "Arena rate limit exceeded (sustained 10 turns/sec, burst 20)",
         ));
     }
-    validate_bot_state(&req.bot_state).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
-    validate_orders_strings(&req.orders)?;
+    if !req.fault {
+        validate_bot_state(&req.bot_state)
+            .map_err(|e| ArenaApiError::new(StatusCode::BAD_REQUEST, "VALIDATION", e))?;
+        validate_orders_strings(&req.orders)
+            .map_err(|e| ArenaApiError::new(StatusCode::BAD_REQUEST, "VALIDATION", e))?;
+    }
 
-    // Ownership/existence check BEFORE acquiring series_locks so arbitrary ids cannot allocate lock entries.
     let pre = check_series_ownership(&state.arena.db, series_id, user.id)?;
-    if pre.status != "in_progress" {
-        return Err(ApiError(
+    if pre.runner != "remote" || pre.status != "in_progress" {
+        return Err(ArenaApiError::new(
             StatusCode::CONFLICT,
-            format!("Arena series #{} is already {}", series_id, pre.status),
+            "SERIES_NOT_ACTIVE",
+            format!("Arena series #{} is not an active interactive run", series_id),
         ));
     }
 
     let _guard = state.arena.lock_series(series_id).await;
     let srow = check_series_ownership(&state.arena.db, series_id, user.id)?;
-    if srow.status != "in_progress" {
-        return Err(ApiError(
+    if srow.runner != "remote" || srow.status != "in_progress" {
+        return Err(ArenaApiError::new(
             StatusCode::CONFLICT,
-            format!("Arena series #{} is already {}", series_id, srow.status),
+            "SERIES_NOT_ACTIVE",
+            format!("Arena series #{} is not an active interactive run", series_id),
         ));
     }
 
@@ -1181,18 +1879,20 @@ async fn step_run(
         .arena
         .get_or_restore_active_run(series_id)
         .await
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?
         .ok_or_else(|| {
-            ApiError(
+            ArenaApiError::new(
                 StatusCode::CONFLICT,
-                "Active Arena run state is unavailable; abandon and restart".to_string(),
+                "SERIES_NOT_ACTIVE",
+                "Active Arena run state is unavailable; abandon and restart",
             )
         })?;
 
     let mut run = run_arc.lock().await;
     if req.game_index != run.game_index || req.year != run.universe.year {
-        return Err(ApiError(
+        return Err(ArenaApiError::new(
             StatusCode::CONFLICT,
+            "TURN_MISMATCH",
             format!(
                 "Expected (game_index={}, year={}), got ({}, {})",
                 run.game_index, run.universe.year, req.game_index, req.year
@@ -1204,53 +1904,47 @@ async fn step_run(
         .arena
         .db
         .get_series_games(series_id)
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
     let cur_game = games.get(run.game_index).cloned().ok_or_else(|| {
-        ApiError(
+        ArenaApiError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL",
             format!("Missing series game index {}", run.game_index),
         )
     })?;
     let bot_eid = cur_game.bot_empire_id;
     let opp_eid: EmpireId = if bot_eid == 1 { 2 } else { 1 };
-    let opp_diff = parse_difficulty(&cur_game.opp_difficulty);
-    let opp_cheese = parse_cheese(cur_game.opp_cheese.as_deref());
-    let opp_prt = parse_stock_prt(&cur_game.opp_prt).ok_or_else(|| {
-        ApiError(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Corrupt opp_prt '{}'", cur_game.opp_prt),
-        )
-    })?;
+    let opp_prt = cur_game.opp_prt.clone();
+    let opp_diff = cur_game.opp_difficulty.clone();
+    let opp_cheese = cur_game.opp_cheese.clone();
 
-    let bot_orders = req.orders;
+    // Spec §3.4 (M4): fault=true forces empty orders and ignores req.bot_state.
+    let bot_orders = if req.fault {
+        EmpireOrders::default()
+    } else {
+        req.orders
+    };
     let mut universe = run.universe.clone();
     let seed = cur_game.seed;
-    let (next_u, replays, next_stats) = tokio::task::spawn_blocking(move || {
+    let (next_u, replays, next_stats) = tokio::task::spawn_blocking(move || -> Result<_, String> {
         let mut all_orders = BTreeMap::new();
         all_orders.insert(bot_eid, bot_orders);
-        if let Some(opp_view) = build_player_view(&universe, opp_eid) {
-            let arch = match opp_cheese {
-                Some(AiCheeseStrategy::FrigateRush) => AiArchetype::FrigateRushCheese,
-                Some(AiCheeseStrategy::EcoTurtle) => AiArchetype::PureEcoTurtle,
-                Some(AiCheeseStrategy::PacketSpam) => AiArchetype::PacketSpamCheese,
-                Some(AiCheeseStrategy::MineWall) => AiArchetype::MineWallCheese,
-                None => AiArchetype::Standard(opp_diff),
-            };
-            let profile = profile_for(arch, opp_prt);
-            let ai_seed = seed
-                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                .wrapping_add((universe.year as u64) << 12)
-                ^ (opp_eid as u64);
-            let mut rng = ChaCha8Rng::seed_from_u64(ai_seed);
-            let opp_orders = plan_turn_with_profile(&opp_view, &profile, &mut rng);
-            all_orders.insert(opp_eid, opp_orders);
-        }
+        let opp_orders = compute_house_ai_orders(
+            &universe,
+            seed,
+            opp_eid,
+            &opp_prt,
+            opp_diff.as_deref(),
+            opp_cheese.as_deref(),
+        )?;
+        all_orders.insert(opp_eid, opp_orders);
         let replays = resolve_turn(&mut universe, &all_orders);
         let stats = compute_empire_turn_stats(&universe);
-        (universe, replays, stats)
+        Ok((universe, replays, stats))
     })
     .await
-    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Worker join: {}", e)))?;
+    .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", format!("Worker join: {}", e)))?
+    .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
 
     let next_fault_count = if req.fault {
         run.fault_count + 1
@@ -1262,7 +1956,6 @@ async fn step_run(
     } else {
         0
     };
-    // Preserve previous bot_state when a turn faults (matches arena-local).
     let next_bot_state = if req.fault {
         run.bot_state.clone()
     } else {
@@ -1284,8 +1977,16 @@ async fn step_run(
     let forfeit = next_consec_faults >= 5;
     let game_over = if forfeit {
         let stats = compute_empire_turn_stats(&next_u);
-        let s1 = stats.iter().find(|s| s.empire_id == 1).map(|s| s.score as u64).unwrap_or(0);
-        let s2 = stats.iter().find(|s| s.empire_id == 2).map(|s| s.score as u64).unwrap_or(0);
+        let s1 = stats
+            .iter()
+            .find(|s| s.empire_id == 1)
+            .map(|s| s.score as u64)
+            .unwrap_or(0);
+        let s2 = stats
+            .iter()
+            .find(|s| s.empire_id == 2)
+            .map(|s| s.score as u64)
+            .unwrap_or(0);
         Some((Some(opp_eid), s1, s2))
     } else {
         evaluate_arena_game_over(&next_u, run.max_turns)
@@ -1297,8 +1998,8 @@ async fn step_run(
         let db_flush = state.arena.db.clone();
         tokio::task::spawn_blocking(move || flush_chunks_sync(&db_flush, series_id, cur_game_idx, &slices))
             .await
-            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Flush join: {}", e)))?
-            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", format!("Flush join: {}", e)))?
+            .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
 
         let (bot_score, opp_score) = if bot_eid == 1 {
             (score_e1, score_e2)
@@ -1319,6 +2020,7 @@ async fn step_run(
             bot_planets: count_empire_planets(&next_u, bot_eid),
             opp_planets: count_empire_planets(&next_u, opp_eid),
             fault_count: next_fault_count,
+            forfeited: forfeit,
         };
 
         let next_idx = if cur_game_idx + 1 < run.games_total {
@@ -1330,12 +2032,13 @@ async fn step_run(
             .arena
             .db
             .finalize_game_and_update_partial(series_id, &completed_game, &next_curve, next_idx)
-            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
 
         if let Some(next_game_idx) = next_idx {
             let next_game = games.get(next_game_idx).cloned().ok_or_else(|| {
-                ApiError(
+                ArenaApiError::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
+                    "INTERNAL",
                     format!("Missing next series game index {}", next_game_idx),
                 )
             })?;
@@ -1344,9 +2047,9 @@ async fn step_run(
             let total_games = run.games_total;
             let db_next = state.arena.db.clone();
             let (ng_u, ng_pending, ng_curve, turn_request) = tokio::task::spawn_blocking(
-                move || -> Result<(UniverseState, Vec<ArenaTurnRecord>, Vec<ArenaScorePoint>, BotTurnRequest), ApiError> {
+                move || -> Result<(UniverseState, Vec<ArenaTurnRecord>, Vec<ArenaScorePoint>, BotTurnRequest), ArenaApiError> {
                     let nu = spawn_arena_game_universe(&bot_name_clone, bot_prt, &next_game)
-                        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+                        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
                     let init_stats = compute_empire_turn_stats(&nu);
                     let pc = vec![ArenaTurnRecord {
                         year: nu.year,
@@ -1376,12 +2079,12 @@ async fn step_run(
                         consecutive_faults: 0,
                     };
                     persist_checkpoint_sync(&db_next, &snap)
-                        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+                        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
                     Ok((nu, pc, sc, tr))
                 },
             )
             .await
-            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Next game join: {}", e)))??;
+            .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", format!("Next game join: {}", e)))??;
 
             run.game_index = next_game_idx;
             run.universe = ng_u;
@@ -1406,12 +2109,11 @@ async fn step_run(
             }));
         }
 
-        // Last game completed: finalize series, apply Glicko-2 & tier change, prune old chunks.
         let finalized = state
             .arena
             .db
             .complete_series(series_id)
-            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
         drop(run);
         state.arena.remove_active_run(series_id);
         if let Err(err) = state.arena.prune_chunks_async().await {
@@ -1432,7 +2134,6 @@ async fn step_run(
         }));
     }
 
-    // Normal mid-game step: flush any full chunks + save per-turn checkpoint + build next request off async threads.
     let (slices, consumed) = collect_full_chunks(&next_pending, false);
     let remaining_pending = next_pending[consumed..].to_vec();
     let g_idx = run.game_index;
@@ -1448,15 +2149,22 @@ async fn step_run(
         consecutive_faults: next_consec_faults,
     };
     let db_step = state.arena.db.clone();
-    let turn_request = tokio::task::spawn_blocking(move || -> Result<BotTurnRequest, ApiError> {
+    let turn_request = tokio::task::spawn_blocking(move || -> Result<BotTurnRequest, ArenaApiError> {
         flush_chunks_sync(&db_step, series_id, g_idx, &slices)
-            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
         persist_checkpoint_sync(&db_step, &snap)
-            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        build_bot_turn_request(series_id, g_idx, total_games, bot_eid, snap.bot_state, &snap.universe)
+            .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
+        build_bot_turn_request(
+            series_id,
+            g_idx,
+            total_games,
+            bot_eid,
+            snap.bot_state,
+            &snap.universe,
+        )
     })
     .await
-    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Step persist join: {}", e)))??;
+    .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", format!("Step persist join: {}", e)))??;
 
     run.universe = next_u;
     run.bot_state = next_bot_state;
@@ -1482,13 +2190,15 @@ async fn step_run(
 
 async fn abandon_run(
     State(state): State<AppState>,
-    AuthUser(user): AuthUser,
+    headers: HeaderMap,
     Path(series_id): Path<i64>,
-) -> Result<Json<ArenaSeriesSummaryRow>, ApiError> {
+) -> Result<Json<ArenaSeriesSummaryRow>, ArenaApiError> {
+    let user = require_user(&state, &headers)?;
     if !state.arena.check_rate_limit(user.id) {
-        return Err(ApiError(
+        return Err(ArenaApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
-            "Arena rate limit exceeded".to_string(),
+            "RATE_LIMITED",
+            "Arena rate limit exceeded",
         ));
     }
     let _pre = check_series_ownership(&state.arena.db, series_id, user.id)?;
@@ -1498,13 +2208,26 @@ async fn abandon_run(
         .db
         .abandon_series(series_id, user.id)
         .map_err(|e| match e.as_str() {
-            "FORBIDDEN" => ApiError(
+            "FORBIDDEN" => ArenaApiError::new(
                 StatusCode::FORBIDDEN,
-                "You do not own this Arena series".to_string(),
+                "FORBIDDEN",
+                "You do not own this Arena series",
             ),
-            _ => ApiError(StatusCode::INTERNAL_SERVER_ERROR, e),
+            "SERIES_NOT_ACTIVE" => ArenaApiError::new(
+                StatusCode::CONFLICT,
+                "SERIES_NOT_ACTIVE",
+                "Cannot abandon a completed or failed series",
+            ),
+            "RUN_NOT_ABANDONABLE" => ArenaApiError::new(
+                StatusCode::CONFLICT,
+                "RUN_NOT_ABANDONABLE",
+                "Only queued worker Gauntlets and active interactive runs can be abandoned",
+            ),
+            _ => ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e),
         })?
-        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Arena series not found".to_string()))?;
+        .ok_or_else(|| {
+            ArenaApiError::new(StatusCode::NOT_FOUND, "NOT_FOUND", "Arena series not found")
+        })?;
     state.arena.remove_active_run(series_id);
     Ok(Json(row))
 }
@@ -1518,18 +2241,20 @@ struct SeriesDetailResponse {
 async fn get_series_detail(
     State(state): State<AppState>,
     Path(series_id): Path<i64>,
-) -> Result<Json<SeriesDetailResponse>, ApiError> {
+) -> Result<Json<SeriesDetailResponse>, ArenaApiError> {
     let series = state
         .arena
         .db
         .get_series_summary(series_id)
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?
-        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Arena series not found".to_string()))?;
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?
+        .ok_or_else(|| {
+            ArenaApiError::new(StatusCode::NOT_FOUND, "NOT_FOUND", "Arena series not found")
+        })?;
     let games = state
         .arena
         .db
         .get_series_games(series_id)
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
     Ok(Json(SeriesDetailResponse { series, games }))
 }
 
@@ -1537,24 +2262,28 @@ fn ensure_replay_unlocked(
     db: &ArenaDb,
     series_id: i64,
     game_index: usize,
-) -> Result<(ArenaSeriesSummaryRow, ArenaGameRow), ApiError> {
+) -> Result<(ArenaSeriesSummaryRow, ArenaGameRow), ArenaApiError> {
     let series = db
         .get_series_summary(series_id)
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?
-        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Arena series not found".to_string()))?;
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?
+        .ok_or_else(|| {
+            ArenaApiError::new(StatusCode::NOT_FOUND, "NOT_FOUND", "Arena series not found")
+        })?;
     let Some((unlocked, game)) = db
         .is_pair_replay_unlocked(series_id, game_index)
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?
     else {
-        return Err(ApiError(
+        return Err(ArenaApiError::new(
             StatusCode::NOT_FOUND,
-            "Arena game not found".to_string(),
+            "NOT_FOUND",
+            "Arena game not found",
         ));
     };
     if !unlocked {
-        return Err(ApiError(
+        return Err(ArenaApiError::new(
             StatusCode::FORBIDDEN,
-            "Replay is locked until both games in this mirrored pair complete".to_string(),
+            "FORBIDDEN",
+            "Replay is locked until both games in this mirrored pair complete",
         ));
     }
     Ok((series, game))
@@ -1574,54 +2303,82 @@ async fn get_arena_game_state(
     State(state): State<AppState>,
     Path((series_id, game_index)): Path<(i64, usize)>,
     Query(query): Query<ArenaGameStateQuery>,
-) -> Result<Json<crate::api::GameStateResponse>, ApiError> {
-    let pov_empire = parse_pov_empire(query.pov.as_deref(), query.empire_id)?;
+) -> Result<Json<crate::api::GameStateResponse>, ArenaApiError> {
+    let pov_empire = parse_pov_empire(query.pov.as_deref(), query.empire_id)
+        .map_err(|e| ArenaApiError::new(e.0, "VALIDATION", e.1))?;
     let (series, game) = ensure_replay_unlocked(&state.arena.db, series_id, game_index)?;
-    let target_year = query.turn_id.map(|t| t.max(0) as u32);
+    let target_year = match query.turn_id {
+        Some(t) => Some(u32::try_from(t).map_err(|_| {
+            ArenaApiError::new(StatusCode::NOT_FOUND, "NOT_FOUND", "Turn year not found")
+        })?),
+        None => None,
+    };
     let _permit = state
         .arena
         .decode_semaphore
         .clone()
         .acquire_owned()
         .await
-        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "Decode semaphore closed".to_string()))?;
+        .map_err(|_| {
+            ArenaApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL",
+                "Decode semaphore closed",
+            )
+        })?;
     let db = state.arena.db.clone();
-    let resp = tokio::task::spawn_blocking(move || -> Result<crate::api::GameStateResponse, ApiError> {
-        let Some(blob) = db
-            .load_turn_chunk_blob(series_id, game_index, target_year)
-            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?
-        else {
-            return Err(ApiError(
-                StatusCode::GONE,
-                "Detailed turn replay chunks for this series have been pruned; score graphs remain available".to_string(),
-            ));
-        };
-        let chunk = decompress_turn_chunk(&blob)
-            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        let record = match target_year {
-            Some(y) => chunk.into_iter().find(|r| r.year == y),
-            None => chunk.into_iter().last(),
-        }
-        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Turn year not found".to_string()))?;
-        let total_turns = game.final_year.saturating_sub(2400) + 1;
-        let stored = arena_game_to_stored(series_id, &series.bot_name, &game, record, total_turns);
-        build_spectator_state_response(&stored, pov_empire)
-    })
+    let resp = tokio::task::spawn_blocking(
+        move || -> Result<crate::api::GameStateResponse, ArenaApiError> {
+            let Some(blob) = db
+                .load_turn_chunk_blob(series_id, game_index, target_year)
+                .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?
+            else {
+                let has_any = db
+                    .has_any_turn_chunks(series_id, game_index)
+                    .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
+                if has_any {
+                    return Err(ArenaApiError::new(
+                        StatusCode::NOT_FOUND,
+                        "NOT_FOUND",
+                        "Turn year not found",
+                    ));
+                }
+                return Err(ArenaApiError::new(
+                    StatusCode::GONE,
+                    "REPLAY_PRUNED",
+                    "Detailed turn replay chunks for this series have been pruned; score graphs remain available",
+                ));
+            };
+            let chunk = decompress_turn_chunk(&blob)
+                .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
+            let record = match target_year {
+                Some(y) => chunk.into_iter().find(|r| r.year == y),
+                None => chunk.into_iter().last(),
+            }
+            .ok_or_else(|| {
+                ArenaApiError::new(StatusCode::NOT_FOUND, "NOT_FOUND", "Turn year not found")
+            })?;
+            let total_turns = game.final_year.saturating_sub(2400) + 1;
+            let stored = arena_game_to_stored(series_id, &series.bot_name, &game, record, total_turns);
+            build_spectator_state_response(&stored, pov_empire)
+                .map_err(|e| ArenaApiError::new(e.0, "INTERNAL", e.1))
+        },
+    )
     .await
-    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Worker join: {}", e)))??;
+    .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", format!("Worker join: {}", e)))??;
     Ok(Json(resp))
 }
 
 async fn get_arena_game_history(
     State(state): State<AppState>,
     Path((series_id, game_index)): Path<(i64, usize)>,
-) -> Result<Json<HistoryResponse>, ApiError> {
+) -> Result<Json<HistoryResponse>, ArenaApiError> {
     let (_series, game) = ensure_replay_unlocked(&state.arena.db, series_id, game_index)?;
     let metas = state
         .arena
         .db
         .list_chunk_metas(series_id, game_index)
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
     let mut battle_years = std::collections::BTreeSet::new();
     let mut years = Vec::new();
     for m in metas {
@@ -1664,34 +2421,56 @@ async fn get_arena_game_replays(
     State(state): State<AppState>,
     Path((series_id, game_index, turn_id)): Path<(i64, usize, i64)>,
     Query(query): Query<ArenaGameStateQuery>,
-) -> Result<Json<TurnReplaysResponse>, ApiError> {
-    let pov_empire = parse_pov_empire(query.pov.as_deref(), query.empire_id)?;
+) -> Result<Json<TurnReplaysResponse>, ArenaApiError> {
+    let pov_empire = parse_pov_empire(query.pov.as_deref(), query.empire_id)
+        .map_err(|e| ArenaApiError::new(e.0, "VALIDATION", e.1))?;
     let (_series, _game) = ensure_replay_unlocked(&state.arena.db, series_id, game_index)?;
-    let target_year = turn_id.max(0) as u32;
+    let target_year = u32::try_from(turn_id).map_err(|_| {
+        ArenaApiError::new(StatusCode::NOT_FOUND, "NOT_FOUND", "Turn year not found")
+    })?;
     let _permit = state
         .arena
         .decode_semaphore
         .clone()
         .acquire_owned()
         .await
-        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "Decode semaphore closed".to_string()))?;
+        .map_err(|_| {
+            ArenaApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL",
+                "Decode semaphore closed",
+            )
+        })?;
     let db = state.arena.db.clone();
-    let replays = tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
+    let replays = tokio::task::spawn_blocking(move || -> Result<_, ArenaApiError> {
         let Some(blob) = db
             .load_turn_chunk_blob(series_id, game_index, Some(target_year))
-            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?
+            .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?
         else {
-            return Err(ApiError(
+            let has_any = db
+                .has_any_turn_chunks(series_id, game_index)
+                .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
+            if has_any {
+                return Err(ArenaApiError::new(
+                    StatusCode::NOT_FOUND,
+                    "NOT_FOUND",
+                    "Turn year not found",
+                ));
+            }
+            return Err(ArenaApiError::new(
                 StatusCode::GONE,
-                "Replay chunks pruned".to_string(),
+                "REPLAY_PRUNED",
+                "Replay chunks pruned",
             ));
         };
         let chunk = decompress_turn_chunk(&blob)
-            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
         let record = chunk
             .into_iter()
             .find(|r| r.year == target_year)
-            .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Turn year not found".to_string()))?;
+            .ok_or_else(|| {
+                ArenaApiError::new(StatusCode::NOT_FOUND, "NOT_FOUND", "Turn year not found")
+            })?;
         let filtered = match pov_empire {
             Some(eid) => record
                 .replays
@@ -1703,7 +2482,7 @@ async fn get_arena_game_replays(
         Ok(filtered)
     })
     .await
-    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Worker join: {}", e)))??;
+    .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", format!("Worker join: {}", e)))??;
     Ok(Json(TurnReplaysResponse {
         game_id: arena_virtual_game_id(series_id, game_index),
         turn_id,
@@ -1715,17 +2494,22 @@ async fn get_arena_game_replays(
 async fn get_arena_game_score_history(
     State(state): State<AppState>,
     Path((series_id, game_index)): Path<(i64, usize)>,
-) -> Result<Json<ScoreHistoryResponse>, ApiError> {
+) -> Result<Json<ScoreHistoryResponse>, ArenaApiError> {
     let (series, game) = ensure_replay_unlocked(&state.arena.db, series_id, game_index)?;
     let curve = state
         .arena
         .db
         .load_score_curve(series_id, game_index)
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?
         .unwrap_or_default();
 
     let bot_eid = game.bot_empire_id;
     let opp_eid: EmpireId = if bot_eid == 1 { 2 } else { 1 };
+    let opp_is_bot = game.opp_difficulty.is_none();
+    let opp_diff_label = game
+        .opp_difficulty
+        .clone()
+        .unwrap_or_else(|| "WASM Bot".to_string());
     let empires = vec![
         ScoreEmpireInfo {
             id: bot_eid,
@@ -1744,9 +2528,9 @@ async fn get_arena_game_score_history(
             id: opp_eid,
             team_id: opp_eid as u8,
             name: game.opp_label.clone(),
-            is_human: false,
+            is_human: opp_is_bot,
             prt_label: Some(game.opp_prt.clone()),
-            ai_difficulty: Some(game.opp_difficulty.clone()),
+            ai_difficulty: Some(opp_diff_label),
             eliminated_year: if game.opp_planets == 0 {
                 Some(game.final_year)
             } else {
@@ -1770,7 +2554,13 @@ async fn get_arena_game_score_history(
     let branch_tip_year = points.last().map(|p| p.year).unwrap_or(game.final_year);
     Ok(Json(ScoreHistoryResponse {
         game_id: arena_virtual_game_id(series_id, game_index),
-        game_name: format!("Arena #{} G{}: {} vs {}", series_id, game_index + 1, series.bot_name, game.opp_label),
+        game_name: format!(
+            "Arena #{} G{}: {} vs {}",
+            series_id,
+            game_index + 1,
+            series.bot_name,
+            game.opp_label
+        ),
         branch_name: "Main".to_string(),
         current_turn_id: branch_tip_year as i64,
         branch_tip_year,
@@ -1787,4 +2577,215 @@ async fn get_arena_game_score_history(
         top_battles: vec![],
         war_totals: crate::api::CampaignWarTotals::default(),
     }))
+}
+
+// -----------------------------------------------------------------------------
+// Stage 2 Internal Worker API (`/api/arena/internal/v1/*`)
+// -----------------------------------------------------------------------------
+
+async fn worker_claim_job(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ArenaApiError> {
+    let worker_id = require_worker_auth(&state, &headers)?;
+    let job = state
+        .arena
+        .db
+        .claim_next_job(&worker_id)
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
+    match job {
+        Some(payload) => Ok((StatusCode::OK, Json(payload)).into_response()),
+        None => Ok(StatusCode::NO_CONTENT.into_response()),
+    }
+}
+
+async fn worker_heartbeat(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(job_id): Path<i64>,
+) -> Result<Json<HeartbeatResponse>, ArenaApiError> {
+    let _worker_id = require_worker_auth(&state, &headers)?;
+    let lease_token = require_lease_token(&headers)?;
+    let lease_secs = state
+        .arena
+        .db
+        .heartbeat_job(job_id, &lease_token)
+        .map_err(ArenaApiError::from_worker_db_err)?;
+    Ok(Json(HeartbeatResponse { lease_secs }))
+}
+
+#[derive(Deserialize)]
+struct WorkerWasmQuery {
+    job_id: i64,
+}
+
+async fn worker_get_wasm(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(bot_id): Path<i64>,
+    Query(query): Query<WorkerWasmQuery>,
+) -> Result<Response, ArenaApiError> {
+    let _worker_id = require_worker_auth(&state, &headers)?;
+    let lease_token = require_lease_token(&headers)?;
+    let (blob_zst, sha256) = state
+        .arena
+        .db
+        .get_wasm_blob_for_job(query.job_id, &lease_token, bot_id)
+        .map_err(ArenaApiError::from_worker_db_err)?;
+    let _permit = state
+        .arena
+        .decode_semaphore
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| {
+            ArenaApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL",
+                "Decode semaphore closed",
+            )
+        })?;
+    let raw = tokio::task::spawn_blocking(move || {
+        decompress_bytes_zstd_bounded(&blob_zst, MAX_WASM_ARTIFACT_BYTES)
+    })
+    .await
+    .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", format!("Decompress join: {}", e)))?
+    .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
+
+    let mut resp = (StatusCode::OK, raw).into_response();
+    resp.headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/wasm"));
+    if let Ok(val) = HeaderValue::from_str(&sha256) {
+        resp.headers_mut().insert("x-wasm-sha256", val);
+    }
+    Ok(resp)
+}
+
+async fn worker_submit_validation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(job_id): Path<i64>,
+    Json(req): Json<SubmitValidationRequest>,
+) -> Result<Json<ArenaBotRow>, ArenaApiError> {
+    let _worker_id = require_worker_auth(&state, &headers)?;
+    let lease_token = require_lease_token(&headers)?;
+    let bot = state
+        .arena
+        .db
+        .submit_validation(job_id, &lease_token, &req)
+        .map_err(ArenaApiError::from_worker_db_err)?;
+    Ok(Json(bot))
+}
+
+#[derive(Deserialize)]
+struct WorkerChunkQuery {
+    start_year: u32,
+    end_year: u32,
+    #[serde(default)]
+    battle_years: Option<String>,
+}
+
+async fn worker_put_chunk(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((job_id, game_index, chunk_index)): Path<(i64, usize, usize)>,
+    Query(query): Query<WorkerChunkQuery>,
+    body: Bytes,
+) -> Result<StatusCode, ArenaApiError> {
+    let _worker_id = require_worker_auth(&state, &headers)?;
+    let lease_token = require_lease_token(&headers)?;
+    if body.len() > MAX_WORKER_CHUNK_BODY_BYTES {
+        return Err(ArenaApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "PAYLOAD_TOO_LARGE",
+            "Turn chunk exceeds 8 MiB limit",
+        ));
+    }
+    let mut battle_years = Vec::new();
+    if let Some(raw) = query.battle_years.as_deref() {
+        for part in raw.split(',') {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let y: u32 = trimmed.parse().map_err(|_| {
+                ArenaApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "VALIDATION",
+                    "Invalid battle_years parameter",
+                )
+            })?;
+            battle_years.push(y);
+        }
+    }
+    state
+        .arena
+        .db
+        .put_worker_chunk(
+            job_id,
+            &lease_token,
+            game_index,
+            chunk_index,
+            query.start_year,
+            query.end_year,
+            &battle_years,
+            &body,
+        )
+        .map_err(ArenaApiError::from_worker_db_err)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn worker_submit_game_result(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((job_id, game_index)): Path<(i64, usize)>,
+    Json(req): Json<SubmitGameResultRequest>,
+) -> Result<Json<ArenaSeriesSummaryRow>, ArenaApiError> {
+    let _worker_id = require_worker_auth(&state, &headers)?;
+    let lease_token = require_lease_token(&headers)?;
+    let summary = state
+        .arena
+        .db
+        .submit_worker_game_result(job_id, &lease_token, game_index, &req)
+        .map_err(ArenaApiError::from_worker_db_err)?;
+    Ok(Json(summary))
+}
+
+async fn worker_complete_job(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(job_id): Path<i64>,
+) -> Result<Json<ArenaSeriesSummaryRow>, ArenaApiError> {
+    let _worker_id = require_worker_auth(&state, &headers)?;
+    let lease_token = require_lease_token(&headers)?;
+    let summary = state
+        .arena
+        .db
+        .complete_worker_job(job_id, &lease_token, state.arena.max_daily_worker_jobs)
+        .map_err(ArenaApiError::from_worker_db_err)?;
+    if let Err(err) = state.arena.prune_chunks_async().await {
+        eprintln!("Arena chunk pruning failed after worker job #{}: {}", job_id, err);
+    }
+    Ok(Json(summary))
+}
+
+#[derive(Serialize)]
+struct FailJobResponse {
+    status: String,
+}
+
+async fn worker_fail_job(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(job_id): Path<i64>,
+    Json(req): Json<FailJobRequest>,
+) -> Result<Json<FailJobResponse>, ArenaApiError> {
+    let _worker_id = require_worker_auth(&state, &headers)?;
+    let lease_token = require_lease_token(&headers)?;
+    let status = state
+        .arena
+        .db
+        .fail_worker_job(job_id, &lease_token, req.code, req.retryable)
+        .map_err(ArenaApiError::from_worker_db_err)?;
+    Ok(Json(FailJobResponse { status }))
 }

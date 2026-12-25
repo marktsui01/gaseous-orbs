@@ -182,6 +182,7 @@ pub fn run_arena_local(args: &[String]) {
                     turn_index: u.year.saturating_sub(2400),
                     year: u.year,
                     time_budget_ms: DEFAULT_TIME_BUDGET_MS,
+                    fuel_budget: None,
                     bot_state: bot_state.clone(),
                     view,
                 };
@@ -254,6 +255,7 @@ pub fn run_arena_local(args: &[String]) {
                 bot_planets: u.planets.iter().filter(|p| p.owner == Some(bot_eid)).count() as u32,
                 opp_planets: u.planets.iter().filter(|p| p.owner == Some(opp_eid)).count() as u32,
                 fault_count: faults,
+                forfeited: consec_faults >= 5,
             });
         }
     }

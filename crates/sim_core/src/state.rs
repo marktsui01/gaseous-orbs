@@ -1255,6 +1255,7 @@ impl QueueItemKind {
 pub struct BuildQueueItem {
     pub kind: QueueItemKind,
     pub count: u32,
+    #[serde(default)]
     pub partial_paid: Cost,
 }
 
@@ -2018,8 +2019,11 @@ pub struct EmpireOrders {
     pub research_pct: Option<u8>,
     #[serde(default)]
     pub next_research: Option<NextResearchPolicy>,
+    #[serde(default)]
     pub planet_queues: BTreeMap<PlanetId, Vec<BuildQueueItem>>,
+    #[serde(default)]
     pub fleet_waypoints: BTreeMap<FleetId, Vec<Waypoint>>,
+    #[serde(default)]
     pub fleet_battle_plans: BTreeMap<FleetId, BattlePlan>,
     #[serde(default)]
     pub fleet_repeat_orders: BTreeMap<FleetId, bool>,
@@ -2031,7 +2035,9 @@ pub struct EmpireOrders {
     pub planet_routes: BTreeMap<PlanetId, Option<PlanetId>>,
     #[serde(default)]
     pub planet_packet_orders: BTreeMap<PlanetId, (Option<PlanetId>, u8)>,
+    #[serde(default)]
     pub new_designs: Vec<ShipDesign>,
+    #[serde(default)]
     pub delete_designs: Vec<DesignId>,
     #[serde(default)]
     pub detonate_minefields: BTreeSet<MinefieldId>,
@@ -2235,5 +2241,17 @@ mod tests {
         let snap: StackSnapshot = serde_json::from_str(stack_json).expect("legacy StackSnapshot");
         assert_eq!(snap.shields_per_ship, 0);
         assert!(!snap.has_shield_regen);
+    }
+
+    #[test]
+    fn empire_orders_and_build_queue_item_default_missing_fields() {
+        let orders: EmpireOrders = serde_json::from_str("{}").expect("empty EmpireOrders");
+        assert_eq!(orders, EmpireOrders::default());
+
+        let item: BuildQueueItem =
+            serde_json::from_str(r#"{"kind":"AutoFactory","count":5}"#).expect("minimal BuildQueueItem");
+        assert_eq!(item.kind, QueueItemKind::AutoFactory);
+        assert_eq!(item.count, 5);
+        assert_eq!(item.partial_paid, Cost::zero());
     }
 }

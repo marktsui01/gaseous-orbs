@@ -42,6 +42,9 @@ pub fn mirrored_pair_score(g1: &GameResultSummary, g2: &GameResultSummary) -> f6
         return 0.0;
     }
     if (w1 && l2) || (l1 && w2) {
+        if g1.forfeited || g2.forfeited {
+            return 0.5;
+        }
         let comb_bot = g1.bot_score.saturating_add(g2.bot_score);
         let comb_opp = g1.opp_score.saturating_add(g2.opp_score);
         let m = normalized_margin(comb_bot, comb_opp);

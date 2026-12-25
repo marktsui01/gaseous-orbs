@@ -1,9 +1,129 @@
+use crate::scoring::Glicko2Rating;
 use serde::{Deserialize, Serialize};
 use sim_core::galaxy::UniverseSize;
 use sim_core::state::{AiCheeseStrategy, AiDifficulty, Prt};
 
 pub const PROMOTION_THRESHOLD: f64 = 0.65;
 pub const DEMOTION_THRESHOLD: f64 = 0.30;
+
+#[derive(Debug, Clone, Copy)]
+pub struct HouseAnchorSpec {
+    pub name: &'static str,
+    pub prt: &'static str,
+    pub tier: &'static str,
+    pub difficulty: &'static str,
+    pub cheese: Option<&'static str>,
+    pub rating: f64,
+}
+
+pub const HOUSE_ANCHORS: [HouseAnchorSpec; 7] = [
+    HouseAnchorSpec {
+        name: "House Standard (Joat)",
+        prt: "Joat",
+        tier: "bronze",
+        difficulty: "Standard",
+        cheese: None,
+        rating: 1200.0,
+    },
+    HouseAnchorSpec {
+        name: "House Hard (Joat)",
+        prt: "Joat",
+        tier: "silver",
+        difficulty: "Hard",
+        cheese: None,
+        rating: 1500.0,
+    },
+    HouseAnchorSpec {
+        name: "House Expert (Wm)",
+        prt: "Wm",
+        tier: "gold",
+        difficulty: "Expert",
+        cheese: None,
+        rating: 1800.0,
+    },
+    HouseAnchorSpec {
+        name: "House Cheese: Frigate Rush",
+        prt: "Wm",
+        tier: "gold",
+        difficulty: "Expert",
+        cheese: Some("FrigateRush"),
+        rating: 1650.0,
+    },
+    HouseAnchorSpec {
+        name: "House Cheese: Eco Turtle",
+        prt: "Ca",
+        tier: "gold",
+        difficulty: "Expert",
+        cheese: Some("EcoTurtle"),
+        rating: 1600.0,
+    },
+    HouseAnchorSpec {
+        name: "House Cheese: Packet Spam",
+        prt: "Pp",
+        tier: "gold",
+        difficulty: "Expert",
+        cheese: Some("PacketSpam"),
+        rating: 1650.0,
+    },
+    HouseAnchorSpec {
+        name: "House Cheese: Mine Wall",
+        prt: "Sd",
+        tier: "gold",
+        difficulty: "Expert",
+        cheese: Some("MineWall"),
+        rating: 1600.0,
+    },
+];
+
+pub fn house_anchor_by_name(name: &str) -> Option<&'static HouseAnchorSpec> {
+    HOUSE_ANCHORS.iter().find(|a| a.name == name)
+}
+
+pub fn anchor_rating_for_game(opp_difficulty: Option<&str>, opp_cheese: Option<&str>) -> Glicko2Rating {
+    let rating = match opp_cheese {
+        Some("FrigateRush") | Some("PacketSpam") => 1650.0,
+        Some("EcoTurtle") | Some("MineWall") => 1600.0,
+        _ => match opp_difficulty {
+            Some("Expert") => 1800.0,
+            Some("Hard") => 1500.0,
+            _ => 1200.0,
+        },
+    };
+    Glicko2Rating {
+        rating,
+        rd: 30.0,
+        vol: 0.06,
+    }
+}
+
+pub fn calibration_pair_specs() -> Vec<GauntletPairSpec> {
+    vec![
+        GauntletPairSpec {
+            opp_prt: Prt::Joat,
+            opp_difficulty: AiDifficulty::Standard,
+            opp_cheese: None,
+            opp_label: "Standard (Joat)",
+            map_size: UniverseSize::Small,
+            num_planets: 96,
+        },
+        GauntletPairSpec {
+            opp_prt: Prt::Joat,
+            opp_difficulty: AiDifficulty::Hard,
+            opp_cheese: None,
+            opp_label: "Hard (Joat)",
+            map_size: UniverseSize::Small,
+            num_planets: 96,
+        },
+        GauntletPairSpec {
+            opp_prt: Prt::Wm,
+            opp_difficulty: AiDifficulty::Expert,
+            opp_cheese: None,
+            opp_label: "Expert (Wm)",
+            map_size: UniverseSize::Small,
+            num_planets: 96,
+        },
+    ]
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -502,7 +502,7 @@ async fn arena_abandon_preserves_partial_games_and_pruning_keeps_score_history()
         arena_core::BotCategory::Algorithmic,
         "Joat",
     );
-    let bot = arena_db.list_user_bots(42).unwrap().pop().unwrap();
+    let bot = arena_db.list_user_bots(42, false).unwrap().pop().unwrap();
     let sid = arena_db
         .create_series(&server::arena_db::NewSeriesSpec {
             bot_id: bot.id,
@@ -523,7 +523,7 @@ async fn arena_abandon_preserves_partial_games_and_pruning_keeps_score_history()
                     opp_label: "Hard (Joat)".to_string(),
                     map_size: "small".to_string(),
                     num_planets: 24,
-                    opp_difficulty: "Hard".to_string(),
+                    opp_difficulty: Some("Hard".to_string()),
                     opp_cheese: None,
                 },
                 server::arena_db::NewSeriesGameSeed {
@@ -535,7 +535,7 @@ async fn arena_abandon_preserves_partial_games_and_pruning_keeps_score_history()
                     opp_label: "Hard (Joat)".to_string(),
                     map_size: "small".to_string(),
                     num_planets: 24,
-                    opp_difficulty: "Hard".to_string(),
+                    opp_difficulty: Some("Hard".to_string()),
                     opp_cheese: None,
                 },
             ],
@@ -572,6 +572,7 @@ async fn arena_abandon_preserves_partial_games_and_pruning_keeps_score_history()
                     bot_planets: 5,
                     opp_planets: 2,
                     fault_count: 0,
+                    forfeited: false,
                 },
                 &pts,
                 if gi == 0 { Some(1) } else { None },
@@ -874,7 +875,7 @@ async fn arena_ranked_abandon_half_pair_forfeit_gets_no_margin_bonus() {
                 opp_label: "Hard (Joat)".to_string(),
                 map_size: "small".to_string(),
                 num_planets: 24,
-                opp_difficulty: "Hard".to_string(),
+                opp_difficulty: Some("Hard".to_string()),
                 opp_cheese: None,
             });
         }
@@ -919,6 +920,7 @@ async fn arena_ranked_abandon_half_pair_forfeit_gets_no_margin_bonus() {
                     bot_planets: 10,
                     opp_planets: 2,
                     fault_count: 0,
+                    forfeited: false,
                 },
                 &[],
                 Some(gi + 1),
@@ -953,7 +955,7 @@ async fn arena_ranked_completion_updates_glicko_rating() {
                 opp_label: "Hard (Joat)".to_string(),
                 map_size: "small".to_string(),
                 num_planets: 24,
-                opp_difficulty: "Hard".to_string(),
+                opp_difficulty: Some("Hard".to_string()),
                 opp_cheese: None,
             });
         }
@@ -990,6 +992,7 @@ async fn arena_ranked_completion_updates_glicko_rating() {
                     bot_planets: 15,
                     opp_planets: 0,
                     fault_count: 0,
+                    forfeited: false,
                 },
                 &[],
                 if gi + 1 < games.len() { Some(gi + 1) } else { None },
@@ -1003,4 +1006,810 @@ async fn arena_ranked_completion_updates_glicko_rating() {
     assert_eq!(updated.best_tier, "gold");
     assert!(updated.rating_1v1 > 1500.0, "expected rating increase, got {}", updated.rating_1v1);
     assert!(updated.rd_1v1 < 350.0, "expected rd shrink, got {}", updated.rd_1v1);
+}
+
+// -----------------------------------------------------------------------------
+// Stage 2 (M4) Integration Tests
+// -----------------------------------------------------------------------------
+
+const TEST_WORKER_SECRET: &str = "test-worker-secret-0123456789abcdef0123456789abcdef";
+
+fn stage2_app(
+    worker_secret: Option<&str>,
+    max_wasm_storage_bytes: u64,
+    max_daily_worker_jobs: i64,
+) -> (axum::Router, Arc<ArenaDb>) {
+    let db = Arc::new(Db::open(":memory:").expect("stars memory db"));
+    let arena_db = Arc::new(ArenaDb::open_in_memory().expect("arena memory db"));
+    let arena_mgr = Arc::new(server::arena_api::ArenaRunManager::with_config(
+        arena_db.clone(),
+        server::arena_api::ArenaRunManagerConfig {
+            replay_budget_bytes: 64 * 1024 * 1024,
+            disable_rate_limit: true,
+            worker_secret: worker_secret.map(|s| s.to_string()),
+            max_wasm_storage_bytes,
+            max_daily_worker_jobs,
+        },
+    ));
+    let state = server::api::AppState {
+        db,
+        arena: arena_mgr,
+        game_locks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+    };
+    let app = axum::Router::new()
+        .route("/api/auth/register", axum::routing::post(register_shim))
+        .merge(server::arena_api::arena_router())
+        .with_state(state);
+    (app, arena_db)
+}
+
+async fn register_shim(
+    axum::extract::State(state): axum::extract::State<server::api::AppState>,
+    axum::Json(v): axum::Json<Value>,
+) -> (StatusCode, axum::Json<Value>) {
+    let uname = v["username"].as_str().unwrap_or("player");
+    let (display, norm) = server::auth::validate_username(uname).unwrap();
+    let token = server::auth::generate_token();
+    let hash = server::auth::hash_token(&token);
+    let user = state.db.create_user(&display, &norm, &hash).unwrap();
+    (
+        StatusCode::CREATED,
+        axum::Json(json!({ "user": user, "token": token })),
+    )
+}
+
+async fn send_raw(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    token: Option<&str>,
+    content_type: Option<&str>,
+    extra_headers: &[(&str, &str)],
+    body: Vec<u8>,
+) -> (StatusCode, Value) {
+    let mut b = Request::builder().method(method).uri(uri);
+    if let Some(t) = token {
+        b = b.header("authorization", format!("Bearer {}", t));
+    }
+    if let Some(ct) = content_type {
+        b = b.header("content-type", ct);
+    }
+    for (k, v) in extra_headers {
+        b = b.header(*k, *v);
+    }
+    let resp = app.clone().oneshot(b.body(Body::from(body)).unwrap()).await.unwrap();
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), 16 * 1024 * 1024).await.unwrap();
+    let val = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes)
+            .unwrap_or(Value::String(String::from_utf8_lossy(&bytes).into_owned()))
+    };
+    (status, val)
+}
+
+fn minimal_wasm_bytes(tag: u8) -> Vec<u8> {
+    let mut v = arena_core::WASM_MAGIC_V1.to_vec();
+    v.extend_from_slice(&[0x00, 0x03, 0x01, b'x', tag]);
+    v
+}
+
+#[tokio::test]
+async fn stage2_internal_routes_hidden_when_secret_unset_and_reject_bad_token() {
+    let (app_off, _adb) = stage2_app(None, 128 * 1024 * 1024, 200);
+    let (st, _) = send_json(&app_off, "POST", "/api/arena/internal/v1/jobs/claim", None, None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    let (app_on, _adb2) = stage2_app(Some(TEST_WORKER_SECRET), 128 * 1024 * 1024, 200);
+    let (st_unauth, v) = send_json(&app_on, "POST", "/api/arena/internal/v1/jobs/claim", Some("wrong"), None).await;
+    assert_eq!(st_unauth, StatusCode::UNAUTHORIZED);
+    assert_eq!(v["code"], "UNAUTHORIZED");
+
+    let (st_empty, _) = send_json(
+        &app_on,
+        "POST",
+        "/api/arena/internal/v1/jobs/claim",
+        Some(TEST_WORKER_SECRET),
+        None,
+    )
+    .await;
+    assert_eq!(st_empty, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn stage2_wasm_upload_quotas_idempotency_lineage_retire_and_private_fields() {
+    let (app, _adb) = stage2_app(Some(TEST_WORKER_SECRET), 128 * 1024 * 1024, 200);
+    let tok = register_user(&app, "wasm_owner").await;
+    let tok_other = register_user(&app, "wasm_viewer").await;
+
+    let (st, v) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/v1/bots/wasm?name=Bad&prt=It",
+        Some(&tok),
+        Some("application/wasm"),
+        &[],
+        b"not-a-wasm-file".to_vec(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(v["code"], "NOT_WASM");
+
+    let (st_ct, _) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/v1/bots/wasm?name=BadCT&prt=It",
+        Some(&tok),
+        Some("application/json"),
+        &[],
+        minimal_wasm_bytes(1),
+    )
+    .await;
+    assert_eq!(st_ct, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+    let (st_noct, _) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/v1/bots/wasm?name=NoCT&prt=It",
+        Some(&tok),
+        None,
+        &[],
+        minimal_wasm_bytes(1),
+    )
+    .await;
+    assert_eq!(st_noct, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+    let (st1, b1) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/v1/bots/wasm?name=Orbit&prt=It&category=algorithmic",
+        Some(&tok),
+        Some("application/wasm"),
+        &[("idempotency-key", "abc-123")],
+        minimal_wasm_bytes(1),
+    )
+    .await;
+    assert_eq!(st1, StatusCode::ACCEPTED, "upload failed: {}", b1);
+    let b1_id = b1["id"].as_i64().unwrap();
+    assert_eq!(b1["status"], "pending_validation");
+    assert_eq!(b1["provisional"], true);
+    assert!(b1.get("wasm").is_some());
+
+    let (st1_dup, b1_dup) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/v1/bots/wasm?name=Orbit&prt=It",
+        Some(&tok),
+        Some("application/wasm"),
+        &[("idempotency-key", "abc-123")],
+        minimal_wasm_bytes(1),
+    )
+    .await;
+    assert_eq!(st1_dup, StatusCode::ACCEPTED);
+    assert_eq!(b1_dup["id"].as_i64().unwrap(), b1_id);
+
+    let (st_pub, pub_det) = send_json(&app, "GET", &format!("/api/arena/v1/bots/{}", b1_id), None, None).await;
+    assert_eq!(st_pub, StatusCode::OK);
+    assert!(pub_det["bot"].get("wasm").is_none());
+    let (st_other, oth_det) = send_json(&app, "GET", &format!("/api/arena/v1/bots/{}", b1_id), Some(&tok_other), None).await;
+    assert_eq!(st_other, StatusCode::OK);
+    assert!(oth_det["bot"].get("wasm").is_none());
+    let (st_own, own_det) = send_json(&app, "GET", &format!("/api/arena/v1/bots/{}", b1_id), Some(&tok), None).await;
+    assert_eq!(st_own, StatusCode::OK);
+    assert!(own_det["bot"].get("wasm").is_some());
+
+    let (st_run, err_run) = send_json(
+        &app,
+        "POST",
+        "/api/arena/v1/runs",
+        Some(&tok),
+        Some(json!({ "bot_id": b1_id })),
+    )
+    .await;
+    assert_eq!(st_run, StatusCode::FORBIDDEN);
+    assert_eq!(err_run["code"], "BOT_NOT_ACTIVE");
+
+    let (st_ed, ed) = send_json(
+        &app,
+        "POST",
+        "/api/arena/v1/bots",
+        Some(&tok),
+        Some(json!({ "bot_id": b1_id, "name": "Orbit Renamed", "category": "hybrid" })),
+    )
+    .await;
+    assert_eq!(st_ed, StatusCode::OK);
+    assert_eq!(ed["name"], "Orbit Renamed");
+    assert_eq!(ed["version"], 1);
+    assert_eq!(ed["category"], "hybrid");
+    // Omitting category on update preserves existing category ("hybrid") instead of resetting
+    let (st_ed2, ed2) = send_json(
+        &app,
+        "POST",
+        "/api/arena/v1/bots",
+        Some(&tok),
+        Some(json!({ "bot_id": b1_id, "name": "Orbit Renamed Again" })),
+    )
+    .await;
+    assert_eq!(st_ed2, StatusCode::OK);
+    assert_eq!(ed2["category"], "hybrid");
+    let (st_prt, prt_err) = send_json(
+        &app,
+        "POST",
+        "/api/arena/v1/bots",
+        Some(&tok),
+        Some(json!({ "bot_id": b1_id, "name": "Orbit Renamed", "prt": "Wm" })),
+    )
+    .await;
+    assert_eq!(st_prt, StatusCode::CONFLICT);
+    assert_eq!(prt_err["code"], "PRT_IMMUTABLE_FOR_WASM");
+
+    let (st2, _b2) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/v1/bots/wasm?name=Second&prt=Wm",
+        Some(&tok),
+        Some("application/wasm"),
+        &[],
+        minimal_wasm_bytes(2),
+    )
+    .await;
+    assert_eq!(st2, StatusCode::ACCEPTED);
+    let (st3, e3) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/v1/bots/wasm?name=Third&prt=Ca",
+        Some(&tok),
+        Some("application/wasm"),
+        &[],
+        minimal_wasm_bytes(3),
+    )
+    .await;
+    assert_eq!(st3, StatusCode::CONFLICT);
+    assert_eq!(e3["code"], "WASM_BOT_LIMIT");
+
+    let (st_ret, ret) = send_json(&app, "POST", &format!("/api/arena/v1/bots/{}/retire", b1_id), Some(&tok), None).await;
+    assert_eq!(st_ret, StatusCode::OK);
+    assert_eq!(ret["status"], "retired");
+    let (_, list_def) = send_json(&app, "GET", "/api/arena/v1/bots", Some(&tok), None).await;
+    assert_eq!(list_def["bots"].as_array().unwrap().len(), 1);
+    let (_, list_all) = send_json(&app, "GET", "/api/arena/v1/bots?include_retired=true", Some(&tok), None).await;
+    assert_eq!(list_all["bots"].as_array().unwrap().len(), 2);
+
+    // Storage limit 507 check
+    let (app_tiny, _adb_tiny) = stage2_app(Some(TEST_WORKER_SECRET), 1, 200);
+    let tok_t = register_user(&app_tiny, "storage_full").await;
+    let (st_507, e507) = send_raw(
+        &app_tiny,
+        "POST",
+        "/api/arena/v1/bots/wasm?name=TooFull&prt=It",
+        Some(&tok_t),
+        Some("application/wasm"),
+        &[],
+        minimal_wasm_bytes(9),
+    )
+    .await;
+    assert_eq!(st_507, StatusCode::INSUFFICIENT_STORAGE);
+    assert_eq!(e507["code"], "STORAGE_LIMIT");
+}
+
+#[tokio::test]
+async fn stage2_worker_fencing_validation_calibration_league_and_version_rollout() {
+    let (app, adb) = stage2_app(Some(TEST_WORKER_SECRET), 128 * 1024 * 1024, 200);
+    let tok = register_user(&app, "league_user").await;
+
+    let (st_a, ba) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/v1/bots/wasm?name=AlphaWasm&prt=It",
+        Some(&tok),
+        Some("application/wasm"),
+        &[],
+        minimal_wasm_bytes(10),
+    )
+    .await;
+    assert_eq!(st_a, StatusCode::ACCEPTED);
+    let bot_a_id = ba["id"].as_i64().unwrap();
+
+    let (st_b, bb) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/v1/bots/wasm?name=BetaWasm&prt=Wm",
+        Some(&tok),
+        Some("application/wasm"),
+        &[],
+        minimal_wasm_bytes(20),
+    )
+    .await;
+    assert_eq!(st_b, StatusCode::ACCEPTED);
+    let bot_b_id = bb["id"].as_i64().unwrap();
+
+    let report = json!({
+        "status": "passed",
+        "reject_code": null,
+        "fault_code": null,
+        "turns_run": 4,
+        "max_fuel_used": 1000,
+        "fuel_limit": 150000000,
+        "peak_memory_bytes": 65536,
+        "memory_limit_bytes": 33554432,
+        "max_stdout_bytes": 64,
+        "stdout_limit_bytes": 524288,
+        "compiled_size_bytes": 4096,
+        "validated_at": "2026-12-25 00:00:00"
+    });
+
+    for expected_bid in [bot_a_id, bot_b_id] {
+        let (st, job) = send_json(&app, "POST", "/api/arena/internal/v1/jobs/claim", Some(TEST_WORKER_SECRET), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(job["kind"], "validate_bot");
+        let jid = job["job_id"].as_i64().unwrap();
+        let lease = job["lease_token"].as_str().unwrap().to_string();
+        assert_eq!(job["validate_bot"]["bot_id"], expected_bid);
+
+        let (st_bad, bad_v) = send_raw(
+            &app,
+            "POST",
+            &format!("/api/arena/internal/v1/jobs/{}/heartbeat", jid),
+            Some(TEST_WORKER_SECRET),
+            None,
+            &[("x-arena-lease-token", "bogus-lease")],
+            vec![],
+        )
+        .await;
+        assert_eq!(st_bad, StatusCode::CONFLICT);
+        assert_eq!(bad_v["code"], "LEASE_LOST");
+
+        let other_bid = if expected_bid == bot_a_id { bot_b_id } else { bot_a_id };
+        let (st_forb, _) = send_raw(
+            &app,
+            "GET",
+            &format!("/api/arena/internal/v1/bots/{}/wasm?job_id={}", other_bid, jid),
+            Some(TEST_WORKER_SECRET),
+            None,
+            &[("x-arena-lease-token", &lease)],
+            vec![],
+        )
+        .await;
+        assert_eq!(st_forb, StatusCode::FORBIDDEN);
+
+        for _ in 0..2 {
+            let (st_v, v_resp) = send_raw(
+                &app,
+                "POST",
+                &format!("/api/arena/internal/v1/jobs/{}/validation", jid),
+                Some(TEST_WORKER_SECRET),
+                Some("application/json"),
+                &[("x-arena-lease-token", &lease)],
+                json!({ "outcome": "accepted", "reject_code": null, "report": report })
+                    .to_string()
+                    .into_bytes(),
+            )
+            .await;
+            assert_eq!(st_v, StatusCode::OK, "validation failed: {}", v_resp);
+            assert_eq!(v_resp["status"], "active");
+        }
+    }
+
+    // Queue a worker Gauntlet for Bot A and cancel it while queued
+    let (st_gq, gq) = send_json(
+        &app,
+        "POST",
+        "/api/arena/v1/runs",
+        Some(&tok),
+        Some(json!({ "bot_id": bot_a_id, "tier": "silver", "max_turns": 220 })),
+    )
+    .await;
+    assert_eq!(st_gq, StatusCode::ACCEPTED);
+    assert_eq!(gq["status"], "queued");
+    assert_eq!(gq["runner"], "worker");
+    let gq_sid = gq["series_id"].as_i64().unwrap();
+    let (st_can, can_v) = send_json(
+        &app,
+        "POST",
+        &format!("/api/arena/v1/runs/{}/abandon", gq_sid),
+        Some(&tok),
+        None,
+    )
+    .await;
+    assert_eq!(st_can, StatusCode::OK);
+    assert_eq!(can_v["status"], "cancelled");
+
+    // Claim calibration for Bot A (priority 300), attempt to abandon -> RUN_NOT_ABANDONABLE
+    let (st_cal, cal_job) = send_json(&app, "POST", "/api/arena/internal/v1/jobs/claim", Some(TEST_WORKER_SECRET), None).await;
+    assert_eq!(st_cal, StatusCode::OK);
+    assert_eq!(cal_job["run_series"]["mode"], "calibration");
+    let cal_sid = cal_job["run_series"]["series_id"].as_i64().unwrap();
+    let cal_jid = cal_job["job_id"].as_i64().unwrap();
+    let cal_lease = cal_job["lease_token"].as_str().unwrap().to_string();
+
+    let (st_noab, noab_v) = send_json(
+        &app,
+        "POST",
+        &format!("/api/arena/v1/runs/{}/abandon", cal_sid),
+        Some(&tok),
+        None,
+    )
+    .await;
+    assert_eq!(st_noab, StatusCode::CONFLICT);
+    assert_eq!(noab_v["code"], "RUN_NOT_ABANDONABLE");
+
+    let (st_bad_ch, _) = send_raw(
+        &app,
+        "PUT",
+        &format!("/api/arena/internal/v1/jobs/{}/games/0/chunks/0?start_year=2401&end_year=2409", cal_jid),
+        Some(TEST_WORKER_SECRET),
+        Some("application/zstd"),
+        &[("x-arena-lease-token", &cal_lease)],
+        vec![1, 2, 3],
+    )
+    .await;
+    assert_eq!(st_bad_ch, StatusCode::BAD_REQUEST);
+
+    // 2^32 chunk_index truncation regression test
+    let (st_wrap_ch, _) = send_raw(
+        &app,
+        "PUT",
+        &format!("/api/arena/internal/v1/jobs/{}/games/0/chunks/4294967296?start_year=2400&end_year=2409", cal_jid),
+        Some(TEST_WORKER_SECRET),
+        Some("application/zstd"),
+        &[("x-arena-lease-token", &cal_lease)],
+        vec![1, 2, 3],
+    )
+    .await;
+    assert_eq!(st_wrap_ch, StatusCode::BAD_REQUEST);
+
+    let dummy_zst = arena_core::compress_bytes_zstd(b"[]").unwrap();
+    let (st_ch0, _) = send_raw(
+        &app,
+        "PUT",
+        &format!("/api/arena/internal/v1/jobs/{}/games/0/chunks/0?start_year=2400&end_year=2405", cal_jid),
+        Some(TEST_WORKER_SECRET),
+        Some("application/zstd"),
+        &[("x-arena-lease-token", &cal_lease)],
+        dummy_zst.clone(),
+    )
+    .await;
+    assert_eq!(st_ch0, StatusCode::NO_CONTENT);
+    let (st_ch1, _) = send_raw(
+        &app,
+        "PUT",
+        &format!("/api/arena/internal/v1/jobs/{}/games/0/chunks/1?start_year=2410&end_year=2419", cal_jid),
+        Some(TEST_WORKER_SECRET),
+        Some("application/zstd"),
+        &[("x-arena-lease-token", &cal_lease)],
+        dummy_zst,
+    )
+    .await;
+    assert_eq!(st_ch1, StatusCode::NO_CONTENT);
+
+    let games_arr = cal_job["run_series"]["games"].as_array().unwrap();
+    assert_eq!(games_arr.len(), 6);
+    for g in games_arr {
+        let gi = g["game_index"].as_u64().unwrap() as usize;
+        let a_eid = g["empire_of"]["A"].as_u64().unwrap() as u32;
+        let res_body = json!({
+            "winner_empire": a_eid,
+            "final_year": 2405,
+            "forfeited": false,
+            "scores": { "1": 400, "2": 200 },
+            "planets": { "1": 10, "2": 5 },
+            "fault_counts": { "1": 0, "2": 0 },
+            "fault_events": [],
+            "score_curve": [{ "year": 2400, "stats": [] }, { "year": 2405, "stats": [] }]
+        });
+        let (st_r, _) = send_raw(
+            &app,
+            "POST",
+            &format!("/api/arena/internal/v1/jobs/{}/games/{}/result", cal_jid, gi),
+            Some(TEST_WORKER_SECRET),
+            Some("application/json"),
+            &[("x-arena-lease-token", &cal_lease)],
+            res_body.to_string().into_bytes(),
+        )
+        .await;
+        assert_eq!(st_r, StatusCode::OK);
+    }
+    assert_eq!(adb.list_chunk_metas(cal_sid, 0).unwrap().len(), 1);
+    let (st_404, _) = send_json(
+        &app,
+        "GET",
+        &format!("/api/arena/v1/series/{}/games/0?turn_id=2499", cal_sid),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_404, StatusCode::NOT_FOUND);
+    // 2^32 + 2400 turn_id truncation regression test
+    let (st_404_wrap, _) = send_json(
+        &app,
+        "GET",
+        &format!("/api/arena/v1/series/{}/games/0?turn_id=4294969696", cal_sid),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_404_wrap, StatusCode::NOT_FOUND);
+
+    // Complete calibration (twice for idempotency) -> stamps rating_before/after and schedules league
+    let (st_done, done_v) = send_raw(
+        &app,
+        "POST",
+        &format!("/api/arena/internal/v1/jobs/{}/complete", cal_jid),
+        Some(TEST_WORKER_SECRET),
+        None,
+        &[("x-arena-lease-token", &cal_lease)],
+        vec![],
+    )
+    .await;
+    assert_eq!(st_done, StatusCode::OK, "complete failed: {}", done_v);
+    assert!(done_v["rating_after"].as_f64().unwrap() > done_v["rating_before"].as_f64().unwrap());
+    let (st_done2, done_v2) = send_raw(
+        &app,
+        "POST",
+        &format!("/api/arena/internal/v1/jobs/{}/complete", cal_jid),
+        Some(TEST_WORKER_SECRET),
+        None,
+        &[("x-arena-lease-token", &cal_lease)],
+        vec![],
+    )
+    .await;
+    assert_eq!(st_done2, StatusCode::OK);
+    assert_eq!(done_v2["rating_after"], done_v["rating_after"]);
+
+    let (st_ab_done, ab_done_v) = send_json(
+        &app,
+        "POST",
+        &format!("/api/arena/v1/runs/{}/abandon", cal_sid),
+        Some(&tok),
+        None,
+    )
+    .await;
+    assert_eq!(st_ab_done, StatusCode::CONFLICT);
+    assert_eq!(ab_done_v["code"], "SERIES_NOT_ACTIVE");
+
+    // Upload v2 of Bot A -> validates -> auto-retires v1
+    let (st_v2, v2) = send_raw(
+        &app,
+        "POST",
+        &format!("/api/arena/v1/bots/{}/versions", bot_a_id),
+        Some(&tok),
+        Some("application/wasm"),
+        &[],
+        minimal_wasm_bytes(11),
+    )
+    .await;
+    assert_eq!(st_v2, StatusCode::ACCEPTED);
+    assert_eq!(v2["version"], 2);
+    assert_eq!(v2["lineage_id"], bot_a_id);
+    assert_eq!(v2["parent_bot_id"], bot_a_id);
+
+    let (st_v2_claim, v2_job) = send_json(&app, "POST", "/api/arena/internal/v1/jobs/claim", Some(TEST_WORKER_SECRET), None).await;
+    assert_eq!(st_v2_claim, StatusCode::OK);
+    assert_eq!(v2_job["kind"], "validate_bot");
+    let v2_jid = v2_job["job_id"].as_i64().unwrap();
+    let v2_lease = v2_job["lease_token"].as_str().unwrap().to_string();
+    let (st_v2_ok, _) = send_raw(
+        &app,
+        "POST",
+        &format!("/api/arena/internal/v1/jobs/{}/validation", v2_jid),
+        Some(TEST_WORKER_SECRET),
+        Some("application/json"),
+        &[("x-arena-lease-token", &v2_lease)],
+        json!({ "outcome": "accepted", "reject_code": null, "report": report })
+            .to_string()
+            .into_bytes(),
+    )
+    .await;
+    assert_eq!(st_v2_ok, StatusCode::OK);
+    assert_eq!(adb.get_bot(bot_a_id).unwrap().unwrap().status, "retired");
+
+    let (st_lb, lb) = send_json(&app, "GET", "/api/arena/v1/leaderboard?division=league_1v1", None, None).await;
+    assert_eq!(st_lb, StatusCode::OK);
+    assert_eq!(lb["division"], "league_1v1");
+    let lb_bots = lb["bots"].as_array().unwrap();
+    assert!(lb_bots.iter().all(|b| b["kind"] != "remote_api"));
+    assert!(lb_bots.iter().any(|b| b["kind"] == "house_native"));
+    assert!(lb_bots.iter().any(|b| b["id"] == v2["id"]));
+}
+
+#[tokio::test]
+async fn stage2_fault_forces_empty_orders_and_preserves_state_and_practice_skips_series_played() {
+    let (app, adb) = stage2_app(Some(TEST_WORKER_SECRET), 128 * 1024 * 1024, 200);
+    let tok = register_user(&app, "fault_tester").await;
+    let (_, bot) = send_json(
+        &app,
+        "POST",
+        "/api/arena/v1/bots",
+        Some(&tok),
+        Some(json!({ "name": "Faulty", "prt": "Joat", "category": "algorithmic" })),
+    )
+    .await;
+    let bot_id = bot["id"].as_i64().unwrap();
+
+    let (st_run, run) = send_json(
+        &app,
+        "POST",
+        "/api/arena/v1/runs",
+        Some(&tok),
+        Some(json!({ "bot_id": bot_id, "max_turns": 10, "practice_pairs": 1 })),
+    )
+    .await;
+    assert_eq!(st_run, StatusCode::CREATED);
+    let sid = run["series_id"].as_i64().unwrap();
+
+    let (st0, s0) = send_json(
+        &app,
+        "POST",
+        &format!("/api/arena/v1/runs/{}/step", sid),
+        Some(&tok),
+        Some(json!({
+            "game_index": 0,
+            "year": 2400,
+            "orders": {},
+            "bot_state": "keep-me",
+            "fault": false
+        })),
+    )
+    .await;
+    assert_eq!(st0, StatusCode::OK, "minimal EmpireOrders should succeed: {}", s0);
+    assert_eq!(s0["turn_request"]["bot_state"], "keep-me");
+
+    let mut last_resp = s0;
+    for y in 2401..=2405 {
+        let (st, sr) = send_json(
+            &app,
+            "POST",
+            &format!("/api/arena/v1/runs/{}/step", sid),
+            Some(&tok),
+            Some(json!({
+                "game_index": 0,
+                "year": y,
+                "orders": { "research_pct": 99 },
+                "bot_state": "evil-overwrite",
+                "fault": true
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        if y < 2405 {
+            assert_eq!(sr["turn_request"]["bot_state"], "keep-me");
+        }
+        last_resp = sr;
+    }
+    assert_eq!(last_resp["status"], "next_game");
+    assert_eq!(last_resp["completed_game"]["forfeited"], true);
+    assert_eq!(last_resp["completed_game"]["fault_count"], 5);
+
+    let (st_ab, _) = send_json(
+        &app,
+        "POST",
+        &format!("/api/arena/v1/runs/{}/abandon", sid),
+        Some(&tok),
+        None,
+    )
+    .await;
+    assert_eq!(st_ab, StatusCode::OK);
+    assert_eq!(adb.get_bot(bot_id).unwrap().unwrap().series_played, 0);
+}
+
+#[tokio::test]
+async fn stage2_worker_job_poison_pill_stops_after_3_attempts() {
+    let (app, adb) = stage2_app(Some(TEST_WORKER_SECRET), 128 * 1024 * 1024, 200);
+    let tok = register_user(&app, "poison_user").await;
+    let (st, bot) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/v1/bots/wasm?name=CrashBot&prt=It",
+        Some(&tok),
+        Some("application/wasm"),
+        &[],
+        minimal_wasm_bytes(77),
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    let bot_id = bot["id"].as_i64().unwrap();
+
+    for expected_attempt in 1..=3 {
+        let (st_c, job) = send_json(
+            &app,
+            "POST",
+            "/api/arena/internal/v1/jobs/claim",
+            Some(TEST_WORKER_SECRET),
+            None,
+        )
+        .await;
+        assert_eq!(st_c, StatusCode::OK);
+        assert_eq!(job["attempt"], expected_attempt);
+        let jid = job["job_id"].as_i64().unwrap();
+        let lease = job["lease_token"].as_str().unwrap().to_string();
+        let (st_f, f_resp) = send_raw(
+            &app,
+            "POST",
+            &format!("/api/arena/internal/v1/jobs/{}/fail", jid),
+            Some(TEST_WORKER_SECRET),
+            Some("application/json"),
+            &[("x-arena-lease-token", &lease)],
+            json!({ "code": "WorkerInternalError", "retryable": true })
+                .to_string()
+                .into_bytes(),
+        )
+        .await;
+        assert_eq!(st_f, StatusCode::OK);
+        if expected_attempt < 3 {
+            assert_eq!(f_resp["status"], "pending");
+        } else {
+            assert_eq!(f_resp["status"], "failed");
+        }
+    }
+    let final_bot = adb.get_bot(bot_id).unwrap().unwrap();
+    assert_eq!(final_bot.status, "rejected");
+    assert_eq!(final_bot.reject_code.as_deref(), Some("WorkerError"));
+}
+
+#[tokio::test]
+async fn stage2_retired_validation_job_cancels_instead_of_requeueing_on_fail() {
+    let (app, _adb) = stage2_app(Some(TEST_WORKER_SECRET), 128 * 1024 * 1024, 200);
+    let tok = register_user(&app, "retire_inflight").await;
+    let (st, bot) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/v1/bots/wasm?name=RetireMid&prt=It",
+        Some(&tok),
+        Some("application/wasm"),
+        &[],
+        minimal_wasm_bytes(88),
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    let bot_id = bot["id"].as_i64().unwrap();
+
+    // Claim validation job, then retire bot while leased
+    let (st_c, job) = send_json(
+        &app,
+        "POST",
+        "/api/arena/internal/v1/jobs/claim",
+        Some(TEST_WORKER_SECRET),
+        None,
+    )
+    .await;
+    assert_eq!(st_c, StatusCode::OK);
+    let jid = job["job_id"].as_i64().unwrap();
+    let lease = job["lease_token"].as_str().unwrap().to_string();
+
+    let (st_r, _) = send_json(
+        &app,
+        "POST",
+        &format!("/api/arena/v1/bots/{}/retire", bot_id),
+        Some(&tok),
+        None,
+    )
+    .await;
+    assert_eq!(st_r, StatusCode::OK);
+
+    // Retryable failure must cancel the retired bot's validation job rather than requeueing it
+    let (st_f, f_resp) = send_raw(
+        &app,
+        "POST",
+        &format!("/api/arena/internal/v1/jobs/{}/fail", jid),
+        Some(TEST_WORKER_SECRET),
+        Some("application/json"),
+        &[("x-arena-lease-token", &lease)],
+        json!({ "code": "WorkerInternalError", "retryable": true })
+            .to_string()
+            .into_bytes(),
+    )
+    .await;
+    assert_eq!(st_f, StatusCode::OK);
+    assert_eq!(f_resp["status"], "cancelled");
+
+    let (st_next, _) = send_json(
+        &app,
+        "POST",
+        "/api/arena/internal/v1/jobs/claim",
+        Some(TEST_WORKER_SECRET),
+        None,
+    )
+    .await;
+    assert_eq!(st_next, StatusCode::NO_CONTENT);
 }

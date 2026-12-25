@@ -1,5 +1,6 @@
 [workspace]
-members = ["crates/sim_core", "crates/sim_ai", "crates/sim_cli", "crates/server", "crates/arena_core"]
+members = ["crates/sim_core", "crates/sim_ai", "crates/sim_cli", "crates/server", "crates/arena_core", "crates/arena_worker"]
+default-members = ["crates/sim_core", "crates/sim_ai", "crates/sim_cli", "crates/server", "crates/arena_core"]
 resolver = "2"
 
 [workspace.package]

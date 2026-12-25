@@ -1383,23 +1383,7 @@ pub(crate) fn validate_single_line_str(
     allow_empty: bool,
     max_chars: usize,
 ) -> Result<String, String> {
-    if raw.chars().any(|c| c.is_control()) {
-        return Err(format!(
-            "{} must not contain newlines or control characters",
-            label
-        ));
-    }
-    let trimmed = raw.trim();
-    if !allow_empty && trimmed.is_empty() {
-        return Err(format!("{} must not be empty", label));
-    }
-    if trimmed.chars().count() > max_chars {
-        return Err(format!(
-            "{} must be at most {} characters",
-            label, max_chars
-        ));
-    }
-    Ok(trimmed.to_string())
+    arena_core::validate_single_line_str(raw, label, allow_empty, max_chars)
 }
 
 fn validate_optional_single_line(
@@ -1448,28 +1432,7 @@ fn validate_and_normalize_race(race: &mut RaceConfig) -> Result<(), ApiError> {
 }
 
 pub(crate) fn validate_orders_strings(orders: &EmpireOrders) -> Result<(), ApiError> {
-    for name in orders.fleet_renames.values() {
-        validate_single_line_str(name, "Fleet name", false, MAX_ENTITY_NAME_CHARS)
-            .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
-    }
-    for op in &orders.fleet_ops {
-        if let FleetOp::Split {
-            new_name: Some(name),
-            ..
-        } = op
-        {
-            validate_optional_single_line(
-                Some(name.as_str()),
-                "Fleet name",
-                MAX_ENTITY_NAME_CHARS,
-            )?;
-        }
-    }
-    for d in &orders.new_designs {
-        validate_single_line_str(&d.name, "Design name", false, MAX_ENTITY_NAME_CHARS)
-            .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
-    }
-    Ok(())
+    arena_core::validate_orders_strings(orders).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))
 }
 
 fn generate_invite_code() -> String {
