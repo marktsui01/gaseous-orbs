@@ -11616,3 +11616,235 @@ fn siege_ready_gunships_prefer_enemy_starbase_over_camping_guarded_undefended_wo
         wps
     );
 }
+
+#[test]
+fn warship_scrambles_to_intercept_unarmed_enemy_bombers_near_colony() {
+    use sim_core::galaxy::generate_galaxy_with_races;
+    use sim_core::rules::{race_preset, starter_designs_for_race};
+    use sim_core::state::{
+        BattlePlan, ComponentId, Fleet, HullId, Minerals, PlanetIntel, Prt, ScannedFleet,
+        ShipDesign, SlotAssignment, TargetPriority, TechLevels,
+    };
+    use sim_core::visibility::{build_player_view, refresh_intel_for_empire};
+
+    let mut g = generate_galaxy_with_races(9913, 20, 2, 1200.0, 1200.0, race_preset(Prt::He));
+    g.year = 2500;
+    for p in &mut g.planets {
+        p.owner = None;
+        p.is_homeworld = false;
+        p.is_orbital_colony = false;
+        p.starbase = None;
+        p.population = 0;
+        p.defenses = 0;
+        p.queue.clear();
+    }
+    g.fleets.clear();
+
+    // E1 colony threatened by unarmed enemy bombers
+    g.planets[0].x = 300.0;
+    g.planets[0].y = 300.0;
+    g.planets[0].owner = Some(1);
+    g.planets[0].population = 400_000;
+    g.planets[0].has_scanner = true;
+
+    // E2 colony elsewhere so warships have an offensive alternative
+    let enemy_id = g.planets[1].id;
+    g.planets[1].x = 800.0;
+    g.planets[1].y = 800.0;
+    g.planets[1].owner = Some(2);
+    g.planets[1].population = 400_000;
+
+    let mut d1 = starter_designs_for_race(1, g.next_design_id, &race_preset(Prt::He));
+    g.next_design_id += d1.len() as u32;
+    let bs_id = g.next_design_id;
+    g.next_design_id += 1;
+    d1.push(ShipDesign {
+        id: bs_id,
+        name: "Defender BB".into(),
+        hull: HullId::Battleship,
+        slots: vec![
+            SlotAssignment {
+                slot_index: 0,
+                component: ComponentId::TransGalacticSuperScoop,
+                count: 4,
+            },
+            SlotAssignment {
+                slot_index: 2,
+                component: ComponentId::CompletePhaseShield,
+                count: 4,
+            },
+            SlotAssignment {
+                slot_index: 3,
+                component: ComponentId::ArmageddonMissile,
+                count: 6,
+            },
+        ],
+    });
+
+    let bmb_design = ShipDesign {
+        id: 501,
+        name: "Raider Bomber".into(),
+        hull: HullId::B52Bomber,
+        slots: vec![
+            SlotAssignment {
+                slot_index: 0,
+                component: ComponentId::TransGalacticSuperScoop,
+                count: 3,
+            },
+            SlotAssignment {
+                slot_index: 1,
+                component: ComponentId::EnrichedNeutronBomb,
+                count: 4,
+            },
+        ],
+    };
+    let scout_design = ShipDesign {
+        id: 502,
+        name: "Unarmed Scout".into(),
+        hull: HullId::Scout,
+        slots: vec![SlotAssignment {
+            slot_index: 0,
+            component: ComponentId::TransGalacticSuperScoop,
+            count: 1,
+        }],
+    };
+
+    {
+        let e1 = g.empires.get_mut(&1).unwrap();
+        e1.tech = TechLevels::new(26, 26, 26, 26, 26, 26);
+        e1.designs = d1;
+        e1.planet_intel.clear();
+        e1.ai_difficulty = AiDifficulty::Expert;
+    }
+    {
+        let e2 = g.empires.get_mut(&2).unwrap();
+        e2.tech = TechLevels::new(26, 26, 26, 26, 26, 26);
+    }
+
+    // Two small (2-ship, < min_def_ships=6) E1 armed fleets near the colony, not co-located
+    let def1_fid = 9961;
+    let def2_fid = 9962;
+    for (fid, name, x, y) in [
+        (def1_fid, "Interceptor Alpha", 350.0, 300.0),
+        (def2_fid, "Interceptor Beta", 340.0, 340.0),
+    ] {
+        let mut ships = BTreeMap::new();
+        ships.insert(bs_id, 2);
+        g.fleets.insert(
+            fid,
+            Fleet {
+                id: fid,
+                owner: 1,
+                name: name.into(),
+                x,
+                y,
+                fuel: 5_000,
+                ships,
+                cargo_minerals: Minerals::default(),
+                cargo_colonists: 0,
+                waypoints: Vec::new(),
+                repeat_orders: false,
+                battle_plan: BattlePlan::default(),
+                armor_damage: BTreeMap::new(),
+            },
+        );
+    }
+
+    refresh_intel_for_empire(&mut g, 1);
+    g.empires.get_mut(&1).unwrap().planet_intel.insert(
+        enemy_id,
+        PlanetIntel {
+            planet_id: enemy_id,
+            last_seen_year: g.year,
+            owner: Some(2),
+            estimated_pop: Some(400_000),
+            defenses: Some(0),
+            has_starbase: false,
+            is_orbital_colony: false,
+            env: None,
+            original_env: None,
+            concentrations: None,
+            surface: None,
+        },
+    );
+
+    let prof = profile_for(AiArchetype::Standard(AiDifficulty::Expert), Prt::He);
+
+    // Case 1: 6-ship unarmed enemy bomber stack near our colony triggers exactly one scramble
+    let bomber_fid = 8801;
+    let mut view = build_player_view(&g, 1).unwrap();
+    let bomber_sf = ScannedFleet {
+        id: bomber_fid,
+        owner: 2,
+        name: "Enemy Bombers".into(),
+        x: 320.0,
+        y: 300.0,
+        total_ships: 6,
+        ships_by_design: vec![(bmb_design, 6)],
+        estimated_mass: 360,
+        warp: 9,
+        heading_dx: -1.0,
+        heading_dy: 0.0,
+    };
+    assert_eq!(crate::ai_t4::estimate_scanned_fleet_power(&bomber_sf, &view.empire), 0);
+    assert_eq!(crate::ai_t4::scanned_fleet_bomber_count(&bomber_sf, &view.empire), 6);
+    view.scanned_fleets.push(bomber_sf);
+
+    let ord = plan_turn_with_profile(&view, &prof, &mut ChaCha8Rng::seed_from_u64(42));
+    let scrambled: Vec<u32> = [def1_fid, def2_fid]
+        .into_iter()
+        .filter(|fid| {
+            ord.fleet_waypoints
+                .get(fid)
+                .is_some_and(|wps| wps.iter().any(|wp| wp.target_fleet_id == Some(bomber_fid)))
+        })
+        .collect();
+    assert_eq!(
+        scrambled.len(),
+        1,
+        "Expected exactly one small warship fleet to scramble against unarmed bombers (avoiding double-scramble), got {:?}",
+        scrambled
+    );
+    let bp = ord
+        .fleet_battle_plans
+        .get(&scrambled[0])
+        .expect("Expected battle plan for scrambling fleet");
+    assert_eq!(
+        bp.primary,
+        TargetPriority::BombersFreighters,
+        "Expected scrambling fleet to prioritize BombersFreighters against unarmed bombers"
+    );
+
+    // Case 2: unarmed non-bomber scout near our colony still does NOT trigger a scramble
+    let scout_fid = 8802;
+    let mut view_scout = build_player_view(&g, 1).unwrap();
+    let scout_sf = ScannedFleet {
+        id: scout_fid,
+        owner: 2,
+        name: "Enemy Scout".into(),
+        x: 320.0,
+        y: 300.0,
+        total_ships: 6,
+        ships_by_design: vec![(scout_design, 6)],
+        estimated_mass: 150,
+        warp: 9,
+        heading_dx: -1.0,
+        heading_dy: 0.0,
+    };
+    assert_eq!(crate::ai_t4::estimate_scanned_fleet_power(&scout_sf, &view_scout.empire), 0);
+    assert_eq!(crate::ai_t4::scanned_fleet_bomber_count(&scout_sf, &view_scout.empire), 0);
+    view_scout.scanned_fleets.push(scout_sf);
+
+    let ord_scout = plan_turn_with_profile(&view_scout, &prof, &mut ChaCha8Rng::seed_from_u64(42));
+    for fid in [def1_fid, def2_fid] {
+        let chased = ord_scout
+            .fleet_waypoints
+            .get(&fid)
+            .is_some_and(|wps| wps.iter().any(|wp| wp.target_fleet_id == Some(scout_fid)));
+        assert!(
+            !chased,
+            "Expected unarmed non-bomber scout NOT to trigger defensive scramble for fleet {}",
+            fid
+        );
+    }
+}

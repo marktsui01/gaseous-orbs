@@ -68,6 +68,19 @@ pub fn estimate_scanned_fleet_power(sf: &ScannedFleet, emp: &Empire) -> u32 {
     }
 }
 
+/// Counts ships carrying conventional or smart bombs in a `ScannedFleet` using fog-visible design data.
+pub fn scanned_fleet_bomber_count(sf: &ScannedFleet, emp: &Empire) -> u32 {
+    sf.ships_by_design
+        .iter()
+        .filter(|(_, c)| *c > 0)
+        .filter(|(d, _)| {
+            let st = compute_design_stats_for_race(d, &emp.tech, &emp.race);
+            st.bomb_power > 0 || st.bomb_smart_pop > 0
+        })
+        .map(|(_, c)| *c)
+        .sum()
+}
+
 pub fn build_tactical_context(view: &PlayerView, hostile_mfs: &[&Minefield]) -> TacticalContext {
     let emp = &view.empire;
     let mut fleet_grid = SpatialGrid::with_capacity(60.0, view.scanned_fleets.len());
@@ -716,11 +729,12 @@ pub fn find_colony_defender_target_t4<'a>(
     let mut scan_def_colony = |cx: f32, cy: f32, radius: f32, score_bias: i32| {
         ctx.fleet_grid
             .for_each_within(cx, cy, radius, |_, _, &(sf_idx, pwr)| {
-                if pwr == 0 {
-                    return;
-                }
                 if let Some(sf) = view.scanned_fleets.get(sf_idx) {
                     if is_ally_empire(view, sf.owner) {
+                        return;
+                    }
+                    let bmb_cnt = scanned_fleet_bomber_count(sf, emp);
+                    if pwr == 0 && bmb_cnt == 0 {
                         return;
                     }
                     if is_ar {
@@ -732,14 +746,20 @@ pub fn find_colony_defender_target_t4<'a>(
                     }
                     let d = ((sf.x - f.x).powi(2) + (sf.y - f.y).powi(2)).sqrt();
                     if is_ar
+                        && bmb_cnt == 0
                         && f.total_ships() >= 14
                         && pwr * 5 < own_fleet_pwr
                         && (sf.x - cx).hypot(sf.y - cy) > 105.0
                     {
                         return;
                     }
+                    let eff_pwr = if pwr > 0 {
+                        pwr
+                    } else {
+                        bmb_cnt.saturating_mul(160)
+                    };
                     if d <= intercept_r {
-                        let score = d as i32 - (pwr as i32 / 8) + score_bias;
+                        let score = d as i32 - (eff_pwr as i32 / 8) + score_bias;
                         if best.is_none_or(|b| score < b.0) {
                             best = Some((score, sf));
                         }
@@ -908,7 +928,7 @@ fn try_defensive_scramble_t4(
     if profile.difficulty < AiDifficulty::Standard
         || !args.is_armed
         || args.has_bombs
-        || f.total_ships() < min_def_ships
+        || f.total_ships() == 0
         || profile.archetype == AiArchetype::FrigateRushCheese
     {
         return false;
@@ -918,6 +938,12 @@ fn try_defensive_scramble_t4(
     else {
         return false;
     };
+    let threat_pwr = estimate_scanned_fleet_power(threat_sf, emp);
+    let bomber_cnt = scanned_fleet_bomber_count(threat_sf, emp);
+    let is_unarmed_bombers = threat_pwr == 0 && bomber_cnt > 0;
+    if !is_unarmed_bombers && f.total_ships() < min_def_ships {
+        return false;
+    }
     let mut already_cnt = 0usize;
     let mut already_pwr = 0u32;
     for other in &view.owned_fleets {
@@ -937,24 +963,33 @@ fn try_defensive_scramble_t4(
                 already_pwr.saturating_add(estimate_owned_fleet_power_with_index(other, didx));
         }
     }
-    let threat_pwr = estimate_scanned_fleet_power(threat_sf, emp);
     let def_own_pwr = estimate_owned_fleet_power_with_index(f, didx);
+    let near_radius = if is_unarmed_bombers { 120.0 } else { 35.0 };
     let near_any_friendly = view
         .owned_planets
         .iter()
-        .any(|p| (p.x - threat_sf.x).hypot(p.y - threat_sf.y) <= 35.0)
+        .any(|p| (p.x - threat_sf.x).hypot(p.y - threat_sf.y) <= near_radius)
         || view.planet_reports.iter().any(|pr| {
             pr.intel
                 .as_ref()
                 .and_then(|i| i.owner)
                 .is_some_and(|o| is_teammate_empire(view, o))
-                && (pr.x - threat_sf.x).hypot(pr.y - threat_sf.y) <= 35.0
+                && (pr.x - threat_sf.x).hypot(pr.y - threat_sf.y) <= near_radius
         });
-    let overkill_pest_chase = f.total_ships() >= 30
-        && def_own_pwr > threat_pwr.saturating_mul(6)
-        && !args.enemy_worlds.is_empty()
-        && !near_any_friendly;
-    if overkill_pest_chase || already_cnt >= 2 || already_pwr >= threat_pwr.saturating_mul(2) {
+    let overkill_pest_chase = if is_unarmed_bombers {
+        f.total_ships() >= 30 && !args.enemy_worlds.is_empty() && !near_any_friendly
+    } else {
+        f.total_ships() >= 30
+            && def_own_pwr > threat_pwr.saturating_mul(6)
+            && !args.enemy_worlds.is_empty()
+            && !near_any_friendly
+    };
+    let already_covered = if is_unarmed_bombers {
+        already_cnt >= 1
+    } else {
+        already_cnt >= 2 || already_pwr >= threat_pwr.saturating_mul(2)
+    };
+    if overkill_pest_chase || already_covered {
         return false;
     }
     let desired_w = ai_t1::fleet_ideal_warp(f, emp);
@@ -1093,7 +1128,11 @@ fn try_defensive_scramble_t4(
     orders.fleet_battle_plans.insert(
         f.id,
         BattlePlan {
-            primary: TargetPriority::ArmedShips,
+            primary: if is_unarmed_bombers {
+                TargetPriority::BombersFreighters
+            } else {
+                TargetPriority::ArmedShips
+            },
             secondary: TargetPriority::Any,
             tactic: effective_tactic,
             disengage_round: if profile.difficulty == AiDifficulty::Expert {
