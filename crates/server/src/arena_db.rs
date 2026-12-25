@@ -24,6 +24,7 @@ const LEASE_DURATION_SECS: u64 = 120;
 const MAX_JOB_ATTEMPTS: u32 = 3;
 const MAX_LEAGUE_PAIRINGS_PER_EVENT: usize = 8;
 const MAX_PENDING_LEAGUE_PER_BOT: i64 = 2;
+const MAX_AUTO_LEAGUE_SERIES_PER_BOT: i64 = 5;
 const GLOBAL_QUEUE_CAP: i64 = 32;
 const NO_REPEAT_WINDOW: i64 = 3;
 
@@ -3380,6 +3381,36 @@ impl ArenaDb {
         .map_err(|e| format!("Count pending league series: {}", e))
     }
 
+    fn total_league_count_tx(tx: &Connection, bot_id: i64) -> Result<i64, String> {
+        tx.query_row(
+            "SELECT COUNT(*) FROM arena_series
+             WHERE mode = 'league_1v1' AND status NOT IN ('cancelled', 'failed')
+               AND (bot_id = ?1 OR opp_bot_id = ?1)",
+            params![bot_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("Count total league series: {}", e))
+    }
+
+    fn played_house_anchors_tx(tx: &Connection, bot_id: i64) -> Result<BTreeSet<i64>, String> {
+        let mut stmt = tx
+            .prepare(
+                "SELECT opp_bot_id
+                 FROM arena_series
+                 WHERE mode = 'league_1v1' AND status NOT IN ('cancelled', 'failed')
+                   AND bot_id = ?1
+                   AND opp_bot_kind = 'house_native'
+                   AND opp_bot_id IS NOT NULL",
+            )
+            .map_err(|e| format!("Prepare played house anchors: {}", e))?;
+        let opps = stmt
+            .query_map(params![bot_id], |r| r.get::<_, i64>(0))
+            .map_err(|e| format!("Query played house anchors: {}", e))?
+            .collect::<Result<BTreeSet<_>, _>>()
+            .map_err(|e| format!("Read played house anchor: {}", e))?;
+        Ok(opps)
+    }
+
     fn has_active_calibration_tx(tx: &Connection, bot_id: i64) -> Result<bool, String> {
         tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM arena_series WHERE bot_id = ?1 AND mode = 'calibration' AND status IN ('queued', 'in_progress'))",
@@ -3454,8 +3485,10 @@ impl ArenaDb {
 
         let mut scheduled = 0usize;
         let mut local_pending: BTreeMap<i64, i64> = BTreeMap::new();
+        let mut local_total: BTreeMap<i64, i64> = BTreeMap::new();
         let mut local_in_cal: BTreeMap<i64, bool> = BTreeMap::new();
         let mut local_recent: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
+        let mut local_house_played: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
 
         let candidates: Vec<PoolBot> = pool
             .iter()
@@ -3481,6 +3514,17 @@ impl ArenaDb {
             if in_cal {
                 continue;
             }
+            let total_played = match local_total.get(&cand.id).copied() {
+                Some(v) => v,
+                None => {
+                    let v = Self::total_league_count_tx(tx, cand.id)?;
+                    local_total.insert(cand.id, v);
+                    v
+                }
+            };
+            if total_played >= MAX_AUTO_LEAGUE_SERIES_PER_BOT {
+                continue;
+            }
             let pend = match local_pending.get(&cand.id).copied() {
                 Some(v) => v,
                 None => {
@@ -3500,11 +3544,23 @@ impl ArenaDb {
                     s
                 }
             };
+            let house_played = match local_house_played.get(&cand.id) {
+                Some(s) => s.clone(),
+                None => {
+                    let s = Self::played_house_anchors_tx(tx, cand.id)?;
+                    local_house_played.insert(cand.id, s.clone());
+                    s
+                }
+            };
 
             // Choose closest rating weighted by RD; same-owner bots ARE allowed.
+            // Never rematch the same static house_native anchor in automatic league placement.
             let mut best_opp: Option<(f64, PoolBot)> = None;
             for opp in &pool {
                 if opp.id == cand.id || recent.contains(&opp.id) {
+                    continue;
+                }
+                if opp.kind == "house_native" && house_played.contains(&opp.id) {
                     continue;
                 }
                 if opp.kind == "wasm_v1" {
@@ -3609,10 +3665,22 @@ impl ArenaDb {
             .map_err(|e| format!("Insert league job: {}", e))?;
 
             *local_pending.entry(cand.id).or_insert(0) += 1;
+            *local_total.entry(cand.id).or_insert(0) += 1;
             local_recent.entry(cand.id).or_default().insert(opp.id);
-            if opp.kind == "wasm_v1" {
-                *local_pending.entry(opp.id).or_insert(0) += 1;
-                local_recent.entry(opp.id).or_default().insert(cand.id);
+            if opp.kind == "house_native" {
+                local_house_played.entry(cand.id).or_default().insert(opp.id);
+            } else if opp.kind == "wasm_v1" {
+                // Only mutate already-cached entries for opp; uncached entries will read the
+                // just-inserted row directly from `tx` without clobbering prior DB history.
+                if let Some(v) = local_pending.get_mut(&opp.id) {
+                    *v += 1;
+                }
+                if let Some(v) = local_total.get_mut(&opp.id) {
+                    *v += 1;
+                }
+                if let Some(s) = local_recent.get_mut(&opp.id) {
+                    s.insert(cand.id);
+                }
             }
             queued_total += 1;
             daily_jobs += 1;

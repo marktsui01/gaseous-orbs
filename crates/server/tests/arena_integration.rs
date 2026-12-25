@@ -2040,3 +2040,316 @@ async fn stage2_fly_wake_hook_fires_once_and_debounces_within_window() {
     let _ = std::net::TcpStream::connect(addr);
     let _ = srv_thread.join();
 }
+
+#[tokio::test]
+async fn stage2_league_scheduler_caps_placement_series_and_never_rematches_house_anchors() {
+    let (app, adb) = stage2_app(Some(TEST_WORKER_SECRET), 128 * 1024 * 1024, 200);
+    let tok = register_user(&app, "weak_bot_owner").await;
+
+    let (st_a, ba) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/v1/bots/wasm?name=WeakStarter&prt=Joat",
+        Some(&tok),
+        Some("application/wasm"),
+        &[],
+        minimal_wasm_bytes(71),
+    )
+    .await;
+    assert_eq!(st_a, StatusCode::ACCEPTED);
+    let bot_a_id = ba["id"].as_i64().unwrap();
+
+    let report = json!({
+        "status": "passed",
+        "reject_code": null,
+        "fault_code": null,
+        "turns_run": 4,
+        "max_fuel_used": 1000,
+        "fuel_limit": 150000000,
+        "peak_memory_bytes": 65536,
+        "memory_limit_bytes": 33554432,
+        "max_stdout_bytes": 64,
+        "stdout_limit_bytes": 524288,
+        "compiled_size_bytes": 4096,
+        "validated_at": "2026-12-25 00:00:00"
+    });
+
+    // Helper: claim & validate one bot job
+    let (st_v, v_job) = send_json(
+        &app,
+        "POST",
+        "/api/arena/internal/v1/jobs/claim",
+        Some(TEST_WORKER_SECRET),
+        None,
+    )
+    .await;
+    assert_eq!(st_v, StatusCode::OK);
+    assert_eq!(v_job["kind"], "validate_bot");
+    let v_jid = v_job["job_id"].as_i64().unwrap();
+    let v_lease = v_job["lease_token"].as_str().unwrap().to_string();
+    let (st_vok, _) = send_raw(
+        &app,
+        "POST",
+        &format!("/api/arena/internal/v1/jobs/{}/validation", v_jid),
+        Some(TEST_WORKER_SECRET),
+        Some("application/json"),
+        &[("x-arena-lease-token", &v_lease)],
+        json!({ "outcome": "accepted", "reject_code": null, "report": report })
+            .to_string()
+            .into_bytes(),
+    )
+    .await;
+    assert_eq!(st_vok, StatusCode::OK);
+
+    // Drain every job where Bot A loses 100% of every game (rating plunges far below all anchors
+    // so Glicko-2 RD stays >= 90). Must stop cleanly after calibration + 5 distinct house anchors!
+    let mut cal_count = 0usize;
+    let mut league_opps: Vec<String> = Vec::new();
+    for iter in 0..20 {
+        let (st, job) = send_json(
+            &app,
+            "POST",
+            "/api/arena/internal/v1/jobs/claim",
+            Some(TEST_WORKER_SECRET),
+            None,
+        )
+        .await;
+        if st == StatusCode::NO_CONTENT {
+            break;
+        }
+        assert_eq!(st, StatusCode::OK, "unexpected claim status on iter {}", iter);
+        assert!(iter < 10, "runaway league scheduling loop detected after {} jobs!", iter);
+        let jid = job["job_id"].as_i64().unwrap();
+        let lease = job["lease_token"].as_str().unwrap().to_string();
+        let mode = job["run_series"]["mode"].as_str().unwrap().to_string();
+        let games = job["run_series"]["games"].as_array().unwrap();
+        if mode == "calibration" {
+            cal_count += 1;
+        } else if mode == "league_1v1" {
+            let opp_name = games[0]["seat_b"]["name"].as_str().unwrap().to_string();
+            league_opps.push(opp_name);
+        }
+        for g in games {
+            let gi = g["game_index"].as_u64().unwrap() as usize;
+            let b_eid = g["empire_of"]["B"].as_u64().unwrap() as u32;
+            let res_body = json!({
+                "winner_empire": b_eid,
+                "final_year": 2445,
+                "forfeited": false,
+                "scores": { "1": 100, "2": 100 },
+                "planets": { "1": 1, "2": 10 },
+                "fault_counts": { "1": 0, "2": 0 },
+                "fault_events": [],
+                "score_curve": [{ "year": 2400, "stats": [] }, { "year": 2445, "stats": [] }]
+            });
+            let (st_r, _) = send_raw(
+                &app,
+                "POST",
+                &format!("/api/arena/internal/v1/jobs/{}/games/{}/result", jid, gi),
+                Some(TEST_WORKER_SECRET),
+                Some("application/json"),
+                &[("x-arena-lease-token", &lease)],
+                res_body.to_string().into_bytes(),
+            )
+            .await;
+            assert_eq!(st_r, StatusCode::OK);
+        }
+        let (st_c, _) = send_raw(
+            &app,
+            "POST",
+            &format!("/api/arena/internal/v1/jobs/{}/complete", jid),
+            Some(TEST_WORKER_SECRET),
+            None,
+            &[("x-arena-lease-token", &lease)],
+            vec![],
+        )
+        .await;
+        assert_eq!(st_c, StatusCode::OK);
+    }
+
+    assert_eq!(cal_count, 1, "expected exactly 1 calibration series");
+    assert_eq!(
+        league_opps.len(),
+        5,
+        "expected placement league scheduling to cap at 5 series, got {:?}",
+        league_opps
+    );
+    let unique_opps: std::collections::BTreeSet<&String> = league_opps.iter().collect();
+    assert_eq!(
+        unique_opps.len(),
+        5,
+        "expected 5 distinct house anchors with zero rematches, got {:?}",
+        league_opps
+    );
+    let bot_a = adb.get_bot(bot_a_id).unwrap().unwrap();
+    assert!(
+        bot_a.rd_1v1 >= 90.0,
+        "expected losing bot to remain provisional (rd={}) so cap actually governed termination",
+        bot_a.rd_1v1
+    );
+
+    // Upload a second weak bot (Bot B): Bot A (already at its 5-series cap) must still be eligible
+    // as an opponent for newly calibrated Bot B!
+    let (st_b, bb) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/v1/bots/wasm?name=SecondStarter&prt=Joat",
+        Some(&tok),
+        Some("application/wasm"),
+        &[],
+        minimal_wasm_bytes(72),
+    )
+    .await;
+    assert_eq!(st_b, StatusCode::ACCEPTED);
+    let _bot_b_id = bb["id"].as_i64().unwrap();
+
+    // Validate Bot B
+    let (st_vb, vb_job) = send_json(
+        &app,
+        "POST",
+        "/api/arena/internal/v1/jobs/claim",
+        Some(TEST_WORKER_SECRET),
+        None,
+    )
+    .await;
+    assert_eq!(st_vb, StatusCode::OK);
+    let vb_jid = vb_job["job_id"].as_i64().unwrap();
+    let vb_lease = vb_job["lease_token"].as_str().unwrap().to_string();
+    let (st_vbok, _) = send_raw(
+        &app,
+        "POST",
+        &format!("/api/arena/internal/v1/jobs/{}/validation", vb_jid),
+        Some(TEST_WORKER_SECRET),
+        Some("application/json"),
+        &[("x-arena-lease-token", &vb_lease)],
+        json!({ "outcome": "accepted", "reject_code": null, "report": report })
+            .to_string()
+            .into_bytes(),
+    )
+    .await;
+    assert_eq!(st_vbok, StatusCode::OK);
+
+    // Complete Bot B calibration (also loses all 6 games -> rating close to Bot A!)
+    let (st_cb, cb_job) = send_json(
+        &app,
+        "POST",
+        "/api/arena/internal/v1/jobs/claim",
+        Some(TEST_WORKER_SECRET),
+        None,
+    )
+    .await;
+    assert_eq!(st_cb, StatusCode::OK);
+    assert_eq!(cb_job["run_series"]["mode"], "calibration");
+    let cb_jid = cb_job["job_id"].as_i64().unwrap();
+    let cb_lease = cb_job["lease_token"].as_str().unwrap().to_string();
+    for g in cb_job["run_series"]["games"].as_array().unwrap() {
+        let gi = g["game_index"].as_u64().unwrap() as usize;
+        let b_eid = g["empire_of"]["B"].as_u64().unwrap() as u32;
+        let res_body = json!({
+            "winner_empire": b_eid,
+            "final_year": 2445,
+            "forfeited": false,
+            "scores": { "1": 100, "2": 100 },
+            "planets": { "1": 1, "2": 10 },
+            "fault_counts": { "1": 0, "2": 0 },
+            "fault_events": [],
+            "score_curve": [{ "year": 2400, "stats": [] }, { "year": 2445, "stats": [] }]
+        });
+        let (st_r, _) = send_raw(
+            &app,
+            "POST",
+            &format!("/api/arena/internal/v1/jobs/{}/games/{}/result", cb_jid, gi),
+            Some(TEST_WORKER_SECRET),
+            Some("application/json"),
+            &[("x-arena-lease-token", &cb_lease)],
+            res_body.to_string().into_bytes(),
+        )
+        .await;
+        assert_eq!(st_r, StatusCode::OK);
+    }
+    let (st_cbc, _) = send_raw(
+        &app,
+        "POST",
+        &format!("/api/arena/internal/v1/jobs/{}/complete", cb_jid),
+        Some(TEST_WORKER_SECRET),
+        None,
+        &[("x-arena-lease-token", &cb_lease)],
+        vec![],
+    )
+    .await;
+    assert_eq!(st_cbc, StatusCode::OK);
+
+    // Drain Bot B's automatic placement league series (also losing against house anchors,
+    // drawing/splitting against Bot A) and verify Bot B caps cleanly at 5 series AND pairs
+    // against Bot A despite Bot A already reaching its own 5-series placement cap!
+    let mut b_league_opps: Vec<i64> = Vec::new();
+    for iter in 0..12 {
+        let (st_next, next_job) = send_json(
+            &app,
+            "POST",
+            "/api/arena/internal/v1/jobs/claim",
+            Some(TEST_WORKER_SECRET),
+            None,
+        )
+        .await;
+        if st_next == StatusCode::NO_CONTENT {
+            break;
+        }
+        assert_eq!(st_next, StatusCode::OK);
+        assert!(iter < 8, "runaway scheduling detected for Bot B after {} jobs", iter);
+        assert_eq!(next_job["run_series"]["mode"], "league_1v1");
+        let jid = next_job["job_id"].as_i64().unwrap();
+        let lease = next_job["lease_token"].as_str().unwrap().to_string();
+        let games = next_job["run_series"]["games"].as_array().unwrap();
+        let opp_id = games[0]["seat_b"]["bot_id"].as_i64().unwrap();
+        b_league_opps.push(opp_id);
+        for g in games {
+            let gi = g["game_index"].as_u64().unwrap() as usize;
+            let b_eid = g["empire_of"]["B"].as_u64().unwrap() as u32;
+            let res_body = json!({
+                "winner_empire": b_eid,
+                "final_year": 2445,
+                "forfeited": false,
+                "scores": { "1": 100, "2": 100 },
+                "planets": { "1": 1, "2": 10 },
+                "fault_counts": { "1": 0, "2": 0 },
+                "fault_events": [],
+                "score_curve": [{ "year": 2400, "stats": [] }, { "year": 2445, "stats": [] }]
+            });
+            let (st_r, _) = send_raw(
+                &app,
+                "POST",
+                &format!("/api/arena/internal/v1/jobs/{}/games/{}/result", jid, gi),
+                Some(TEST_WORKER_SECRET),
+                Some("application/json"),
+                &[("x-arena-lease-token", &lease)],
+                res_body.to_string().into_bytes(),
+            )
+            .await;
+            assert_eq!(st_r, StatusCode::OK);
+        }
+        let (st_c, _) = send_raw(
+            &app,
+            "POST",
+            &format!("/api/arena/internal/v1/jobs/{}/complete", jid),
+            Some(TEST_WORKER_SECRET),
+            None,
+            &[("x-arena-lease-token", &lease)],
+            vec![],
+        )
+        .await;
+        assert_eq!(st_c, StatusCode::OK);
+    }
+    assert_eq!(
+        b_league_opps.len(),
+        5,
+        "expected Bot B placement league scheduling to cap at 5 series, got {:?}",
+        b_league_opps
+    );
+    assert!(
+        b_league_opps.contains(&bot_a_id),
+        "expected newly calibrated Bot B to pair against existing Bot A ({}) despite Bot A reaching its own 5-series cap; opps={:?}",
+        bot_a_id,
+        b_league_opps
+    );
+}
