@@ -73,6 +73,14 @@ async function main() {
   assert(fs.existsSync(SERVER_BIN), `Missing server binary at ${SERVER_BIN}; run cargo build --bin server`);
 
   const vcrMod = await import(pathToFileURL(path.join(ROOT, "web", "src", "vcr_viewer.js")).href);
+  const arenaMod = await import(pathToFileURL(path.join(ROOT, "web", "src", "arena.js")).href);
+  const {
+    formatHeadroomSummary,
+    formatRatingDelta,
+    MAX_WASM_UPLOAD_BYTES,
+    normalizeSeriesForBot,
+    validateWasmFileClient,
+  } = arenaMod;
   const {
     buildReplayFrames,
     classifyHullVisual,
@@ -2749,6 +2757,87 @@ async function main() {
         waypoints: [{ x: 100, y: 100, warp: 5, task: { InterceptTrader: { trader_id: 1 } } }],
       });
       assert.equal(mtStatus.label, "Intercept Mystery Trader");
+
+      // AI Arena Stage 2 (M5) pure helper checks
+      const goodHdr = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+      assert.equal(validateWasmFileClient(1024, goodHdr).ok, true);
+      assert.equal(validateWasmFileClient(MAX_WASM_UPLOAD_BYTES + 1, goodHdr).ok, false);
+      assert.equal(validateWasmFileClient(4, goodHdr.slice(0, 4)).ok, false);
+      assert.equal(validateWasmFileClient(100, new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])).ok, false);
+      const rawBufRes = validateWasmFileClient(100, goodHdr.buffer);
+      assert.equal(rawBufRes.ok, false);
+      assert(rawBufRes.error.includes("Could not read"), rawBufRes.error);
+
+      const headroom = formatHeadroomSummary({
+        max_fuel_used: 2_400_000,
+        fuel_limit: 150_000_000,
+        peak_memory_bytes: 1_258_291,
+        memory_limit_bytes: 33_554_432,
+        max_stdout_bytes: 512,
+        stdout_limit_bytes: 524_288,
+        compiled_size_bytes: 838_860,
+      });
+      assert(headroom.includes("Fuel 1.6%"), headroom);
+      assert(headroom.includes("Mem 1.2/32 MiB"), headroom);
+      assert(headroom.includes("Out 0.5 KiB"), headroom);
+      assert(headroom.includes(".cwasm 0.80 MiB"), headroom);
+      assert.equal(formatHeadroomSummary(null), "");
+      assert.equal(formatHeadroomSummary({ max_fuel_used: "bad", fuel_limit: 100 }), "");
+
+      assert.equal(formatRatingDelta(1500, 1562.4), "1500 → 1562 (+62)");
+      assert.equal(formatRatingDelta(1500, 1449.6), "1500 → 1450 (-50)");
+      assert.equal(formatRatingDelta(null, 1500), "");
+      assert.equal(formatRatingDelta("", 1500), "");
+
+      const leagueS = {
+        mode: "league_1v1",
+        games_completed: 4,
+        bot_id: 10,
+        bot_name: "Alpha",
+        bot_prt: "It",
+        bot_wins: 3,
+        bot_losses: 1,
+        draws: 0,
+        score_a: 0.75,
+        mean_margin: 0.32,
+        rating_before: 1500,
+        rating_after: 1555,
+        opponent: {
+          bot_id: 20,
+          bot_name: "Beta",
+          prt: "Wm",
+          rating_before: 1480,
+          rating_after: 1425,
+        },
+      };
+      const viewA = normalizeSeriesForBot(leagueS, 10);
+      assert.equal(viewA.isFlipped, false);
+      assert.equal(viewA.displayBotName, "Alpha");
+      assert.equal(viewA.oppName, "Beta");
+      assert.equal(viewA.wins, 3);
+      assert.equal(viewA.losses, 1);
+      assert.equal(viewA.score, 0.75);
+      const viewB = normalizeSeriesForBot(leagueS, 20);
+      assert.equal(viewB.isFlipped, true);
+      assert.equal(viewB.displayBotName, "Beta");
+      assert.equal(viewB.oppName, "Alpha");
+      assert.equal(viewB.wins, 1);
+      assert.equal(viewB.losses, 3);
+      assert.equal(viewB.score, 0.25);
+      assert.equal(viewB.meanMargin, -0.32);
+      assert.equal(viewB.ratingBefore, 1480);
+      assert.equal(viewB.ratingAfter, 1425);
+      const unplayedB = normalizeSeriesForBot(
+        { ...leagueS, games_completed: 0, score_a: 0, mean_margin: 0 },
+        20
+      );
+      assert.equal(unplayedB.score, null);
+      assert(Object.is(unplayedB.meanMargin, 0), "expected +0, not -0");
+      const unplayedA = normalizeSeriesForBot({ ...leagueS, games_completed: 0, score_a: 0 }, 10);
+      assert.equal(unplayedA.score, null);
+      const noOpp = normalizeSeriesForBot({ ...leagueS, opponent: null }, 10);
+      assert.equal(noOpp.isFlipped, false);
+      assert.equal(noOpp.oppName, null);
     }
   } finally {
     await stopServer(child);

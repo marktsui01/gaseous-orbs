@@ -1,0 +1,12 @@
+app = "gaseous-orbs-worker"
+primary_region = "fra"
+
+[build]
+  dockerfile = "Dockerfile.worker"
+
+[[restart]]
+  policy = "never"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "1gb"

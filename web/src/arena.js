@@ -1,6 +1,16 @@
 import { api, armTwoClickConfirm, escHtml } from "./api.js";
 
 const TIERS = ["all", "platinum", "gold", "silver", "bronze"];
+const DIVISIONS = [
+  { id: "gauntlet", label: "Gauntlet" },
+  { id: "league_1v1", label: "1v1 League" },
+];
+const KINDS = [
+  { id: "all", label: "All Kinds" },
+  { id: "wasm_v1", label: "WASM" },
+  { id: "remote_api", label: "Remote API" },
+  { id: "house_native", label: "House" },
+];
 const CATEGORIES = [
   { id: "all", label: "All" },
   { id: "algorithmic", label: "Algorithmic" },
@@ -20,6 +30,122 @@ const STOCK_PRTS = [
   { code: "Ar", label: "AR — Alternate Reality" },
 ];
 
+export const MAX_WASM_UPLOAD_BYTES = 4 * 1024 * 1024;
+const WASM_MAGIC_V1 = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+
+/** Client-side pre-upload check for raw WASM v1 modules (server re-validates authoritatively). */
+export function validateWasmFileClient(size, headerBytes) {
+  const n = Number(size || 0);
+  if (!Number.isFinite(n) || n < WASM_MAGIC_V1.length) {
+    return { ok: false, error: "File is too small to be a valid WASM v1 module." };
+  }
+  if (n > MAX_WASM_UPLOAD_BYTES) {
+    return { ok: false, error: "WASM file exceeds the 4 MiB upload limit." };
+  }
+  const isByteSeq =
+    headerBytes instanceof Uint8Array || Array.isArray(headerBytes);
+  if (!isByteSeq || headerBytes.length < WASM_MAGIC_V1.length) {
+    return { ok: false, error: "Could not read WASM header bytes." };
+  }
+  for (let i = 0; i < WASM_MAGIC_V1.length; i++) {
+    if (headerBytes[i] !== WASM_MAGIC_V1[i]) {
+      return { ok: false, error: "File does not start with valid WASM v1 magic bytes." };
+    }
+  }
+  return { ok: true, error: null };
+}
+
+/** Formats owner-only numeric validation headroom metrics (zero bot text). */
+export function formatHeadroomSummary(validation) {
+  if (!validation || typeof validation !== "object") return "";
+  const parts = [];
+  const fuelLimit = Number(validation.fuel_limit);
+  const fuelUsed = Number(validation.max_fuel_used ?? 0);
+  if (Number.isFinite(fuelLimit) && fuelLimit > 0 && Number.isFinite(fuelUsed)) {
+    parts.push(`Fuel ${((fuelUsed / fuelLimit) * 100).toFixed(1)}%`);
+  }
+  const memLimit = Number(validation.memory_limit_bytes);
+  const memPeak = Number(validation.peak_memory_bytes ?? 0);
+  if (Number.isFinite(memLimit) && memLimit > 0 && Number.isFinite(memPeak)) {
+    const used = (memPeak / (1024 * 1024)).toFixed(1);
+    const limMb = memLimit / (1024 * 1024);
+    const lim = limMb >= 1 ? String(Math.round(limMb)) : limMb.toFixed(1);
+    parts.push(`Mem ${used}/${lim} MiB`);
+  }
+  const outLimit = Number(validation.stdout_limit_bytes);
+  const outMax = Number(validation.max_stdout_bytes ?? 0);
+  if (Number.isFinite(outLimit) && outLimit > 0 && Number.isFinite(outMax)) {
+    parts.push(`Out ${(outMax / 1024).toFixed(1)} KiB`);
+  }
+  const cwSize = Number(validation.compiled_size_bytes);
+  if (Number.isFinite(cwSize) && cwSize > 0) {
+    parts.push(`.cwasm ${(cwSize / (1024 * 1024)).toFixed(2)} MiB`);
+  }
+  return parts.join(" • ");
+}
+
+/** Formats Glicko-2 rating transitions for completed series rows and headers. */
+export function formatRatingDelta(before, after) {
+  if (
+    before == null ||
+    after == null ||
+    (typeof before === "string" && !before.trim()) ||
+    (typeof after === "string" && !after.trim())
+  ) {
+    return "";
+  }
+  const b = Number(before);
+  const a = Number(after);
+  if (!Number.isFinite(b) || !Number.isFinite(a)) return "";
+  const rb = Math.round(b);
+  const ra = Math.round(a);
+  const d = ra - rb;
+  return `${rb} → ${ra} (${d >= 0 ? "+" : ""}${d})`;
+}
+
+/** Flips canonical Bot-A-stored league series into Bot B's perspective when viewing Bot B. */
+export function normalizeSeriesForBot(series, viewedBotId) {
+  if (!series) return null;
+  const noGamesYet =
+    series.games_completed != null && Number(series.games_completed) === 0;
+  const isFlipped =
+    series.mode === "league_1v1" &&
+    series.opponent != null &&
+    viewedBotId != null &&
+    Number(series.opponent.bot_id) === Number(viewedBotId) &&
+    Number(series.bot_id) !== Number(viewedBotId);
+  if (isFlipped) {
+    const rawMargin = Number(series.mean_margin || 0);
+    return {
+      isFlipped: true,
+      displayBotName: series.opponent.bot_name,
+      oppName: series.bot_name,
+      oppPrt: series.bot_prt,
+      wins: Number(series.bot_losses || 0),
+      losses: Number(series.bot_wins || 0),
+      draws: Number(series.draws || 0),
+      score: noGamesYet ? null : 1.0 - Number(series.score_a || 0),
+      meanMargin: rawMargin === 0 ? 0 : -rawMargin,
+      ratingBefore: series.opponent.rating_before ?? null,
+      ratingAfter: series.opponent.rating_after ?? null,
+    };
+  }
+  const rawMargin = Number(series.mean_margin || 0);
+  return {
+    isFlipped: false,
+    displayBotName: series.bot_name,
+    oppName: series.opponent?.bot_name || null,
+    oppPrt: series.opponent?.prt || null,
+    wins: Number(series.bot_wins || 0),
+    losses: Number(series.bot_losses || 0),
+    draws: Number(series.draws || 0),
+    score: noGamesYet ? null : Number(series.score_a || 0),
+    meanMargin: rawMargin === 0 ? 0 : rawMargin,
+    ratingBefore: series.rating_before ?? null,
+    ratingAfter: series.rating_after ?? null,
+  };
+}
+
 function fmtTier(t) {
   const s = String(t || "silver").toLowerCase();
   return s.charAt(0).toUpperCase() + s.slice(1);
@@ -29,6 +155,22 @@ function fmtCategory(c) {
   const s = String(c || "algorithmic").toLowerCase();
   if (s === "llm") return "LLM";
   return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+function fmtKind(k) {
+  const s = String(k || "");
+  if (s === "wasm_v1") return "WASM";
+  if (s === "remote_api") return "Remote";
+  if (s === "house_native") return "House";
+  return s || "—";
+}
+
+function fmtMode(m) {
+  const s = String(m || "");
+  if (s === "calibration") return "Calibration";
+  if (s === "league_1v1") return "1v1 League";
+  if (s.startsWith("gauntlet_")) return `${fmtTier(s.slice(9))} Gauntlet`;
+  return s || "Gauntlet";
 }
 
 function fmtPct(v) {
@@ -48,21 +190,40 @@ function fmtBytesMb(bytes) {
 
 function fmtStatusLabel(status) {
   const s = String(status || "");
+  if (s === "queued") return "Queued";
   if (s === "in_progress") return "Live";
   if (s === "completed") return "Completed";
   if (s === "abandoned") return "Abandoned";
+  if (s === "cancelled") return "Cancelled";
+  if (s === "failed") return "Failed";
   return s || "—";
+}
+
+function fmtBotStatusBadge(bot) {
+  const st = String(bot.status || "active");
+  if (st === "pending_validation") {
+    return `<span class="badge arena-pending-pill">Pending Validation</span>`;
+  }
+  if (st === "rejected") {
+    const code = bot.reject_code ? `: ${escHtml(bot.reject_code)}` : "";
+    return `<span class="badge badge-danger">Rejected${code}</span>`;
+  }
+  if (st === "retired") {
+    return `<span class="badge arena-retired-pill">Retired</span>`;
+  }
+  return `<span class="badge badge-ok">Active</span>`;
 }
 
 function fmtWinnerBadge(game) {
   if (game.status !== "completed") {
-    return `<span class="badge">${escHtml(game.status === "in_progress" ? "Playing" : "Pending")}</span>`;
+    return `<span class="badge">${escHtml(fmtStatusLabel(game.status))}</span>`;
   }
-  if (game.winner_empire == null) return `<span class="badge badge-draw">Draw</span>`;
+  const ff = game.forfeited ? ` <span class="badge badge-danger">Forfeited</span>` : "";
+  if (game.winner_empire == null) return `<span class="badge badge-draw">Draw</span>${ff}`;
   if (game.winner_empire === game.bot_empire_id) {
-    return `<span class="badge badge-ok">Win</span>`;
+    return `<span class="badge badge-ok">Win</span>${ff}`;
   }
-  return `<span class="badge badge-danger">Loss</span>`;
+  return `<span class="badge badge-danger">Loss</span>${ff}`;
 }
 
 export class ArenaModalController {
@@ -77,9 +238,12 @@ export class ArenaModalController {
 
     this.tab = "leaderboard";
     this.seriesId = null;
+    this.division = "gauntlet";
     this.filterTier = "all";
     this.filterPrt = "all";
     this.filterCategory = "all";
+    this.filterKind = "all";
+    this.includeRetired = false;
 
     this.leaderboardBots = [];
     this.replayStorageBytes = 0;
@@ -88,12 +252,17 @@ export class ArenaModalController {
     this.myActiveSeriesId = null;
     this.seriesDetail = null;
     this.editingBotId = null;
+    this.uploadingVersionBotId = null;
     this.loading = false;
+    this.uploading = false;
     this.error = "";
     this.reqSeq = 0;
   }
 
   async open({ tab = null, seriesId = null } = {}) {
+    this.editingBotId = null;
+    this.uploadingVersionBotId = null;
+    this.error = "";
     if (seriesId != null) {
       this.seriesId = Number(seriesId);
       this.tab = "leaderboard";
@@ -106,6 +275,26 @@ export class ArenaModalController {
       this.tab = tab;
     }
     await this.refreshCurrentTab();
+  }
+
+  setErrorInline(msg) {
+    this.error = msg || "";
+    if (!this.root) return;
+    let banner = this.root.querySelector("#arena-error-banner");
+    if (!this.error) {
+      banner?.remove();
+      return;
+    }
+    if (!banner) {
+      banner = document.createElement("div");
+      banner.id = "arena-error-banner";
+      banner.className = "auth-error-banner";
+      banner.setAttribute("role", "alert");
+      const topBar = this.root.querySelector(".arena-top-bar");
+      if (topBar?.parentNode) topBar.after(banner);
+      else this.root.prepend(banner);
+    }
+    banner.textContent = this.error;
   }
 
   async refreshCurrentTab() {
@@ -125,9 +314,11 @@ export class ArenaModalController {
     this.render();
     try {
       const res = await api.arenaLeaderboard({
-        tier: this.filterTier,
+        division: this.division,
+        tier: this.division === "gauntlet" ? this.filterTier : "all",
         prt: this.filterPrt,
         category: this.filterCategory,
+        kind: this.filterKind,
       });
       if (seq !== this.reqSeq) return;
       this.leaderboardBots = res?.bots || [];
@@ -158,7 +349,7 @@ export class ArenaModalController {
     this.error = "";
     this.render();
     try {
-      const res = await api.arenaListMyBots();
+      const res = await api.arenaListMyBots({ includeRetired: this.includeRetired });
       if (seq !== this.reqSeq) return;
       this.myBots = res?.bots || [];
       this.myRecentSeries = res?.recent_series || [];
@@ -217,7 +408,7 @@ export class ArenaModalController {
     `;
 
     const errHtml = this.error
-      ? `<div class="auth-error-banner" role="alert">${escHtml(this.error)}</div>`
+      ? `<div id="arena-error-banner" class="auth-error-banner" role="alert">${escHtml(this.error)}</div>`
       : "";
 
     const bodyHtml = this.tab === "my_bots" ? this.renderMyBotsHtml() : this.renderLeaderboardHtml();
@@ -226,9 +417,18 @@ export class ArenaModalController {
   }
 
   renderLeaderboardHtml() {
+    const isLeague = this.division === "league_1v1";
+    const divChips = DIVISIONS.map(
+      (d) => `<button type="button" class="quick-chip ${this.division === d.id ? "active" : ""}" data-arena-division="${d.id}">${d.label}</button>`
+    ).join("");
     const tierChips = TIERS.map(
       (t) => `<button type="button" class="quick-chip ${this.filterTier === t ? "active" : ""}" data-arena-tier="${t}">${t === "all" ? "All Tiers" : fmtTier(t)}</button>`
     ).join("");
+    const kindChips = KINDS.filter((k) => !isLeague || k.id !== "remote_api")
+      .map(
+        (k) => `<button type="button" class="quick-chip ${this.filterKind === k.id ? "active" : ""}" data-arena-kind="${k.id}">${k.label}</button>`
+      )
+      .join("");
     const catChips = CATEGORIES.map(
       (c) => `<button type="button" class="quick-chip ${this.filterCategory === c.id ? "active" : ""}" data-arena-cat="${c.id}">${c.label}</button>`
     ).join("");
@@ -247,7 +447,15 @@ export class ArenaModalController {
     } else {
       const rows = this.leaderboardBots
         .map((b, idx) => {
-          const isHouse = b.kind === "house_native";
+          const kindPill =
+            b.kind === "house_native"
+              ? `<span class="badge arena-house-pill">House</span>`
+              : b.kind === "wasm_v1"
+                ? `<span class="badge arena-wasm-pill">WASM</span>`
+                : `<span class="badge arena-remote-pill">Remote</span>`;
+          const provPill = b.provisional
+            ? `<span class="badge arena-provisional-pill" title="Rating deviation ≥ 90">Prov</span>`
+            : "";
           const targetSeries = b.active_series || b.latest_series;
           const livePill = b.active_series
             ? `<span class="badge arena-live-pill">Live ${b.active_series.games_completed}/${b.active_series.games_total}</span>`
@@ -262,18 +470,19 @@ export class ArenaModalController {
                 <div class="arena-bot-name-cell">
                   <strong>${escHtml(b.name)}</strong>
                   <span class="muted small-note mono">v${b.version}</span>
-                  ${isHouse ? `<span class="badge arena-house-pill">House</span>` : ""}
+                  ${kindPill}
+                  ${provPill}
                   ${livePill}
                 </div>
               </td>
               <td>${escHtml(b.owner_username)}</td>
               <td class="mono">${escHtml(b.prt)}</td>
               <td>${escHtml(fmtCategory(b.category))}</td>
-              <td><span class="arena-tier-badge arena-tier-${escHtml(String(b.current_tier || "silver").toLowerCase())}">${escHtml(fmtTier(b.current_tier))}</span></td>
+              ${isLeague ? "" : `<td><span class="arena-tier-badge arena-tier-${escHtml(String(b.current_tier || "silver").toLowerCase())}">${escHtml(fmtTier(b.current_tier))}</span></td>`}
               <td class="mono">${Math.round(b.rating_1v1)} <span class="muted small-note">±${Math.round(b.rd_1v1)}</span></td>
               <td class="mono">${b.series_played}</td>
-              <td class="mono">${b.series_played > 0 ? fmtPct(b.best_series_score) : "—"}</td>
-              <td class="mono">${b.series_played > 0 ? fmtMargin(b.best_margin) : "—"}</td>
+              ${isLeague ? "" : `<td class="mono">${b.series_played > 0 ? fmtPct(b.best_series_score) : "—"}</td>`}
+              ${isLeague ? "" : `<td class="mono">${b.series_played > 0 ? fmtMargin(b.best_margin) : "—"}</td>`}
               <td class="arena-action-cell">${inspectBtn}</td>
             </tr>
           `;
@@ -290,11 +499,11 @@ export class ArenaModalController {
                 <th>Author</th>
                 <th>PRT</th>
                 <th>Type</th>
-                <th>Tier</th>
+                ${isLeague ? "" : "<th>Tier</th>"}
                 <th>Rating</th>
                 <th>Series</th>
-                <th>Best</th>
-                <th>Margin</th>
+                ${isLeague ? "" : "<th>Best</th>"}
+                ${isLeague ? "" : "<th>Margin</th>"}
                 <th>Run</th>
               </tr>
             </thead>
@@ -307,15 +516,29 @@ export class ArenaModalController {
     return `
       <div class="panel-box arena-filters-box">
         <div class="arena-filter-row">
-          <div class="quick-list" role="group" aria-label="Filter by Tier">${tierChips}</div>
+          <div class="quick-list" role="group" aria-label="Leaderboard Division">${divChips}</div>
           <label class="arena-prt-filter">
             <span class="muted small-note">PRT</span>
             <select id="arena-filter-prt" class="input-sm">${prtOpts}</select>
           </label>
         </div>
+        ${
+          isLeague
+            ? ""
+            : `<div class="arena-filter-row">
+                 <div class="quick-list" role="group" aria-label="Filter by Tier">${tierChips}</div>
+               </div>`
+        }
         <div class="arena-filter-row">
+          <div class="quick-list" role="group" aria-label="Filter by Kind">${kindChips}</div>
           <div class="quick-list" role="group" aria-label="Filter by Category">${catChips}</div>
-          <span class="muted small-note">New bots start in Silver tier (vs Hard AI). Promote at ≥65%, demote at ≤30%.</span>
+        </div>
+        <div class="muted small-note">
+          ${
+            isLeague
+              ? "1v1 League ranks active WASM bots and pinned house anchors by Glicko-2 rating (provisional when RD ≥ 90)."
+              : "Gauntlet starts in Silver tier (vs Hard AI). Promote at ≥65%, demote at ≤30%."
+          }
         </div>
       </div>
       <div class="panel-box">
@@ -329,37 +552,48 @@ export class ArenaModalController {
     if (!user) {
       return `
         <div class="panel-box" style="text-align:center;padding:24px 16px;">
-          <h3>Register &amp; Run Your Own AI</h3>
-          <p class="muted small-note" style="max-width:460px;margin:8px auto 14px;">
-            Sign in to register remote API bots, launch Silver gauntlet runs via <code>sim_cli arena-bridge</code>, and track your live series progress.
+          <h3>Register or Upload Your Own AI</h3>
+          <p class="muted small-note" style="max-width:480px;margin:8px auto 14px;">
+            Sign in to upload sandboxed <code>wasm32-wasip1</code> bots for the automated 1v1 League, or register remote API bots via <code>sim_cli arena-bridge</code>.
           </p>
           <button type="button" id="btn-arena-signin" class="btn btn-primary">Sign In / Create Account</button>
         </div>
       `;
     }
 
-    const editing = this.editingBotId != null
-      ? this.myBots.find((b) => b.id === this.editingBotId) || null
-      : null;
-    const prtOptions = STOCK_PRTS.map(
-      (p) => `<option value="${p.code}" ${(editing?.prt || "Joat") === p.code ? "selected" : ""}>${escHtml(p.label)}</option>`
-    ).join("");
-    const catOptions = CATEGORIES.filter((c) => c.id !== "all")
-      .map(
-        (c) => `<option value="${c.id}" ${(editing?.category || "algorithmic") === c.id ? "selected" : ""}>${c.label}</option>`
-      )
-      .join("");
+    const editing =
+      this.editingBotId != null
+        ? this.myBots.find((b) => b.id === this.editingBotId) || null
+        : null;
+    const isEditingWasm = editing?.kind === "wasm_v1";
+    const versionTarget =
+      this.uploadingVersionBotId != null
+        ? this.myBots.find((b) => b.id === this.uploadingVersionBotId) || null
+        : null;
+
+    const prtOptionsFor = (selected) =>
+      STOCK_PRTS.map(
+        (p) => `<option value="${p.code}" ${selected === p.code ? "selected" : ""}>${escHtml(p.label)}</option>`
+      ).join("");
+    const catOptionsFor = (selected) =>
+      CATEGORIES.filter((c) => c.id !== "all")
+        .map(
+          (c) => `<option value="${c.id}" ${selected === c.id ? "selected" : ""}>${c.label}</option>`
+        )
+        .join("");
 
     const origin = globalThis.location?.origin || "http://localhost:8080";
-    const sampleBotId = this.myBots[0]?.id ?? "<BOT_ID>";
+    const remoteBot = this.myBots.find((b) => b.kind === "remote_api");
+    const sampleBotId = remoteBot?.id ?? "<BOT_ID>";
     const bridgeCmd = `./target/debug/sim_cli arena-bridge --url ${origin} --token <YOUR_TOKEN> --bot-id ${sampleBotId} --cmd "python3 examples/arena_bots/python_starter/bot.py"`;
 
-    const activeSeriesBanner = this.myActiveSeriesId != null
-      ? `
+    const activeSeriesBanner =
+      this.myActiveSeriesId != null
+        ? `
         <div class="panel-box arena-active-banner row-between" style="gap:8px;flex-wrap:wrap;">
           <div>
-            <strong>Active Series #${this.myActiveSeriesId}</strong>
-            <span class="muted small-note"> — Only one active run per account at a time.</span>
+            <strong>Active Interactive Series #${this.myActiveSeriesId}</strong>
+            <span class="muted small-note"> — Only one active remote run per account at a time.</span>
           </div>
           <div class="row-actions" style="gap:8px;">
             <button type="button" class="btn btn-secondary btn-sm" data-arena-series="${this.myActiveSeriesId}">Inspect Live Run</button>
@@ -367,50 +601,103 @@ export class ArenaModalController {
           </div>
         </div>
       `
-      : "";
+        : "";
+
+    const ownedBotIds = new Set(this.myBots.map((b) => b.id));
 
     const botRows = this.myBots.length
       ? this.myBots
-          .map(
-            (b) => `
+          .map((b) => {
+            const isWasm = b.kind === "wasm_v1";
+            const canEdit = b.status === "active" || b.status === "pending_validation";
+            const canRetire = b.status === "active" || b.status === "pending_validation";
+            const canRunGauntlet = isWasm && b.status === "active";
+            const canNewVersion = isWasm && (b.status === "active" || b.status === "rejected" || b.status === "retired");
+            const headroom = isWasm && b.validation ? formatHeadroomSummary(b.validation) : "";
+            const headroomHtml = headroom
+              ? `<div class="muted small-note mono arena-headroom-line">${escHtml(headroom)}</div>`
+              : "";
+            const kindPill = isWasm
+              ? `<span class="badge arena-wasm-pill">WASM</span>`
+              : `<span class="badge arena-remote-pill">Remote</span>`;
+            const provPill = b.provisional
+              ? `<span class="badge arena-provisional-pill">Prov</span>`
+              : "";
+            const actions = [];
+            if (canRunGauntlet) {
+              actions.push(`<button type="button" class="btn btn-primary btn-sm" data-arena-run-gauntlet="${b.id}">Run Gauntlet</button>`);
+            }
+            if (canNewVersion) {
+              actions.push(`<button type="button" class="btn btn-secondary btn-sm" data-arena-new-version="${b.id}">New Version</button>`);
+            }
+            if (canEdit) {
+              actions.push(`<button type="button" class="btn btn-secondary btn-sm" data-arena-edit-bot="${b.id}">Edit</button>`);
+            }
+            if (b.active_series) {
+              actions.push(`<button type="button" class="btn btn-secondary btn-sm" data-arena-series="${b.active_series.id}">Live</button>`);
+            }
+            if (canRetire) {
+              actions.push(`<button type="button" class="btn btn-danger btn-sm" data-arena-retire-bot="${b.id}">Retire</button>`);
+            }
+            return `
               <tr>
                 <td>
-                  <strong>${escHtml(b.name)}</strong>
-                  <span class="muted small-note mono"> #${b.id} v${b.version}</span>
+                  <div class="arena-bot-name-cell">
+                    <strong>${escHtml(b.name)}</strong>
+                    <span class="muted small-note mono">#${b.id} v${b.version}</span>
+                    ${kindPill}
+                    ${provPill}
+                  </div>
+                  ${headroomHtml}
                 </td>
+                <td>${fmtBotStatusBadge(b)}</td>
                 <td class="mono">${escHtml(b.prt)}</td>
-                <td>${escHtml(fmtCategory(b.category))}</td>
                 <td><span class="arena-tier-badge arena-tier-${escHtml(String(b.current_tier || "silver").toLowerCase())}">${escHtml(fmtTier(b.current_tier))}</span></td>
                 <td class="mono">${Math.round(b.rating_1v1)} ±${Math.round(b.rd_1v1)}</td>
                 <td class="mono">${b.series_played}</td>
-                <td class="arena-action-cell">
-                  <button type="button" class="btn btn-secondary btn-sm" data-arena-edit-bot="${b.id}">Edit</button>
-                  ${b.active_series ? `<button type="button" class="btn btn-secondary btn-sm" data-arena-series="${b.active_series.id}">Live</button>` : ""}
-                </td>
+                <td class="arena-action-cell"><div class="row-actions arena-row-actions">${actions.join("")}</div></td>
               </tr>
-            `
-          )
+            `;
+          })
           .join("")
       : "";
 
     const recentRows = this.myRecentSeries.length
       ? this.myRecentSeries
-          .map(
-            (s) => `
+          .map((s) => {
+            const viewBotId = ownedBotIds.has(s.bot_id)
+              ? s.bot_id
+              : s.opponent && ownedBotIds.has(s.opponent.bot_id)
+                ? s.opponent.bot_id
+                : s.bot_id;
+            const norm = normalizeSeriesForBot(s, viewBotId);
+            const deltaText = formatRatingDelta(norm.ratingBefore, norm.ratingAfter);
+            const oppText = norm.oppName ? ` vs ${escHtml(norm.oppName)}` : "";
+            const canCancel =
+              s.runner === "worker" &&
+              s.status === "queued" &&
+              String(s.mode || "").startsWith("gauntlet_");
+            return `
               <tr>
                 <td class="mono">#${s.id}</td>
-                <td>${escHtml(s.bot_name)}</td>
-                <td><span class="arena-tier-badge arena-tier-${escHtml(String(s.tier || "silver").toLowerCase())}">${escHtml(fmtTier(s.tier))}</span></td>
+                <td>
+                  <strong>${escHtml(norm.displayBotName)}</strong><span class="muted small-note">${oppText}</span>
+                </td>
+                <td><span class="badge">${escHtml(fmtMode(s.mode))}</span></td>
                 <td>${escHtml(fmtStatusLabel(s.status))} ${s.ranked ? "" : `<span class="badge">Practice</span>`}</td>
                 <td class="mono">${s.games_completed}/${s.games_total}</td>
-                <td class="mono">${s.bot_wins}-${s.bot_losses}-${s.draws}</td>
-                <td class="mono">${s.games_completed > 0 ? fmtPct(s.score_a) : "—"}</td>
+                <td class="mono">${norm.wins}-${norm.losses}-${norm.draws}</td>
+                <td class="mono">${norm.score != null && s.games_completed > 0 ? fmtPct(norm.score) : "—"}</td>
+                <td class="mono small-note">${deltaText ? escHtml(deltaText) : "—"}</td>
                 <td class="arena-action-cell">
-                  <button type="button" class="btn btn-secondary btn-sm" data-arena-series="${s.id}">Inspect</button>
+                  <div class="row-actions arena-row-actions">
+                    ${canCancel ? `<button type="button" class="btn btn-danger btn-sm" data-arena-cancel-series="${s.id}">Cancel</button>` : ""}
+                    <button type="button" class="btn btn-secondary btn-sm" data-arena-series="${s.id}">Inspect</button>
+                  </div>
                 </td>
               </tr>
-            `
-          )
+            `;
+          })
           .join("")
       : "";
 
@@ -418,7 +705,42 @@ export class ArenaModalController {
       ${activeSeriesBanner}
       <div class="panel-box">
         <div class="row-between" style="gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-          <h3 style="margin:0;">${editing ? `Update Bot #${editing.id}` : "Register New Bot"}</h3>
+          <h3 style="margin:0;">${versionTarget ? `Upload New Version for ${escHtml(versionTarget.name)} (Lineage #${versionTarget.lineage_id ?? versionTarget.id})` : "Upload WASM Bot (1v1 League + Gauntlet)"}</h3>
+          ${versionTarget ? `<button type="button" id="btn-arena-cancel-version" class="btn btn-secondary btn-sm">Cancel Version</button>` : ""}
+        </div>
+        <form id="arena-wasm-form" class="arena-wasm-form">
+          ${
+            versionTarget
+              ? `<div class="muted small-note">Inherits name &amp; category from <strong>${escHtml(versionTarget.name)}</strong>. Starts fresh at 1500 ±350 and retires the previous active version after validation passes.</div>`
+              : `<label>
+                   <span>Bot Name</span>
+                   <input id="arena-wasm-name" type="text" minlength="2" maxlength="32" required placeholder="e.g. OrbitWasm" />
+                 </label>
+                 <label>
+                   <span>Category</span>
+                   <select id="arena-wasm-category">${catOptionsFor("algorithmic")}</select>
+                 </label>`
+          }
+          <label>
+            <span>Stock PRT</span>
+            <select id="arena-wasm-prt">${prtOptionsFor(versionTarget?.prt || "Joat")}</select>
+          </label>
+          <label>
+            <span>Module (.wasm ≤ 4 MiB)</span>
+            <input id="arena-wasm-file" type="file" accept=".wasm,application/wasm" required />
+          </label>
+          <div class="arena-bot-form-submit">
+            <button type="submit" class="btn btn-primary btn-sm" ${this.uploading ? "disabled" : ""}>${this.uploading ? "Uploading…" : versionTarget ? "Upload Version" : "Upload WASM Bot"}</button>
+          </div>
+        </form>
+        <div class="muted small-note" style="margin-top:6px;">
+          Max 2 active/pending WASM lineages per account, 10 uploads/24 h. Modules execute on an isolated worker VM (<code>wasm32-wasip1</code>, zero FS/network/env).
+        </div>
+      </div>
+
+      <div class="panel-box">
+        <div class="row-between" style="gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <h3 style="margin:0;">${editing ? `Update ${isEditingWasm ? "WASM " : ""}Bot #${editing.id}` : "Register Remote API Bot"}</h3>
           ${editing ? `<button type="button" id="btn-arena-cancel-edit" class="btn btn-secondary btn-sm">Cancel Edit</button>` : ""}
         </div>
         <form id="arena-bot-form" class="arena-bot-form">
@@ -427,21 +749,27 @@ export class ArenaModalController {
             <input id="arena-bot-name" type="text" minlength="2" maxlength="32" required placeholder="e.g. OrbitMind" value="${escHtml(editing?.name || "")}" />
           </label>
           <label>
-            <span>Stock PRT</span>
-            <select id="arena-bot-prt">${prtOptions}</select>
+            <span>Stock PRT${isEditingWasm ? " (locked for WASM)" : ""}</span>
+            <select id="arena-bot-prt" ${isEditingWasm ? "disabled" : ""}>${prtOptionsFor(editing?.prt || "Joat")}</select>
           </label>
           <label>
             <span>Category</span>
-            <select id="arena-bot-category">${catOptions}</select>
+            <select id="arena-bot-category">${catOptionsFor(editing?.category || "algorithmic")}</select>
           </label>
           <div class="arena-bot-form-submit">
-            <button type="submit" class="btn btn-primary btn-sm">${editing ? "Save Changes" : "Register Bot (Starts Silver)"}</button>
+            <button type="submit" class="btn btn-primary btn-sm">${editing ? "Save Changes" : "Register Remote Bot"}</button>
           </div>
         </form>
       </div>
 
       <div class="panel-box">
-        <h3>Your Registered Bots</h3>
+        <div class="row-between" style="gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <h3 style="margin:0;">Your Bots</h3>
+          <label class="arena-check-label small-note muted">
+            <input id="arena-show-retired" type="checkbox" ${this.includeRetired ? "checked" : ""} />
+            <span>Show Retired</span>
+          </label>
+        </div>
         ${
           this.loading && !this.myBots.length
             ? `<div class="muted">Loading your bots…</div>`
@@ -450,19 +778,19 @@ export class ArenaModalController {
                 <div class="arena-table-wrap">
                   <table class="report-table arena-table">
                     <thead>
-                      <tr><th>Bot</th><th>PRT</th><th>Type</th><th>Tier</th><th>Rating</th><th>Series</th><th>Actions</th></tr>
+                      <tr><th>Bot</th><th>Status</th><th>PRT</th><th>Tier</th><th>Rating</th><th>Series</th><th>Actions</th></tr>
                     </thead>
                     <tbody>${botRows}</tbody>
                   </table>
                 </div>
               `
-              : `<div class="muted small-note">No bots registered yet. Create one above to get a Bot ID.</div>`
+              : `<div class="muted small-note">No bots yet. Upload a <code>.wasm</code> bot or register a remote bot above.</div>`
         }
       </div>
 
       <div class="panel-box">
         <div class="row-between" style="gap:8px;flex-wrap:wrap;margin-bottom:6px;">
-          <h3 style="margin:0;">Run via CLI Bridge</h3>
+          <h3 style="margin:0;">Run Remote Bot via CLI Bridge</h3>
           <button type="button" id="btn-arena-copy-cmd" class="btn btn-secondary btn-sm">Copy Command</button>
         </div>
         <pre id="arena-bridge-snippet" class="arena-code-snippet mono">${escHtml(bridgeCmd)}</pre>
@@ -479,7 +807,7 @@ export class ArenaModalController {
               <div class="arena-table-wrap">
                 <table class="report-table arena-table">
                   <thead>
-                    <tr><th>ID</th><th>Bot</th><th>Tier</th><th>Status</th><th>Games</th><th>W-L-D</th><th>Score</th><th></th></tr>
+                    <tr><th>ID</th><th>Matchup</th><th>Mode</th><th>Status</th><th>Games</th><th>W-L-D</th><th>Score</th><th>Rating Δ</th><th></th></tr>
                   </thead>
                   <tbody>${recentRows}</tbody>
                 </table>
@@ -499,7 +827,7 @@ export class ArenaModalController {
       </div>
     `;
     const errHtml = this.error
-      ? `<div class="auth-error-banner" role="alert">${escHtml(this.error)}</div>`
+      ? `<div id="arena-error-banner" class="auth-error-banner" role="alert">${escHtml(this.error)}</div>`
       : "";
     if (this.loading && !this.seriesDetail) {
       return `${backBar}${errHtml}<div class="panel-box muted">Loading series #${this.seriesId}…</div>`;
@@ -510,6 +838,7 @@ export class ArenaModalController {
 
     const s = this.seriesDetail.series;
     const games = this.seriesDetail.games || [];
+    const isLeague = s.mode === "league_1v1" && s.opponent != null;
     const pairs = new Map();
     for (const g of games) {
       if (!pairs.has(g.pair_index)) pairs.set(g.pair_index, []);
@@ -521,6 +850,26 @@ export class ArenaModalController {
       : s.demoted_to
         ? `<span class="badge badge-danger">Demoted → ${escHtml(fmtTier(s.demoted_to))}</span>`
         : "";
+
+    const ratingADelta = formatRatingDelta(s.rating_before, s.rating_after);
+    const ratingBDelta = isLeague
+      ? formatRatingDelta(s.opponent.rating_before, s.opponent.rating_after)
+      : "";
+
+    const oppHeader = isLeague
+      ? `<div class="arena-vs-banner">
+           <div>
+             <strong>${escHtml(s.bot_name)}</strong> <span class="muted small-note mono">(${escHtml(s.bot_prt)})</span>
+             ${ratingADelta ? `<span class="badge mono">${escHtml(ratingADelta)}</span>` : ""}
+           </div>
+           <span class="muted small-note">vs</span>
+           <div>
+             <strong>${escHtml(s.opponent.bot_name)}</strong> <span class="muted small-note mono">(${escHtml(s.opponent.prt)})</span>
+             <span class="badge">${escHtml(fmtKind(s.opponent.kind))}</span>
+             ${ratingBDelta ? `<span class="badge mono">${escHtml(ratingBDelta)}</span>` : ""}
+           </div>
+         </div>`
+      : "";
 
     const pairBlocks = [...pairs.entries()]
       .sort((a, b) => a[0] - b[0])
@@ -544,15 +893,29 @@ export class ArenaModalController {
             } else if (g.replay_unlocked && !g.has_turn_chunks && g.status === "completed") {
               actions.push(`<span class="badge">Summary Only</span>`);
             }
+            const faultCountText =
+              Number(g.fault_count || 0) > 0 || Number(g.opp_fault_count || 0) > 0
+                ? `${Number(g.fault_count || 0)} / ${Number(g.opp_fault_count || 0)}`
+                : "0";
+            const faultEventsHtml = Array.isArray(g.fault_events) && g.fault_events.length
+              ? `<div class="arena-fault-events">${g.fault_events
+                  .slice(0, 6)
+                  .map(
+                    (ev) =>
+                      `<span class="badge badge-danger mono">E${ev.empire_id} Yr ${ev.year} ${escHtml(ev.code)}</span>`
+                  )
+                  .join("")}${g.fault_events.length > 6 ? `<span class="muted small-note">+${g.fault_events.length - 6} more</span>` : ""}</div>`
+              : "";
             return `
               <tr>
                 <td class="mono">G${g.game_index + 1}</td>
                 <td class="mono">E${g.bot_empire_id}</td>
-                <td>${fmtWinnerBadge(g)}</td>
+                <td>${fmtWinnerBadge(g)}${faultEventsHtml}</td>
                 <td class="mono">${g.status === "completed" ? `Yr ${g.final_year}` : "—"}</td>
                 <td class="mono">${g.status === "completed" ? `${g.bot_score.toLocaleString()} vs ${g.opp_score.toLocaleString()}` : "—"}</td>
                 <td class="mono">${g.status === "completed" ? `${g.bot_planets} / ${g.opp_planets}` : "—"}</td>
-                <td class="arena-action-cell"><div class="row-actions" style="gap:6px;flex-wrap:wrap;justify-content:flex-end;">${actions.join("")}</div></td>
+                <td class="mono">${faultCountText}</td>
+                <td class="arena-action-cell"><div class="row-actions arena-row-actions">${actions.join("")}</div></td>
               </tr>
             `;
           })
@@ -566,7 +929,7 @@ export class ArenaModalController {
             <div class="arena-table-wrap">
               <table class="report-table arena-table">
                 <thead>
-                  <tr><th>Game</th><th>Seat</th><th>Result</th><th>End</th><th>Score (Bot vs Opp)</th><th>Planets</th><th>Replay</th></tr>
+                  <tr><th>Game</th><th>Seat</th><th>Result</th><th>End</th><th>Score (Bot A vs B)</th><th>Planets</th><th>Faults</th><th>Replay</th></tr>
                 </thead>
                 <tbody>${rows}</tbody>
               </table>
@@ -580,23 +943,26 @@ export class ArenaModalController {
       <div class="panel-box arena-series-header">
         <div class="row-between" style="gap:10px;flex-wrap:wrap;">
           <div class="row-actions" style="gap:8px;flex-wrap:wrap;">
-            <h3 style="margin:0;">Series #${s.id}: ${escHtml(s.bot_name)}</h3>
-            <span class="arena-tier-badge arena-tier-${escHtml(String(s.tier || "silver").toLowerCase())}">${escHtml(fmtTier(s.tier))}</span>
-            <span class="badge ${s.status === "in_progress" ? "arena-live-pill" : ""}">${escHtml(fmtStatusLabel(s.status))}</span>
+            <h3 style="margin:0;">Series #${s.id}: ${escHtml(s.bot_name)}${isLeague ? ` vs ${escHtml(s.opponent.bot_name)}` : ""}</h3>
+            <span class="badge">${escHtml(fmtMode(s.mode))}</span>
+            <span class="badge">${escHtml(s.runner === "worker" ? "Worker" : "Remote")}</span>
+            <span class="badge ${s.status === "in_progress" ? "arena-live-pill" : s.status === "queued" ? "arena-pending-pill" : ""}">${escHtml(fmtStatusLabel(s.status))}</span>
             ${s.ranked ? `<span class="badge">Ranked</span>` : `<span class="badge">Practice</span>`}
             ${promoBadge}
           </div>
           <span class="muted small-note">Author: ${escHtml(s.owner_username)} • ${escHtml(s.bot_prt)} • ${escHtml(fmtCategory(s.bot_category))}</span>
         </div>
+        ${oppHeader}
         <div class="arena-series-stats mono">
           <span>Games: <strong>${s.games_completed}/${s.games_total}</strong></span>
           <span>W-L-D: <strong>${s.bot_wins}-${s.bot_losses}-${s.draws}</strong></span>
           <span>Score: <strong>${s.games_completed > 0 ? fmtPct(s.score_a) : "—"}</strong></span>
           <span>Mean Margin: <strong>${s.games_completed > 0 ? fmtMargin(s.mean_margin) : "—"}</strong></span>
+          ${!isLeague && ratingADelta ? `<span>Rating: <strong>${escHtml(ratingADelta)}</strong></span>` : ""}
           <span>Turn Cap: <strong>${s.max_turns}</strong></span>
         </div>
         <div class="muted small-note">
-          Mirrored-pair anti-lookahead lock: map replays unlock as soon as both games in a pair complete.
+          ${isLeague ? `All games, scores, and Win/Loss badges below are shown from <strong>${escHtml(s.bot_name)}</strong>'s (Bot A) seat. ` : ""}Mirrored-pair anti-lookahead lock: map replays unlock as soon as both games in a pair complete.
         </div>
       </div>
       <div class="panel-box">
@@ -615,15 +981,33 @@ export class ArenaModalController {
         this.tab = next;
         this.seriesId = null;
         this.editingBotId = null;
+        this.uploadingVersionBotId = null;
         this.refreshCurrentTab();
       })
     );
     this.root.querySelector("#btn-arena-refresh")?.addEventListener("click", () => {
       this.refreshCurrentTab();
     });
+    this.root.querySelectorAll("[data-arena-division]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const next = btn.dataset.arenaDivision || "gauntlet";
+        if (next === this.division) return;
+        this.division = next;
+        if (next === "league_1v1" && this.filterKind === "remote_api") {
+          this.filterKind = "all";
+        }
+        this.loadLeaderboard();
+      })
+    );
     this.root.querySelectorAll("[data-arena-tier]").forEach((btn) =>
       btn.addEventListener("click", () => {
         this.filterTier = btn.dataset.arenaTier || "all";
+        this.loadLeaderboard();
+      })
+    );
+    this.root.querySelectorAll("[data-arena-kind]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        this.filterKind = btn.dataset.arenaKind || "all";
         this.loadLeaderboard();
       })
     );
@@ -636,6 +1020,10 @@ export class ArenaModalController {
     this.root.querySelector("#arena-filter-prt")?.addEventListener("change", (e) => {
       this.filterPrt = e.target.value || "all";
       this.loadLeaderboard();
+    });
+    this.root.querySelector("#arena-show-retired")?.addEventListener("change", (e) => {
+      this.includeRetired = Boolean(e.target.checked);
+      this.loadMyBots();
     });
     this.root.querySelectorAll("[data-arena-series]").forEach((btn) =>
       btn.addEventListener("click", () => {
@@ -658,6 +1046,66 @@ export class ArenaModalController {
       this.editingBotId = null;
       this.render();
     });
+    this.root.querySelectorAll("[data-arena-new-version]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        this.uploadingVersionBotId = Number(btn.dataset.arenaNewVersion) || null;
+        this.render();
+      })
+    );
+    this.root.querySelector("#btn-arena-cancel-version")?.addEventListener("click", () => {
+      this.uploadingVersionBotId = null;
+      this.render();
+    });
+    this.root.querySelectorAll("[data-arena-retire-bot]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        if (!armTwoClickConfirm(btn, "Confirm Retire")) return;
+        const bid = Number(btn.dataset.arenaRetireBot);
+        try {
+          await api.arenaRetireBot(bid);
+          if (this.editingBotId === bid) this.editingBotId = null;
+          if (this.uploadingVersionBotId === bid) this.uploadingVersionBotId = null;
+          this.onToast?.(`Retired bot #${bid}.`);
+          if (this.tab === "my_bots" && this.seriesId == null) {
+            await this.loadMyBots();
+          }
+        } catch (err) {
+          this.onToast?.(`Retire failed: ${err.message}`, true);
+        }
+      })
+    );
+    this.root.querySelectorAll("[data-arena-run-gauntlet]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        const bid = Number(btn.dataset.arenaRunGauntlet);
+        try {
+          const res = await api.arenaStartRun({ bot_id: bid });
+          this.onToast?.(`Queued worker Gauntlet #${res.series_id} (${res.tier}).`);
+          if (this.tab === "my_bots" && this.seriesId == null) {
+            await this.loadMyBots();
+          }
+        } catch (err) {
+          this.onToast?.(`Start Gauntlet failed: ${err.message}`, true);
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
+      })
+    );
+    this.root.querySelectorAll("[data-arena-cancel-series]").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        if (!armTwoClickConfirm(btn, "Confirm Cancel")) return;
+        const sid = Number(btn.dataset.arenaCancelSeries);
+        try {
+          await api.arenaAbandonRun(sid);
+          this.onToast?.(`Cancelled queued Gauntlet #${sid}.`);
+          if (this.tab === "my_bots" && this.seriesId == null) {
+            await this.loadMyBots();
+          }
+        } catch (err) {
+          this.onToast?.(`Cancel failed: ${err.message}`, true);
+        }
+      })
+    );
     this.root.querySelector("#btn-arena-copy-cmd")?.addEventListener("click", (e) => {
       const text = this.root.querySelector("#arena-bridge-snippet")?.textContent || "";
       this.onCopyText?.(text, e.currentTarget);
@@ -670,19 +1118,93 @@ export class ArenaModalController {
         try {
           await api.arenaAbandonRun(sid);
           this.onToast?.(`Abandoned series #${sid}.`);
-          await this.loadMyBots();
+          if (this.tab === "my_bots" && this.seriesId == null) {
+            await this.loadMyBots();
+          }
         } catch (err) {
           this.onToast?.(`Abandon failed: ${err.message}`, true);
         }
       });
     }
+    this.root.querySelector("#arena-wasm-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (this.uploading) return;
+      const form = e.currentTarget;
+      const submitBtn = form.querySelector('button[type="submit"]');
+      const prevBtnText = submitBtn?.textContent || "";
+      const fileInput = this.root.querySelector("#arena-wasm-file");
+      const file = fileInput?.files?.[0];
+      if (!file) {
+        this.setErrorInline("Select a .wasm file to upload.");
+        return;
+      }
+      const versionBotId = this.uploadingVersionBotId;
+      const prt = this.root.querySelector("#arena-wasm-prt")?.value || "Joat";
+      const name = this.root.querySelector("#arena-wasm-name")?.value?.trim() || "";
+      const category = this.root.querySelector("#arena-wasm-category")?.value || "algorithmic";
+      const idempotencyKey = globalThis.crypto?.randomUUID?.() || null;
+
+      this.uploading = true;
+      this.setErrorInline("");
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Uploading…";
+      }
+      try {
+        let headerBuf;
+        try {
+          headerBuf = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+        } catch {
+          this.setErrorInline("Could not read the selected .wasm file. Please re-select it.");
+          return;
+        }
+        const check = validateWasmFileClient(file.size, headerBuf);
+        if (!check.ok) {
+          this.setErrorInline(check.error);
+          return;
+        }
+        if (versionBotId != null) {
+          const bot = await api.arenaUploadWasmVersion(versionBotId, { prt, file, idempotencyKey });
+          this.onToast?.(`Uploaded "${bot.name}" v${bot.version} — pending validation.`);
+          if (this.uploadingVersionBotId === versionBotId) {
+            this.uploadingVersionBotId = null;
+          }
+        } else {
+          const bot = await api.arenaUploadWasmBot({ name, prt, category, file, idempotencyKey });
+          this.onToast?.(`Uploaded "${bot.name}" — pending validation.`);
+        }
+        this.error = "";
+        this.uploading = false;
+        if (this.tab === "my_bots" && this.seriesId == null) {
+          await this.loadMyBots();
+        }
+      } catch (err) {
+        this.setErrorInline(err.message || "Failed to upload WASM bot");
+      } finally {
+        this.uploading = false;
+        if (submitBtn?.isConnected) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = prevBtnText;
+        }
+      }
+    });
     this.root.querySelector("#arena-bot-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();
       const name = this.root.querySelector("#arena-bot-name")?.value?.trim() || "";
-      const prt = this.root.querySelector("#arena-bot-prt")?.value || "Joat";
       const category = this.root.querySelector("#arena-bot-category")?.value || "algorithmic";
-      const payload = { name, prt, category };
-      if (this.editingBotId != null) payload.bot_id = this.editingBotId;
+      const editing =
+        this.editingBotId != null
+          ? this.myBots.find((b) => b.id === this.editingBotId) || null
+          : null;
+      const payload = { name, category };
+      if (editing) {
+        payload.bot_id = editing.id;
+        if (editing.kind !== "wasm_v1") {
+          payload.prt = this.root.querySelector("#arena-bot-prt")?.value || editing.prt;
+        }
+      } else {
+        payload.prt = this.root.querySelector("#arena-bot-prt")?.value || "Joat";
+      }
       try {
         const saved = await api.arenaSaveBot(payload);
         this.onToast?.(

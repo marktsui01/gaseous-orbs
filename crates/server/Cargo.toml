@@ -17,6 +17,7 @@ sim_ai = { path = "../sim_ai" }
 sim_core = { path = "../sim_core" }
 tokio = { workspace = true }
 tower-http = { workspace = true }
+ureq = { version = "2", default-features = false, features = ["tls"] }
 zstd = { workspace = true }
 
 [dev-dependencies]

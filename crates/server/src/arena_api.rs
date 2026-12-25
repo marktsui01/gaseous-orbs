@@ -35,7 +35,7 @@ use sim_core::turn::resolve_turn;
 use sim_core::visibility::build_player_view;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 
 const MAX_BOT_NAME_CHARS: usize = 32;
@@ -54,6 +54,8 @@ const DEFAULT_MAX_WASM_STORAGE_MB: u64 = 128;
 const DEFAULT_MAX_DAILY_WORKER_JOBS: i64 = 200;
 const MAX_ARENA_STEP_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_WORKER_CHUNK_BODY_BYTES: usize = 8 * 1024 * 1024;
+const FLY_WAKE_FAILURE_BACKOFF_SECS: u64 = 5;
+const FLY_WAKE_TIMEOUT_SECS: u64 = 10;
 
 #[derive(Debug, Clone)]
 pub struct ArenaApiError {
@@ -251,12 +253,152 @@ struct TokenBucket {
     last_refill: Instant,
 }
 
+#[derive(Default)]
+struct WakeState {
+    in_flight: bool,
+    last_success: Option<Instant>,
+    last_failure: Option<Instant>,
+}
+
+struct WakeFinishGuard {
+    state: Arc<Mutex<WakeState>>,
+    succeeded: bool,
+}
+
+impl Drop for WakeFinishGuard {
+    fn drop(&mut self) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.in_flight = false;
+        let now = Instant::now();
+        if self.succeeded {
+            st.last_success = Some(now);
+        } else {
+            st.last_failure = Some(now);
+        }
+    }
+}
+
+fn is_valid_fly_slug(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn validate_fly_api_base(raw: &str) -> Option<String> {
+    let base = raw.trim().trim_end_matches('/');
+    if base.is_empty()
+        || base.bytes().any(|b| {
+            b.is_ascii_control()
+                || b.is_ascii_whitespace()
+                || matches!(b, b'?' | b'#' | b'@' | b'\\')
+        })
+    {
+        return None;
+    }
+    let (is_http, rest) = if let Some(r) = base.strip_prefix("https://") {
+        (false, r)
+    } else {
+        (true, base.strip_prefix("http://")?)
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, ""),
+    };
+    if authority.is_empty() || path.split('/').any(|seg| seg == "..") {
+        return None;
+    }
+    if is_http {
+        let host = if let Some(r) = authority.strip_prefix('[') {
+            let end = r.find(']')?;
+            let port_part = &r[end + 1..];
+            if !port_part.is_empty() {
+                let port_s = port_part.strip_prefix(':')?;
+                if port_s.is_empty() || !port_s.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+            }
+            &authority[..=end + 1]
+        } else if let Some((h, port_s)) = authority.rsplit_once(':') {
+            if port_s.is_empty() || !port_s.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            h
+        } else {
+            authority
+        };
+        if !matches!(host, "127.0.0.1" | "[::1]" | "localhost") {
+            return None;
+        }
+    }
+    Some(base.to_string())
+}
+
+pub struct FlyWakeConfig {
+    pub app: String,
+    pub machine_id: String,
+    pub api_token: String,
+    pub api_base: String,
+    pub debounce_secs: u64,
+}
+
+impl FlyWakeConfig {
+    pub fn from_parts(
+        app: &str,
+        machine_id: &str,
+        api_token: &str,
+        api_base: &str,
+        debounce_secs: u64,
+    ) -> Option<Self> {
+        let app = app.trim();
+        let machine_id = machine_id.trim();
+        let api_token = api_token.trim();
+        if !is_valid_fly_slug(app) || !is_valid_fly_slug(machine_id) || api_token.is_empty() {
+            return None;
+        }
+        let api_base = validate_fly_api_base(api_base)?;
+        Some(Self {
+            app: app.to_string(),
+            machine_id: machine_id.to_string(),
+            api_token: api_token.to_string(),
+            api_base,
+            debounce_secs,
+        })
+    }
+
+    pub fn is_valid(&self) -> bool {
+        is_valid_fly_slug(&self.app)
+            && is_valid_fly_slug(&self.machine_id)
+            && !self.api_token.trim().is_empty()
+            && validate_fly_api_base(&self.api_base).is_some()
+    }
+
+    pub fn from_env() -> Option<Self> {
+        let app = std::env::var("ARENA_FLY_WORKER_APP").ok()?;
+        let machine_id = std::env::var("ARENA_FLY_WORKER_MACHINE_ID").ok()?;
+        let api_token = std::env::var("ARENA_FLY_API_TOKEN").ok()?;
+        if app.trim().is_empty() || machine_id.trim().is_empty() || api_token.trim().is_empty() {
+            return None;
+        }
+        let api_base = std::env::var("ARENA_FLY_API_BASE")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "https://api.machines.dev".to_string());
+        let cfg = Self::from_parts(&app, &machine_id, &api_token, &api_base, 30);
+        if cfg.is_none() {
+            eprintln!("Arena Fly worker wake disabled: invalid ARENA_FLY_* configuration");
+        }
+        cfg
+    }
+}
+
 pub struct ArenaRunManagerConfig {
     pub replay_budget_bytes: u64,
     pub disable_rate_limit: bool,
     pub worker_secret: Option<String>,
     pub max_wasm_storage_bytes: u64,
     pub max_daily_worker_jobs: i64,
+    pub fly_wake: Option<FlyWakeConfig>,
 }
 
 pub struct ArenaRunManager {
@@ -271,6 +413,9 @@ pub struct ArenaRunManager {
     pub worker_secret: Option<String>,
     pub max_wasm_storage_bytes: u64,
     pub max_daily_worker_jobs: i64,
+    fly_wake: Option<FlyWakeConfig>,
+    fly_agent: Option<ureq::Agent>,
+    wake_state: Arc<Mutex<WakeState>>,
 }
 
 impl ArenaRunManager {
@@ -305,6 +450,7 @@ impl ArenaRunManager {
                 worker_secret,
                 max_wasm_storage_bytes: wasm_mb.saturating_mul(1024 * 1024),
                 max_daily_worker_jobs,
+                fly_wake: FlyWakeConfig::from_env(),
             },
         )
     }
@@ -322,11 +468,28 @@ impl ArenaRunManager {
                 worker_secret: None,
                 max_wasm_storage_bytes: DEFAULT_MAX_WASM_STORAGE_MB * 1024 * 1024,
                 max_daily_worker_jobs: DEFAULT_MAX_DAILY_WORKER_JOBS,
+                fly_wake: None,
             },
         )
     }
 
     pub fn with_config(db: Arc<ArenaDb>, cfg: ArenaRunManagerConfig) -> Self {
+        let fly_wake = cfg.fly_wake.filter(|w| {
+            let ok = w.is_valid();
+            if !ok {
+                eprintln!("Arena Fly worker wake disabled: invalid FlyWakeConfig");
+            }
+            ok
+        });
+        let fly_agent = fly_wake.as_ref().map(|_| {
+            ureq::AgentBuilder::new()
+                .redirects(0)
+                .timeout_connect(Duration::from_secs(5))
+                .timeout_read(Duration::from_secs(5))
+                .timeout_write(Duration::from_secs(5))
+                .timeout(Duration::from_secs(FLY_WAKE_TIMEOUT_SECS))
+                .build()
+        });
         Self {
             db,
             active_runs: Mutex::new(HashMap::new()),
@@ -339,7 +502,72 @@ impl ArenaRunManager {
             worker_secret: cfg.worker_secret.filter(|s| !s.trim().is_empty()),
             max_wasm_storage_bytes: cfg.max_wasm_storage_bytes,
             max_daily_worker_jobs: cfg.max_daily_worker_jobs,
+            fly_wake,
+            fly_agent,
+            wake_state: Arc::new(Mutex::new(WakeState::default())),
         }
+    }
+
+    /// Best-effort debounced Fly Machines wake call (30 s after success, 5 s backoff after failure).
+    pub fn maybe_wake_worker(&self) {
+        let (Some(cfg), Some(agent)) = (self.fly_wake.as_ref(), self.fly_agent.as_ref()) else {
+            return;
+        };
+        let now = Instant::now();
+        {
+            let mut st = self.wake_state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.in_flight {
+                return;
+            }
+            if let Some(prev) = st.last_success {
+                if now.duration_since(prev) < Duration::from_secs(cfg.debounce_secs) {
+                    return;
+                }
+            }
+            if let Some(prev_fail) = st.last_failure {
+                if now.duration_since(prev_fail) < Duration::from_secs(FLY_WAKE_FAILURE_BACKOFF_SECS)
+                {
+                    return;
+                }
+            }
+            st.in_flight = true;
+        }
+        let url = format!(
+            "{}/v1/apps/{}/machines/{}/start",
+            cfg.api_base.trim_end_matches('/'),
+            cfg.app,
+            cfg.machine_id
+        );
+        let token = cfg.api_token.clone();
+        let agent = agent.clone();
+        let wake_state = self.wake_state.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut guard = WakeFinishGuard {
+                state: wake_state,
+                succeeded: false,
+            };
+            match agent
+                .post(&url)
+                .set("Authorization", &format!("Bearer {}", token))
+                .call()
+            {
+                Ok(_) => {
+                    guard.succeeded = true;
+                }
+                Err(ureq::Error::Status(code, _)) => {
+                    eprintln!(
+                        "Arena Fly worker wake request failed (best-effort): HTTP {}",
+                        code
+                    );
+                }
+                Err(ureq::Error::Transport(err)) => {
+                    eprintln!(
+                        "Arena Fly worker wake request failed (best-effort): {}",
+                        err.kind()
+                    );
+                }
+            }
+        });
     }
 
     pub async fn lock_series(&self, series_id: i64) -> tokio::sync::OwnedMutexGuard<()> {
@@ -1117,6 +1345,9 @@ async fn upload_wasm_bot(
         })
         .map_err(map_wasm_db_err)?;
 
+    if bot.status == "pending_validation" {
+        state.arena.maybe_wake_worker();
+    }
     Ok((StatusCode::ACCEPTED, Json(bot)))
 }
 
@@ -1197,6 +1428,9 @@ async fn upload_wasm_version(
         )
         .map_err(map_wasm_db_err)?;
 
+    if bot.status == "pending_validation" {
+        state.arena.maybe_wake_worker();
+    }
     Ok((StatusCode::ACCEPTED, Json(bot)))
 }
 
@@ -1514,6 +1748,7 @@ async fn start_run(
                 ),
                 _ => ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e),
             })?;
+        state.arena.maybe_wake_worker();
         return Ok((
             StatusCode::ACCEPTED,
             Json(StartWorkerRunResponse {
@@ -2674,6 +2909,9 @@ async fn worker_submit_validation(
         .db
         .submit_validation(job_id, &lease_token, &req)
         .map_err(ArenaApiError::from_worker_db_err)?;
+    if state.arena.db.has_pending_worker_jobs() {
+        state.arena.maybe_wake_worker();
+    }
     Ok(Json(bot))
 }
 
@@ -2765,6 +3003,9 @@ async fn worker_complete_job(
         .map_err(ArenaApiError::from_worker_db_err)?;
     if let Err(err) = state.arena.prune_chunks_async().await {
         eprintln!("Arena chunk pruning failed after worker job #{}: {}", job_id, err);
+    }
+    if state.arena.db.has_pending_worker_jobs() {
+        state.arena.maybe_wake_worker();
     }
     Ok(Json(summary))
 }

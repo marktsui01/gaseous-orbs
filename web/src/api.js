@@ -152,6 +152,34 @@ async function requestJson(url, options = {}) {
     const msg = data?.error || `${resp.status} ${resp.statusText}`;
     const err = new Error(msg);
     err.status = resp.status;
+    err.code = data?.code || null;
+    throw err;
+  }
+  return data;
+}
+
+async function requestBinary(url, { method = "POST", body, contentType = "application/wasm", headers: extra = {} } = {}) {
+  const hasContentType = Object.keys(extra).some((k) => k.toLowerCase() === "content-type");
+  const headers = {
+    ...getAuthHeaders(),
+    ...(hasContentType ? {} : { "Content-Type": contentType }),
+    ...extra,
+  };
+  const resp = await fetch(url, { method, headers, body });
+  const text = await resp.text();
+  let data = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = { error: text };
+    }
+  }
+  if (!resp.ok) {
+    const msg = data?.error || `${resp.status} ${resp.statusText}`;
+    const err = new Error(msg);
+    err.status = resp.status;
+    err.code = data?.code || null;
     throw err;
   }
   return data;
@@ -308,14 +336,50 @@ export const api = {
       { auth: false }
     );
   },
-  arenaListMyBots: () => requestJson("/api/arena/v1/bots"),
+  arenaListMyBots: ({ includeRetired = false } = {}) =>
+    requestJson(includeRetired ? "/api/arena/v1/bots?include_retired=true" : "/api/arena/v1/bots"),
+  arenaGetBot: (botId) => requestJson(`/api/arena/v1/bots/${botId}`),
   arenaSaveBot: (payload) =>
     requestJson("/api/arena/v1/bots", { method: "POST", body: payload }),
-  arenaLeaderboard: ({ tier = null, prt = null, category = null } = {}) => {
+  arenaUploadWasmBot: ({ name, prt, category = "algorithmic", file, idempotencyKey = null }) => {
     const params = new URLSearchParams();
+    if (name != null) params.set("name", String(name));
+    if (prt != null) params.set("prt", String(prt));
+    if (category != null) params.set("category", String(category));
+    const headers = idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {};
+    return requestBinary(`/api/arena/v1/bots/wasm?${params.toString()}`, {
+      method: "POST",
+      body: file,
+      contentType: "application/wasm",
+      headers,
+    });
+  },
+  arenaUploadWasmVersion: (botId, { prt = null, file, idempotencyKey = null }) => {
+    const params = new URLSearchParams();
+    if (prt) params.set("prt", prt);
+    const qs = params.toString();
+    const headers = idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {};
+    return requestBinary(
+      qs ? `/api/arena/v1/bots/${botId}/versions?${qs}` : `/api/arena/v1/bots/${botId}/versions`,
+      {
+        method: "POST",
+        body: file,
+        contentType: "application/wasm",
+        headers,
+      }
+    );
+  },
+  arenaRetireBot: (botId) =>
+    requestJson(`/api/arena/v1/bots/${botId}/retire`, { method: "POST" }),
+  arenaStartRun: (payload) =>
+    requestJson("/api/arena/v1/runs", { method: "POST", body: payload }),
+  arenaLeaderboard: ({ division = "gauntlet", tier = null, prt = null, category = null, kind = null } = {}) => {
+    const params = new URLSearchParams();
+    if (division && division !== "gauntlet") params.set("division", String(division));
     if (tier && tier !== "all") params.set("tier", String(tier));
     if (prt && prt !== "all") params.set("prt", String(prt));
     if (category && category !== "all") params.set("category", String(category));
+    if (kind && kind !== "all") params.set("kind", String(kind));
     const qs = params.toString();
     return requestJson(qs ? `/api/arena/v1/leaderboard?${qs}` : "/api/arena/v1/leaderboard", {
       auth: false,

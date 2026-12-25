@@ -4336,6 +4336,117 @@ html[data-text-scale="130"] .toast-container {
   background: var(--ok-bg);
 }
 
+.arena-wasm-pill {
+  font-size: 10px;
+  padding: 1px 5px;
+  color: #cbe7ff;
+  border-color: rgba(107, 182, 232, 0.55);
+  background: rgba(107, 182, 232, 0.14);
+}
+
+.arena-remote-pill {
+  font-size: 10px;
+  padding: 1px 5px;
+  color: var(--muted);
+  border-color: var(--border);
+}
+
+.arena-provisional-pill {
+  font-size: 10px;
+  padding: 1px 5px;
+  color: #f3d68a;
+  border-color: rgba(201, 161, 72, 0.5);
+  background: rgba(201, 161, 72, 0.14);
+}
+
+.arena-pending-pill {
+  font-size: 10px;
+  padding: 1px 6px;
+  color: #f3d68a;
+  border-color: rgba(201, 161, 72, 0.55);
+  background: rgba(201, 161, 72, 0.16);
+}
+
+.arena-retired-pill {
+  font-size: 10px;
+  padding: 1px 6px;
+  color: var(--muted);
+  border-color: var(--border);
+  opacity: 0.85;
+}
+
+.arena-wasm-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  align-items: end;
+}
+
+.arena-wasm-form input[type="file"] {
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  color: var(--text);
+  border-radius: 5px;
+  padding: 4px 6px;
+  font-size: calc(12px * var(--fs-scale));
+  max-width: 100%;
+  min-width: 0;
+}
+
+.arena-wasm-form input[type="file"]::file-selector-button {
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 4px;
+  padding: 3px 8px;
+  margin-right: 8px;
+  cursor: pointer;
+}
+
+.arena-wasm-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.arena-check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.arena-headroom-line {
+  margin-top: 2px;
+  font-size: 11px;
+}
+
+.arena-row-actions {
+  gap: 5px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.arena-vs-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--surface-inset);
+  border: 1px solid var(--border-subtle);
+}
+
+.arena-fault-events {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+
 .arena-bot-form {
   display: grid;
   grid-template-columns: minmax(140px, 1.4fr) minmax(150px, 1.2fr) minmax(120px, 0.9fr) auto;
@@ -4400,7 +4511,8 @@ html[data-text-scale="130"] .toast-container {
 }
 
 @media (max-width: 860px) {
-  .arena-bot-form {
+  .arena-bot-form,
+  .arena-wasm-form {
     grid-template-columns: 1fr;
   }
   .arena-bot-form-submit .btn {

@@ -3894,4 +3894,14 @@ impl ArenaDb {
             .map_err(|e| WorkerDbError::Internal(format!("Commit fail_worker_job: {}", e)))?;
         Ok(next_status.to_string())
     }
+
+    pub fn has_pending_worker_jobs(&self) -> bool {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM arena_jobs WHERE status = 'pending')",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .is_ok_and(|v| v != 0)
+    }
 }

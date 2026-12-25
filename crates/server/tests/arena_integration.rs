@@ -1029,6 +1029,7 @@ fn stage2_app(
             worker_secret: worker_secret.map(|s| s.to_string()),
             max_wasm_storage_bytes,
             max_daily_worker_jobs,
+            fly_wake: None,
         },
     ));
     let state = server::api::AppState {
@@ -1812,4 +1813,230 @@ async fn stage2_retired_validation_job_cancels_instead_of_requeueing_on_fail() {
     )
     .await;
     assert_eq!(st_next, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn stage2_fly_wake_hook_fires_once_and_debounces_within_window() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    // Validate FlyWakeConfig::from_parts guards (SSRF, cleartext non-loopback HTTP, path traversal)
+    assert!(server::arena_api::FlyWakeConfig::from_parts(
+        "gaseous-orbs-worker",
+        "m12345",
+        "tok",
+        "https://api.machines.dev",
+        30,
+    )
+    .is_some());
+    assert!(server::arena_api::FlyWakeConfig::from_parts(
+        "gaseous-orbs-worker",
+        "m12345",
+        "tok",
+        "http://127.0.0.1:8080",
+        30,
+    )
+    .is_some());
+    assert!(server::arena_api::FlyWakeConfig::from_parts(
+        "gaseous-orbs-worker",
+        "m12345",
+        "tok",
+        "http://api.machines.dev",
+        30,
+    )
+    .is_none());
+    assert!(server::arena_api::FlyWakeConfig::from_parts(
+        "app/../evil",
+        "m12345",
+        "tok",
+        "https://api.machines.dev",
+        30,
+    )
+    .is_none());
+    assert!(server::arena_api::FlyWakeConfig::from_parts(
+        "gaseous-orbs-worker",
+        "m12345?x=1",
+        "tok",
+        "https://api.machines.dev",
+        30,
+    )
+    .is_none());
+    assert!(server::arena_api::FlyWakeConfig::from_parts(
+        "gaseous-orbs-worker",
+        "m12345",
+        "tok",
+        "https://user@api.machines.dev",
+        30,
+    )
+    .is_none());
+    assert!(server::arena_api::FlyWakeConfig::from_parts(
+        "gaseous-orbs-worker",
+        "m12345",
+        "tok",
+        "https://api.machines.dev?foo=bar",
+        30,
+    )
+    .is_none());
+    assert!(server::arena_api::FlyWakeConfig::from_parts(
+        "gaseous-orbs-worker",
+        "m12345",
+        "tok",
+        "http://127.0.0.1.evil.com",
+        30,
+    )
+    .is_none());
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock fly api");
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = mpsc::channel::<String>();
+    let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let shutdown_srv = shutdown.clone();
+    let srv_thread = std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            if shutdown_srv.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            let Ok(mut s) = stream else { break };
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut req = Vec::new();
+            let mut buf = [0u8; 512];
+            while !req.windows(4).any(|w| w == b"\r\n\r\n") && req.len() < 8192 {
+                match s.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => req.extend_from_slice(&buf[..n]),
+                }
+            }
+            let text = String::from_utf8_lossy(&req).into_owned();
+            if text.starts_with("POST ") {
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                );
+                let _ = s.flush();
+                let _ = tx.send(text);
+            } else {
+                let _ = s.write_all(
+                    b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        }
+    });
+
+    let db = Arc::new(Db::open(":memory:").unwrap());
+    let arena_db = Arc::new(ArenaDb::open_in_memory().unwrap());
+    let arena_mgr = Arc::new(server::arena_api::ArenaRunManager::with_config(
+        arena_db,
+        server::arena_api::ArenaRunManagerConfig {
+            replay_budget_bytes: 64 * 1024 * 1024,
+            disable_rate_limit: true,
+            worker_secret: Some(TEST_WORKER_SECRET.to_string()),
+            max_wasm_storage_bytes: 128 * 1024 * 1024,
+            max_daily_worker_jobs: 200,
+            fly_wake: server::arena_api::FlyWakeConfig::from_parts(
+                "gaseous-orbs-worker",
+                "m12345",
+                "fly-tok-test",
+                &format!("http://{}", addr),
+                30,
+            ),
+        },
+    ));
+    let state = server::api::AppState {
+        db,
+        arena: arena_mgr,
+        game_locks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+    };
+    let app = axum::Router::new()
+        .route("/api/auth/register", axum::routing::post(register_shim))
+        .merge(server::arena_api::arena_router())
+        .with_state(state);
+
+    let tok = register_user(&app, "wake_user").await;
+    // Registering a remote_api bot and starting a remote run must NOT wake the Fly worker.
+    let (st_rb, rb_body) = send_json(
+        &app,
+        "POST",
+        "/api/arena/v1/bots",
+        Some(&tok),
+        Some(serde_json::json!({ "name": "RemoteNoWake", "prt": "Joat", "category": "algorithmic" })),
+    )
+    .await;
+    assert_eq!(st_rb, StatusCode::CREATED);
+    let rb_id = rb_body["id"].as_i64().unwrap();
+    let (st_rr, _) = send_json(
+        &app,
+        "POST",
+        "/api/arena/v1/runs",
+        Some(&tok),
+        Some(serde_json::json!({ "bot_id": rb_id, "practice_pairs": 1, "max_turns": 10 })),
+    )
+    .await;
+    assert_eq!(st_rr, StatusCode::CREATED);
+    assert!(
+        rx.recv_timeout(std::time::Duration::from_millis(150)).is_err(),
+        "remote_api run must not trigger Fly wake"
+    );
+
+    // Two back-to-back WASM uploads must trigger exactly 1 debounced wake call.
+    for tag in [1u8, 2u8] {
+        let (st, _) = send_raw(
+            &app,
+            "POST",
+            &format!("/api/arena/v1/bots/wasm?name=WakeBot{}&prt=It", tag),
+            Some(&tok),
+            Some("application/wasm"),
+            &[],
+            minimal_wasm_bytes(tag),
+        )
+        .await;
+        assert_eq!(st, StatusCode::ACCEPTED);
+    }
+    let captured = rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("expected first wake request");
+    assert!(
+        captured.starts_with("POST /v1/apps/gaseous-orbs-worker/machines/m12345/start HTTP/1.1"),
+        "unexpected request line: {}",
+        captured
+    );
+    assert!(
+        captured
+            .to_ascii_lowercase()
+            .contains("authorization: bearer fly-tok-test"),
+        "missing bearer token header: {}",
+        captured
+    );
+    assert!(
+        rx.recv_timeout(std::time::Duration::from_millis(200)).is_err(),
+        "expected second upload inside debounce window to be suppressed"
+    );
+
+    // Post-debounce re-wake check via a manager with debounce_secs = 0.
+    let rewake_mgr = server::arena_api::ArenaRunManager::with_config(
+        Arc::new(ArenaDb::open_in_memory().unwrap()),
+        server::arena_api::ArenaRunManagerConfig {
+            replay_budget_bytes: 64 * 1024 * 1024,
+            disable_rate_limit: true,
+            worker_secret: Some(TEST_WORKER_SECRET.to_string()),
+            max_wasm_storage_bytes: 128 * 1024 * 1024,
+            max_daily_worker_jobs: 200,
+            fly_wake: server::arena_api::FlyWakeConfig::from_parts(
+                "gaseous-orbs-worker",
+                "m12345",
+                "fly-tok-test",
+                &format!("http://{}", addr),
+                0,
+            ),
+        },
+    );
+    rewake_mgr.maybe_wake_worker();
+    assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok());
+    // Wait briefly so WakeFinishGuard::drop clears in_flight before the second call.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    rewake_mgr.maybe_wake_worker();
+    assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok());
+
+    shutdown.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = std::net::TcpStream::connect(addr);
+    let _ = srv_thread.join();
 }
