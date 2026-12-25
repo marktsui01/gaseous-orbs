@@ -1120,6 +1120,7 @@ fn dispatch_combat_or_bomber_fleet(
             .iter()
             .any(|ew| (ew.x - f.x).hypot(ew.y - f.y) <= 100.0);
     let low_combat_fuel = !fc.has_free_warp_scout
+        && !sim_core::turn::fleet_has_ramscoop(f, emp)
         && !at_enemy_orbit
         && ((profile.difficulty >= AiDifficulty::Standard && !fc.is_pure_scout && f.fuel <= 12)
             || (!near_enemy_with_fuel
@@ -1136,24 +1137,22 @@ fn dispatch_combat_or_bomber_fleet(
             fc.armor_damage_pct >= 50 && !at_enemy_orbit
         };
 
-    if fc.has_bombs
-        && enemy_worlds.iter().any(|pr| {
+    let bombard_target = if fc.has_bombs {
+        enemy_worlds.iter().copied().find(|pr| {
             at_same_pos(pr.x, pr.y, f.x, f.y)
                 && (fc.is_armed || pr.intel.as_ref().is_none_or(|i| !i.has_starbase))
         })
-    {
+    } else {
+        None
+    };
+
+    if let Some(target_pr) = bombard_target {
         orders.fleet_waypoints.insert(
             f.id,
             vec![Waypoint {
-                x: f.x,
-                y: f.y,
-                planet_id: enemy_worlds
-                    .iter()
-                    .find(|pr| {
-                        at_same_pos(pr.x, pr.y, f.x, f.y)
-                            && (fc.is_armed || pr.intel.as_ref().is_none_or(|i| !i.has_starbase))
-                    })
-                    .map(|pr| pr.id),
+                x: target_pr.x,
+                y: target_pr.y,
+                planet_id: Some(target_pr.id),
                 target_fleet_id: None,
                 warp: 1,
                 task: WaypointTask::Bombard,

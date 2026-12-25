@@ -11157,3 +11157,462 @@ fn plan_turn_dispatches_cheese_strategies_matching_profiles() {
         assert_eq!(got, expected, "Mismatch for cheese {:?}", cheese);
     }
 }
+
+#[test]
+fn off_orbit_bomber_within_half_ly_moves_to_exact_planet_coords_to_bombard() {
+    use sim_core::galaxy::generate_galaxy_with_races;
+    use sim_core::rules::{race_preset, starter_designs_for_race};
+    use sim_core::state::{
+        BattlePlan, ComponentId, Fleet, HullId, Minerals, Prt, ShipDesign, SlotAssignment,
+        TechLevels, WaypointTask,
+    };
+    use sim_core::visibility::{build_player_view, refresh_intel_for_empire};
+
+    let mut g = generate_galaxy_with_races(9911, 20, 2, 1200.0, 1200.0, race_preset(Prt::He));
+    g.year = 3000;
+    for p in &mut g.planets {
+        p.owner = None;
+        p.is_homeworld = false;
+        p.is_orbital_colony = false;
+        p.starbase = None;
+        p.population = 0;
+        p.defenses = 0;
+        p.queue.clear();
+    }
+    g.fleets.clear();
+
+    // Own hub far away
+    g.planets[0].x = 100.0;
+    g.planets[0].y = 100.0;
+    g.planets[0].owner = Some(1);
+    g.planets[0].population = 400_000;
+    g.planets[0].has_scanner = true;
+
+    // Undefended enemy planet at exact (394.0, 390.0)
+    let tgt_id = g.planets[1].id;
+    g.planets[1].x = 394.0;
+    g.planets[1].y = 390.0;
+    g.planets[1].owner = Some(2);
+    g.planets[1].population = 313_000;
+
+    let mut designs = starter_designs_for_race(1, g.next_design_id, &race_preset(Prt::He));
+    g.next_design_id += designs.len() as u32;
+    let bmb_id = g.next_design_id;
+    g.next_design_id += 1;
+    designs.push(ShipDesign {
+        id: bmb_id,
+        name: "B52Bomber Test".into(),
+        hull: HullId::B52Bomber,
+        slots: vec![
+            SlotAssignment {
+                slot_index: 0,
+                component: ComponentId::TransGalacticSuperScoop,
+                count: 3,
+            },
+            SlotAssignment {
+                slot_index: 1,
+                component: ComponentId::EnrichedNeutronBomb,
+                count: 4,
+            },
+            SlotAssignment {
+                slot_index: 2,
+                component: ComponentId::EnrichedNeutronBomb,
+                count: 4,
+            },
+            SlotAssignment {
+                slot_index: 5,
+                component: ComponentId::EagleEyeScanner,
+                count: 2,
+            },
+        ],
+    });
+    let e1 = g.empires.get_mut(&1).unwrap();
+    e1.tech = TechLevels::new(26, 26, 26, 26, 26, 26);
+    e1.designs = designs;
+    e1.planet_intel.clear();
+    e1.ai_difficulty = AiDifficulty::Expert;
+
+    let fid = 9901;
+    let mut ships = BTreeMap::new();
+    ships.insert(bmb_id, 28);
+    g.fleets.insert(
+        fid,
+        Fleet {
+            id: fid,
+            owner: 1,
+            name: "Bomber Off Orbit".into(),
+            x: 393.94,
+            y: 390.31,
+            fuel: 21_000,
+            ships,
+            cargo_minerals: Minerals::default(),
+            cargo_colonists: 0,
+            waypoints: Vec::new(),
+            repeat_orders: false,
+            battle_plan: BattlePlan::default(),
+            armor_damage: BTreeMap::new(),
+        },
+    );
+
+    refresh_intel_for_empire(&mut g, 1);
+    g.empires.get_mut(&1).unwrap().planet_intel.insert(
+        tgt_id,
+        sim_core::state::PlanetIntel {
+            planet_id: tgt_id,
+            last_seen_year: g.year,
+            owner: Some(2),
+            estimated_pop: Some(313_000),
+            defenses: Some(30),
+            has_starbase: false,
+            is_orbital_colony: false,
+            env: None,
+            original_env: None,
+            concentrations: None,
+            surface: None,
+        },
+    );
+    let view = build_player_view(&g, 1).unwrap();
+    let prof = profile_for(AiArchetype::Standard(AiDifficulty::Expert), Prt::He);
+    let ord = plan_turn_with_profile(&view, &prof, &mut ChaCha8Rng::seed_from_u64(42));
+    let wps = ord
+        .fleet_waypoints
+        .get(&fid)
+        .expect("Expected Bombard waypoint for off-orbit bomber");
+    assert_eq!(wps[0].task, WaypointTask::Bombard);
+    assert_eq!(wps[0].planet_id, Some(tgt_id));
+    assert!(
+        (wps[0].x - 394.0).abs() < 1e-4 && (wps[0].y - 390.0).abs() < 1e-4,
+        "Bomber must target exact planet coords (394.0, 390.0), got ({}, {})",
+        wps[0].x,
+        wps[0].y
+    );
+
+    // Confirm resolve_turn moves it into exact orbit and actually kills population
+    let pop_before = g.planets[1].population;
+    let mut all_ord = BTreeMap::new();
+    all_ord.insert(1, ord);
+    sim_core::turn::resolve_turn(&mut g, &all_ord);
+    assert!(
+        g.planets[1].population < pop_before,
+        "Expected bombardment to reduce enemy population (before={}, after={})",
+        pop_before,
+        g.planets[1].population
+    );
+}
+
+#[test]
+fn siege_ready_gunships_prefer_enemy_starbase_over_camping_guarded_undefended_world() {
+    use sim_core::galaxy::generate_galaxy_with_races;
+    use sim_core::rules::{race_preset, starter_designs_for_race};
+    use sim_core::state::{
+        BattlePlan, ComponentId, Fleet, HullId, Minerals, Prt, ShipDesign, SlotAssignment,
+        TechLevels,
+    };
+    use sim_core::visibility::{build_player_view, refresh_intel_for_empire};
+
+    let mut g = generate_galaxy_with_races(9912, 20, 2, 1200.0, 1200.0, race_preset(Prt::He));
+    g.year = 3000;
+    for p in &mut g.planets {
+        p.owner = None;
+        p.is_homeworld = false;
+        p.is_orbital_colony = false;
+        p.starbase = None;
+        p.population = 0;
+        p.defenses = 0;
+        p.queue.clear();
+    }
+    g.fleets.clear();
+
+    // E1 hub
+    g.planets[0].x = 100.0;
+    g.planets[0].y = 100.0;
+    g.planets[0].owner = Some(1);
+    g.planets[0].population = 400_000;
+    g.planets[0].has_scanner = true;
+
+    // E2 undefended planet where E1 armada is currently sitting
+    let open_id = g.planets[1].id;
+    g.planets[1].x = 300.0;
+    g.planets[1].y = 300.0;
+    g.planets[1].owner = Some(2);
+    g.planets[1].population = 350_000;
+
+    // E2 starbased planet nearby
+    let sb_planet_id = g.planets[2].id;
+    g.planets[2].x = 420.0;
+    g.planets[2].y = 300.0;
+    g.planets[2].owner = Some(2);
+    g.planets[2].population = 450_000;
+
+    // E1 designs
+    let mut d1 = starter_designs_for_race(1, g.next_design_id, &race_preset(Prt::He));
+    g.next_design_id += d1.len() as u32;
+    let bs_id = g.next_design_id;
+    g.next_design_id += 1;
+    d1.push(ShipDesign {
+        id: bs_id,
+        name: "Siege BB".into(),
+        hull: HullId::Battleship,
+        slots: vec![
+            SlotAssignment {
+                slot_index: 0,
+                component: ComponentId::TransGalacticSuperScoop,
+                count: 4,
+            },
+            SlotAssignment {
+                slot_index: 1,
+                component: ComponentId::PeerlessScanner,
+                count: 1,
+            },
+            SlotAssignment {
+                slot_index: 2,
+                component: ComponentId::CompletePhaseShield,
+                count: 8,
+            },
+            SlotAssignment {
+                slot_index: 3,
+                component: ComponentId::ArmageddonMissile,
+                count: 6,
+            },
+            SlotAssignment {
+                slot_index: 4,
+                component: ComponentId::ArmageddonMissile,
+                count: 6,
+            },
+            SlotAssignment {
+                slot_index: 5,
+                component: ComponentId::ArmageddonMissile,
+                count: 2,
+            },
+            SlotAssignment {
+                slot_index: 6,
+                component: ComponentId::ArmageddonMissile,
+                count: 2,
+            },
+            SlotAssignment {
+                slot_index: 7,
+                component: ComponentId::ArmageddonMissile,
+                count: 4,
+            },
+            SlotAssignment {
+                slot_index: 8,
+                component: ComponentId::Superlatanium,
+                count: 6,
+            },
+            SlotAssignment {
+                slot_index: 9,
+                component: ComponentId::BattleNexus,
+                count: 3,
+            },
+            SlotAssignment {
+                slot_index: 10,
+                component: ComponentId::BattleNexus,
+                count: 3,
+            },
+        ],
+    });
+    let bmb_id = g.next_design_id;
+    g.next_design_id += 1;
+    d1.push(ShipDesign {
+        id: bmb_id,
+        name: "Inbound Bomber".into(),
+        hull: HullId::B52Bomber,
+        slots: vec![
+            SlotAssignment {
+                slot_index: 0,
+                component: ComponentId::TransGalacticSuperScoop,
+                count: 3,
+            },
+            SlotAssignment {
+                slot_index: 1,
+                component: ComponentId::EnrichedNeutronBomb,
+                count: 4,
+            },
+        ],
+    });
+
+    // E2 heavy starbase design (seen by E1)
+    let mut d2 = starter_designs_for_race(2, g.next_design_id, &race_preset(Prt::He));
+    g.next_design_id += d2.len() as u32;
+    let e2_sb_id = g.next_design_id;
+    g.next_design_id += 1;
+    let e2_sb_design = ShipDesign {
+        id: e2_sb_id,
+        name: "Enemy Heavy SB".into(),
+        hull: HullId::OrbitalStarbase,
+        slots: vec![
+            SlotAssignment {
+                slot_index: 0,
+                component: ComponentId::StreamingPulverizer,
+                count: 16,
+            },
+            SlotAssignment {
+                slot_index: 1,
+                component: ComponentId::ArmageddonMissile,
+                count: 16,
+            },
+            SlotAssignment {
+                slot_index: 2,
+                component: ComponentId::StreamingPulverizer,
+                count: 16,
+            },
+            SlotAssignment {
+                slot_index: 3,
+                component: ComponentId::ArmageddonMissile,
+                count: 16,
+            },
+            SlotAssignment {
+                slot_index: 4,
+                component: ComponentId::CompletePhaseShield,
+                count: 16,
+            },
+            SlotAssignment {
+                slot_index: 5,
+                component: ComponentId::CompletePhaseShield,
+                count: 16,
+            },
+            SlotAssignment {
+                slot_index: 6,
+                component: ComponentId::CompletePhaseShield,
+                count: 16,
+            },
+            SlotAssignment {
+                slot_index: 7,
+                component: ComponentId::CompletePhaseShield,
+                count: 16,
+            },
+            SlotAssignment {
+                slot_index: 8,
+                component: ComponentId::BattleNexus,
+                count: 3,
+            },
+            SlotAssignment {
+                slot_index: 9,
+                component: ComponentId::BattleNexus,
+                count: 3,
+            },
+            SlotAssignment {
+                slot_index: 10,
+                component: ComponentId::UltraDriver10,
+                count: 1,
+            },
+        ],
+    };
+    d2.push(e2_sb_design.clone());
+
+    {
+        let e1 = g.empires.get_mut(&1).unwrap();
+        e1.tech = TechLevels::new(26, 26, 26, 26, 26, 26);
+        e1.designs = d1;
+        e1.planet_intel.clear();
+        e1.seen_designs.insert(format!("2:{}", e2_sb_id), e2_sb_design);
+        e1.ai_difficulty = AiDifficulty::Expert;
+    }
+    {
+        let e2 = g.empires.get_mut(&2).unwrap();
+        e2.tech = TechLevels::new(26, 26, 26, 26, 26, 26);
+        e2.designs = d2;
+    }
+    g.planets[2].starbase = Some(e2_sb_id);
+
+    // Massive siege-ready Battleship fleet camping safe undefended planet #1
+    let bb_fid = 9951;
+    let mut bb_ships = BTreeMap::new();
+    bb_ships.insert(bs_id, 60);
+    g.fleets.insert(
+        bb_fid,
+        Fleet {
+            id: bb_fid,
+            owner: 1,
+            name: "Siege Armada".into(),
+            x: 300.0,
+            y: 300.0,
+            fuel: 10_000, // low relative to tank capacity (~168k), tests ramscoop exemption too
+            ships: bb_ships,
+            cargo_minerals: Minerals::default(),
+            cargo_colonists: 0,
+            waypoints: Vec::new(),
+            repeat_orders: false,
+            battle_plan: BattlePlan::default(),
+            armor_damage: BTreeMap::new(),
+        },
+    );
+
+    // Bomber already inbound to open_id (previously kept gunships camping!)
+    let mut bmb_ships = BTreeMap::new();
+    bmb_ships.insert(bmb_id, 12);
+    g.fleets.insert(
+        9952,
+        Fleet {
+            id: 9952,
+            owner: 1,
+            name: "Inbound Bombers".into(),
+            x: 200.0,
+            y: 250.0,
+            fuel: 9_000,
+            ships: bmb_ships,
+            cargo_minerals: Minerals::default(),
+            cargo_colonists: 0,
+            waypoints: vec![Waypoint {
+                x: 300.0,
+                y: 300.0,
+                planet_id: Some(open_id),
+                target_fleet_id: None,
+                warp: 7,
+                task: WaypointTask::Bombard,
+            }],
+            repeat_orders: false,
+            battle_plan: BattlePlan::default(),
+            armor_damage: BTreeMap::new(),
+        },
+    );
+
+    refresh_intel_for_empire(&mut g, 1);
+    g.empires.get_mut(&1).unwrap().planet_intel.insert(
+        open_id,
+        sim_core::state::PlanetIntel {
+            planet_id: open_id,
+            last_seen_year: g.year,
+            owner: Some(2),
+            estimated_pop: Some(350_000),
+            defenses: Some(0),
+            has_starbase: false,
+            is_orbital_colony: false,
+            env: None,
+            original_env: None,
+            concentrations: None,
+            surface: None,
+        },
+    );
+    g.empires.get_mut(&1).unwrap().planet_intel.insert(
+        sb_planet_id,
+        sim_core::state::PlanetIntel {
+            planet_id: sb_planet_id,
+            last_seen_year: g.year,
+            owner: Some(2),
+            estimated_pop: Some(450_000),
+            defenses: Some(100),
+            has_starbase: true,
+            is_orbital_colony: false,
+            env: None,
+            original_env: None,
+            concentrations: None,
+            surface: None,
+        },
+    );
+    let view = build_player_view(&g, 1).unwrap();
+    let prof = profile_for(AiArchetype::Standard(AiDifficulty::Expert), Prt::He);
+    let ord = plan_turn_with_profile(&view, &prof, &mut ChaCha8Rng::seed_from_u64(42));
+    let wps = ord
+        .fleet_waypoints
+        .get(&bb_fid)
+        .expect("Expected siege armada to move onto enemy starbase");
+    assert_eq!(
+        wps.last().and_then(|w| w.planet_id),
+        Some(sb_planet_id),
+        "Expected siege-ready Battleships to target enemy starbase #{} instead of camping undefended world #{}: {:?}",
+        sb_planet_id,
+        open_id,
+        wps
+    );
+}

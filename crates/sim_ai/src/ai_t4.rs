@@ -1267,7 +1267,11 @@ pub fn dispatch_combat_fleet_t4_with_index(
             let base = if stealth_raider {
                 920
             } else if siege_ready_sb {
-                220
+                if is_armed && !has_bombs {
+                    -150
+                } else {
+                    220
+                }
             } else {
                 480
             };
@@ -1356,14 +1360,15 @@ pub fn dispatch_combat_fleet_t4_with_index(
                 } else {
                     0
                 }
-            } else if is_armed && !has_bombs && !has_sb && space_ew == 0 {
+            } else if is_armed && !has_bombs && !has_sb && space_ew <= 25 {
                 let at_ew = (f.x - ew.x).abs() < 0.5 && (f.y - ew.y).abs() < 0.5;
                 if ew_has_guard {
                     2200
                 } else if at_ew
-                    && assigned_bmb == 0
-                    && (!has_free_bomber || f.total_ships() >= 8)
                     && enemy_worlds.len() > 1
+                    && ((assigned_bmb == 0 && (!has_free_bomber || f.total_ships() >= 8))
+                        || (!area_has_armed_enemy(ctx, ew.x, ew.y, 95.0)
+                            && f.total_ships() >= 12))
                 {
                     6000
                 } else {
@@ -1380,7 +1385,12 @@ pub fn dispatch_combat_fleet_t4_with_index(
         } else {
             0
         };
-        dist + regional_pen + threat * 2 + sb_pen + fuel_pen + overkill_pen + bomber_safety_adj
+        let threat_cost = if siege_ready_sb {
+            (threat / 6).min(300)
+        } else {
+            threat * 2
+        };
+        dist + regional_pen + threat_cost + sb_pen + fuel_pen + overkill_pen + bomber_safety_adj
             - pop_bonus
     };
     let best_target = enemy_worlds
