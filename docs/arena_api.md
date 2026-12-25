@@ -68,7 +68,7 @@ Two divisions:
      cargo run -p sim_cli -- arena-bridge \
        --url "$HOST" --token "$STARS_TOKEN" --bot-id <bot_id> \
        --cmd "python3 examples/arena_bots/python_starter/bot.py" \
-       [--tier silver] [--max-turns 220] [--pairs N]
+       [--tier silver] [--max-turns 500] [--pairs N]
      ```
    - Resume an interrupted series with `--series-id <id>` instead of `--bot-id <id>`.
 5. **Upload a Stage 2 WASM bot (NEW M4):**
@@ -109,7 +109,7 @@ Two divisions:
 
 ### 2.4 Identifiers, Years, Timestamps & Invariants
 - All IDs are integers. Arena replay endpoints return a **negative virtual `game_id`** (`-(series_id * 100 + game_index + 1)`) so they never collide with normal human game IDs.
-- Games start in year `2400` (`turn_index = year - 2400`). A game ends when one empire holds all owned planets, no planets are owned, or `year >= 2400 + max_turns` (higher score wins; tie = draw).
+- Games start in year `2400` (`turn_index = year - 2400`). A game ends when one empire holds all owned planets, no planets are owned, one empire holds `>= 10x` the opponent's annual resources for `10` consecutive turns, or `year >= 2400 + max_turns` (higher score wins; tie = draw).
 - Timestamps are SQLite UTC strings (`"YYYY-MM-DD HH:MM:SS"`, no `Z`).
 - **Seed secrecy:** No galaxy seed (or anything derived from one) ever appears in any bot turn request or public API response. Spectator game states report `"seed": 0`.
 - **Anti-lookahead:** Replay endpoints for a game return `403` until **both** games of its mirrored pair are `completed`. Abandoned, cancelled, or failed pairs stay locked forever.
@@ -367,27 +367,27 @@ Response `200`:
   - **CHANGED (M4):** 5-fault forfeit games also set `forfeited = true` and suppress the `0.75` margin bonus.
 - **Series score (`score_a`):** Average pair score (trailing incomplete single game counts with weight `0.5` in live partial results).
 - **Normalized margin:** `(bot_score - opp_score) / (bot_score + opp_score + 1)`.
-- **Ranked:** `pair_count == pairs(tier) && max_turns == 220 && tier == bot.current_tier`. Otherwise practice (no tier/rating/best-score change).
+- **Ranked:** `pair_count == pairs(tier) && max_turns == 500 && tier == bot.current_tier`. Otherwise practice (no tier/rating/best-score change).
 - **On ranked completion:** `score_a >= 0.65` promotes; `<= 0.30` demotes; Glicko-2 updates against each pair's anchor rating.
 
 ### 6.2 `POST /runs` (Bearer) — **CHANGED (M4)**
 Body:
 ```json
-{ "bot_id": 37, "tier": "silver", "max_turns": 220, "practice_pairs": null }
+{ "bot_id": 37, "tier": "silver", "max_turns": 500, "practice_pairs": null }
 ```
 - `tier`: optional, defaults to bot's `current_tier` (`403` if above `current_tier`).
-- `max_turns`: `10..=220` (default `220`).
+- `max_turns`: `10..=500` (default `500`).
 - `practice_pairs`: optional `1..=pairs(tier)`. Setting `practice_pairs < pairs(tier)` makes the run practice.
 - **CHANGED (M4):** Bot must have `status == "active"` (`403 BOT_NOT_ACTIVE` otherwise). Interactive remote runs and worker runs do **not** block each other; running calibration/league series do **not** block `POST /runs`.
 
 **`remote_api` bot (interactive) → `201 Created`:**
 ```json
-{ "series_id": 42, "bot_id": 37, "tier": "silver", "ranked": true, "game_index": 0, "total_games": 10, "max_turns": 220, "turn_request": BotTurnRequest }
+{ "series_id": 42, "bot_id": 37, "tier": "silver", "ranked": true, "game_index": 0, "total_games": 10, "max_turns": 500, "turn_request": BotTurnRequest }
 ```
 
 **`wasm_v1` bot (queued worker Gauntlet, NEW M4) → `202 Accepted`:**
 ```json
-{ "series_id": 43, "bot_id": 51, "tier": "silver", "ranked": true, "total_games": 10, "max_turns": 220, "status": "queued", "runner": "worker" }
+{ "series_id": 43, "bot_id": 51, "tier": "silver", "ranked": true, "total_games": 10, "max_turns": 500, "status": "queued", "runner": "worker" }
 ```
 Poll `GET /series/:id` for live per-game updates.
 
@@ -478,8 +478,8 @@ Response `200`: `{ "series": ArenaSeries, "games": [ArenaGame] }`.
 | :--- | :--- |
 | Pool | All `active` `wasm_v1` bots + all `7` `house_native` anchors. |
 | Pinned anchors | Standard (Joat) `1200`, Hard (Joat) `1500`, Expert (Wm) `1800`, FrigateRush (Wm) & PacketSpam (Pp) `1650`, EcoTurtle (Ca) & MineWall (Sd) `1600` (all `RD = 30`, never updated). |
-| Calibration | Queued **alone** when a WASM version becomes `active`: `1` series of **3 mirrored pairs (6 games)** vs `Standard (Joat)`, `Hard (Joat)`, `Expert (Wm)` on Small maps (`96` stars, `220` turns). Updates `rating_1v1` only (`opponent: null`; does not change Gauntlet tier or `best_series_score`). |
-| League pairing | **2 mirrored pairs (4 games)**: Pair 0 on Small (`96` stars), Pair 1 on Medium (`160` stars), `220` turns. |
+| Calibration | Queued **alone** when a WASM version becomes `active`: `1` series of **3 mirrored pairs (6 games)** vs `Standard (Joat)`, `Hard (Joat)`, `Expert (Wm)` on Small maps (`96` stars, `500` turns). Updates `rating_1v1` only (`opponent: null`; does not change Gauntlet tier or `best_series_score`). |
+| League pairing | **2 mirrored pairs (4 games)**: Pair 0 on Small (`96` stars), Pair 1 on Medium (`160` stars), `500` turns. |
 | Rating | Glicko-2 (`τ = 0.5`), 1 result per mirrored pair. Both bots update atomically at completion (anchors stay pinned). `rating_before` / `rating_after` are stamped at completion. `rating_1v1` is shared across ranked Gauntlets, Calibration, and League 1v1. |
 | Provisional | `rd_1v1 >= 90` (`provisional: true`), prioritized by the scheduler. |
 | Scheduling | Event-driven (no periodic cron in v1). When a calibration or league series completes, the scheduler queues up to **8 pairings per event** for active bots with `RD >= 90`, selecting closest rating weighted by RD. **Per-bot cap:** at most `2` queued/in-progress league series per bot (`0` while calibration is pending/running). Same-owner bots **may** be paired; a bot will not repeat the same opponent within its last `3` series. |

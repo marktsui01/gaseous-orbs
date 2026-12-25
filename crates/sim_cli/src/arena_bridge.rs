@@ -1,7 +1,7 @@
 use arena_core::{
     evaluate_arena_game_over, parse_stock_prt, prt_code, summarize_series_games, tier_pair_specs,
-    validate_bot_state, BotTurnRequest, BotTurnResponse, GameResultSummary, GauntletTier,
-    ARENA_PROTOCOL_VERSION, DEFAULT_MAX_ARENA_TURNS, DEFAULT_TIME_BUDGET_MS,
+    validate_bot_state, ArenaScorePoint, BotTurnRequest, BotTurnResponse, GameResultSummary,
+    GauntletTier, ARENA_PROTOCOL_VERSION, DEFAULT_MAX_ARENA_TURNS, DEFAULT_TIME_BUDGET_MS,
 };
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha8Rng;
@@ -93,7 +93,7 @@ impl Drop for StdioBot {
 pub fn run_arena_local(args: &[String]) {
     let Some(cmd) = parse_str(args, "--cmd") else {
         eprintln!(
-            "Usage: sim_cli arena-local --cmd \"<bot command>\" --prt <prt> [--tier silver] [--max-turns 220] [--pairs N] [--seed S]"
+            "Usage: sim_cli arena-local --cmd \"<bot command>\" --prt <prt> [--tier silver] [--max-turns 500] [--pairs N] [--seed S]"
         );
         std::process::exit(2);
     };
@@ -172,6 +172,10 @@ pub fn run_arena_local(args: &[String]) {
             let mut bot_state: Option<String> = None;
             let mut faults = 0u32;
             let mut consec_faults = 0u32;
+            let mut score_curve = vec![ArenaScorePoint {
+                year: u.year,
+                stats: sim_core::rules::compute_empire_turn_stats(&u),
+            }];
             let (winner, s1, s2) = loop {
                 let view = build_player_view(&u, bot_eid).expect("bot view");
                 let req = BotTurnRequest {
@@ -211,13 +215,17 @@ pub fn run_arena_local(args: &[String]) {
                     all_orders.insert(opp_eid, plan_turn_with_profile(&opp_view, &opp_profile, &mut rng));
                 }
                 resolve_turn(&mut u, &all_orders);
+                score_curve.push(ArenaScorePoint {
+                    year: u.year,
+                    stats: sim_core::rules::compute_empire_turn_stats(&u),
+                });
                 if consec_faults >= 5 {
                     let st = sim_core::rules::compute_empire_turn_stats(&u);
                     let sc1 = st.iter().find(|s| s.empire_id == 1).map(|s| s.score as u64).unwrap_or(0);
                     let sc2 = st.iter().find(|s| s.empire_id == 2).map(|s| s.score as u64).unwrap_or(0);
                     break (Some(opp_eid), sc1, sc2);
                 }
-                if let Some(done) = evaluate_arena_game_over(&u, max_turns) {
+                if let Some(done) = evaluate_arena_game_over(&u, max_turns, &score_curve) {
                     break done;
                 }
             };
@@ -313,7 +321,7 @@ pub fn run_arena_bridge(args: &[String]) {
     };
     let Some(cmd) = parse_str(args, "--cmd") else {
         eprintln!(
-            "Usage: sim_cli arena-bridge --url <url> --token <stars_...> (--bot-id <id> | --series-id <id>) --cmd \"<bot>\" [--tier silver] [--max-turns 220] [--pairs N]"
+            "Usage: sim_cli arena-bridge --url <url> --token <stars_...> (--bot-id <id> | --series-id <id>) --cmd \"<bot>\" [--tier silver] [--max-turns 500] [--pairs N]"
         );
         std::process::exit(2);
     };

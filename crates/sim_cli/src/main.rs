@@ -73,8 +73,8 @@ fn main() {
             println!("  sweep [--turns N] [--seed S] [--planets P] [--empires E] [--until-victory] [--report-every K]");
             println!("  scenarios [list | write [--dir scenarios] | sweep [--turns N]]");
             println!("  arena --suite <micro-duel|classic-4way|all-prt-royale|sparring-gauntlet|huge-stress> [--seeds N] [--turns N] [--ab champ cand] [--jsonl path]");
-            println!("  arena-local --cmd \"<bot>\" --prt <prt> [--tier silver] [--max-turns 220] [--pairs N] [--seed S]");
-            println!("  arena-bridge --url <host> --token <stars_...> (--bot-id <id> | --series-id <id>) --cmd \"<bot>\" [--tier silver] [--max-turns 220] [--pairs N]");
+            println!("  arena-local --cmd \"<bot>\" --prt <prt> [--tier silver] [--max-turns 500] [--pairs N] [--seed S]");
+            println!("  arena-bridge --url <host> --token <stars_...> (--bot-id <id> | --series-id <id>) --cmd \"<bot>\" [--tier silver] [--max-turns 500] [--pairs N]");
             println!("  play <new|fork|status|audit-gov|cmd|step> --session <path> ...");
             println!(
                 "  battle-lab <inspect|resim> --session <path> [--index K] [--tactic brawl|kite]"

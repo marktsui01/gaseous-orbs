@@ -133,6 +133,7 @@ fn load_ai_overrides(raw: &str) -> AiTuningOverrides {
 struct DuelSummary {
     cand_won: bool,
     ended_by_elim: bool,
+    ended_by_res_dom: bool,
     end_turn: usize,
     cand_yr30_res: u64,
     cand_end_col: usize,
@@ -200,6 +201,7 @@ struct MatrixMatchCfg {
     cand_prt: Prt,
     champ_prt: Prt,
     cand_overrides: Option<AiTuningOverrides>,
+    early_res_victory: bool,
 }
 
 fn run_matrix_match(
@@ -220,6 +222,7 @@ fn run_matrix_match(
         cand_prt,
         champ_prt,
         cand_overrides,
+        early_res_victory,
     } = *cfg;
     let (w, h) = size.dimensions();
     let num_planets = planet_count_for(size, density);
@@ -264,6 +267,8 @@ fn run_matrix_match(
     let mut champ_yr2550: Option<BlunderSnapshot> = None;
     let mut winner: Option<EmpireId> = None;
     let mut ended_by_elim = false;
+    let mut ended_by_res_dom = false;
+    let mut res_dom_streak: (Option<EmpireId>, usize) = (None, 0);
     let mut end_turn = turns;
 
     for t in 1..=turns {
@@ -430,6 +435,40 @@ fn run_matrix_match(
             end_turn = t;
             break;
         }
+        if early_res_victory && num_empires == 2 {
+            let mut r1 = 0u64;
+            let mut r2 = 0u64;
+            for p in &u.planets {
+                if let Some(eid) = p.owner {
+                    if let Some(emp) = u.empires.get(&eid) {
+                        let gross = sim_core::rules::planet_gross_resources(p, emp) as u64;
+                        if eid == 1 {
+                            r1 = r1.saturating_add(gross);
+                        } else if eid == 2 {
+                            r2 = r2.saturating_add(gross);
+                        }
+                    }
+                }
+            }
+            let turn_leader = if r1 > 0 && r1 >= r2.saturating_mul(arena_core::EARLY_VICTORY_RES_RATIO) {
+                Some(1)
+            } else if r2 > 0 && r2 >= r1.saturating_mul(arena_core::EARLY_VICTORY_RES_RATIO) {
+                Some(2)
+            } else {
+                None
+            };
+            match (turn_leader, res_dom_streak.0) {
+                (Some(l), Some(prev)) if l == prev => res_dom_streak.1 += 1,
+                (Some(l), _) => res_dom_streak = (Some(l), 1),
+                (None, _) => res_dom_streak = (None, 0),
+            }
+            if res_dom_streak.1 >= arena_core::EARLY_VICTORY_CONSECUTIVE_TURNS {
+                winner = res_dom_streak.0;
+                ended_by_res_dom = true;
+                end_turn = t;
+                break;
+            }
+        }
     }
 
     if winner.is_none() {
@@ -550,6 +589,7 @@ fn run_matrix_match(
     DuelSummary {
         cand_won,
         ended_by_elim,
+        ended_by_res_dom,
         end_turn,
         cand_yr30_res,
         cand_end_col,
@@ -583,6 +623,7 @@ pub fn run_matrix(args: &[String]) {
     let save_all_forks = args.iter().any(|a| a == "--save-all-forks");
     let json_summary = args.iter().any(|a| a == "--json-summary");
     let cand_prt_only = args.iter().any(|a| a == "--cand-prt-only");
+    let early_res_victory = args.iter().any(|a| a == "--early-res-victory");
     let cand_params_raw =
         parse_str_flag(args, "--ai-params").or_else(|| parse_str_flag(args, "--cand-params"));
     let cand_overrides = if cand_bin.is_some() {
@@ -648,6 +689,7 @@ pub fn run_matrix(args: &[String]) {
                     cand_prt: prt,
                     champ_prt: Prt::Joat,
                     cand_overrides,
+                    early_res_victory,
                 };
                 for s in 0..seeds {
                     let seed = 41_000 + seed_offset + s as u64 * 131 + (prt as u64);
@@ -785,6 +827,7 @@ pub fn run_matrix(args: &[String]) {
                         cand_prt,
                         champ_prt,
                         cand_overrides,
+                        early_res_victory,
                     };
                     for s in 0..seeds {
                         let seed = 43_000
@@ -1002,6 +1045,7 @@ pub fn run_matrix(args: &[String]) {
                     cand_prt: prt,
                     champ_prt: prt,
                     cand_overrides,
+                    early_res_victory,
                 };
                 let tag = format!("md_{:?}", prt);
                 for s in 0..seeds {
@@ -1065,6 +1109,7 @@ pub fn run_matrix(args: &[String]) {
                 .collect();
             let mut tot_wins = 0usize;
             let mut tot_elims = 0usize;
+            let mut tot_res_dom = 0usize;
             let mut tot_games = 0usize;
             let mut sum_end_turns = 0usize;
             let mut peak_slots_all = 0usize;
@@ -1078,6 +1123,9 @@ pub fn run_matrix(args: &[String]) {
                     .max(d.champ_peak_ship_slots);
                 if d.ended_by_elim {
                     tot_elims += 1;
+                }
+                if d.ended_by_res_dom {
+                    tot_res_dom += 1;
                 }
                 a.games += 1;
                 if d.cand_won {
@@ -1139,7 +1187,7 @@ pub fn run_matrix(args: &[String]) {
             }
             let overall_wr = tot_wins as f64 / tot_games.max(1) as f64;
             println!(
-                "  TOTAL    | Cand Win {:>5.1}% ({}/{}) | MinPRT {:?} {:>5.1}% | Elims {}/{} ({:.1}%) | AvgEndTurn {:.1} | PeakShipSlots {} | wall {:.2}s",
+                "  TOTAL    | Cand Win {:>5.1}% ({}/{}) | MinPRT {:?} {:>5.1}% | Elims {}/{} ({:.1}%) | ResDom {}/{} ({:.1}%) | AvgEndTurn {:.1} | PeakShipSlots {} | wall {:.2}s",
                 100.0 * overall_wr,
                 tot_wins,
                 tot_games,
@@ -1148,6 +1196,9 @@ pub fn run_matrix(args: &[String]) {
                 tot_elims,
                 tot_games,
                 100.0 * tot_elims as f64 / tot_games.max(1) as f64,
+                tot_res_dom,
+                tot_games,
+                100.0 * tot_res_dom as f64 / tot_games.max(1) as f64,
                 sum_end_turns as f64 / tot_games.max(1) as f64,
                 peak_slots_all,
                 wall.elapsed().as_secs_f64()
@@ -1290,6 +1341,7 @@ pub fn run_matrix(args: &[String]) {
                         cand_prt: Prt::Joat,
                         champ_prt: Prt::Joat,
                         cand_overrides,
+                        early_res_victory,
                     };
                     for s in 0..seeds {
                         let seed = 51_000 + seed_offset + s as u64 * 173;

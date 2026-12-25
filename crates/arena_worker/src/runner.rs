@@ -206,7 +206,7 @@ pub fn validate_wasm_file(
                     all_orders.insert(2, opp_orders);
                 }
                 resolve_turn(&mut u, &all_orders);
-                if evaluate_arena_game_over(&u, smoke_turns).is_some() {
+                if evaluate_arena_game_over(&u, smoke_turns, &[]).is_some() {
                     break;
                 }
             }
@@ -324,7 +324,11 @@ pub fn run_local_match(
             let mut faults = 0u32;
             let mut consec = 0u32;
             let mut max_fuel = 0u64;
-            let (winner, s1, s2, forfeited) = loop {
+            let mut score_curve = vec![ArenaScorePoint {
+                year: u.year,
+                stats: compute_empire_turn_stats(&u),
+            }];
+            let (winner, s1, s2, forfeited, end_reason) = loop {
                 let view = build_player_view(&u, bot_eid).expect("bot view");
                 let req = BotTurnRequest {
                     protocol_version: ARENA_PROTOCOL_VERSION,
@@ -374,14 +378,31 @@ pub fn run_local_match(
                     all_orders.insert(opp_eid, opp_orders);
                 }
                 resolve_turn(&mut u, &all_orders);
+                score_curve.push(ArenaScorePoint {
+                    year: u.year,
+                    stats: compute_empire_turn_stats(&u),
+                });
                 if consec >= limits.max_consecutive_faults {
                     let st = compute_empire_turn_stats(&u);
                     let sc1 = st.iter().find(|s| s.empire_id == 1).map(|s| s.score as u64).unwrap_or(0);
                     let sc2 = st.iter().find(|s| s.empire_id == 2).map(|s| s.score as u64).unwrap_or(0);
-                    break (Some(opp_eid), sc1, sc2, true);
+                    break (Some(opp_eid), sc1, sc2, true, "forfeit");
                 }
-                if let Some((w, sc1, sc2)) = evaluate_arena_game_over(&u, max_turns) {
-                    break (w, sc1, sc2, false);
+                if let Some((w, sc1, sc2)) = evaluate_arena_game_over(&u, max_turns, &score_curve) {
+                    let alive_cnt = u
+                        .planets
+                        .iter()
+                        .filter_map(|p| p.owner)
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .len();
+                    let reason = if alive_cnt <= 1 {
+                        "elim"
+                    } else if arena_core::resource_dominance_winner(&score_curve).is_some() {
+                        "10x-res"
+                    } else {
+                        "cap"
+                    };
+                    break (w, sc1, sc2, false, reason);
                 }
             };
             let (bs, os) = if bot_eid == 1 { (s1, s2) } else { (s2, s1) };
@@ -391,8 +412,8 @@ pub fn run_local_match(
                 None => "DRAW",
             };
             println!(
-                "  G{}/{} (Pair {} E{}) vs {:22} => {:4} | Yr {} | {} vs {} | faults={} | max_fuel={}",
-                game_index + 1, total_games, pair_idx + 1, bot_eid, spec.opp_label, out_s, u.year, bs, os, faults, max_fuel
+                "  G{}/{} (Pair {} E{}) vs {:22} => {:4} | Yr {} [{}] | {} vs {} | faults={} | max_fuel={}",
+                game_index + 1, total_games, pair_idx + 1, bot_eid, spec.opp_label, out_s, u.year, end_reason, bs, os, faults, max_fuel
             );
             results.push(GameResultSummary {
                 game_index,
@@ -850,7 +871,9 @@ fn execute_series_job(
                 };
                 break (winner, true);
             }
-            if let Some((w, _s1, _s2)) = evaluate_arena_game_over(&u, payload.max_turns) {
+            if let Some((w, _s1, _s2)) =
+                evaluate_arena_game_over(&u, payload.max_turns, &score_curve)
+            {
                 break (w, false);
             }
         };

@@ -475,7 +475,7 @@ impl ArenaDb {
                 opp_bot_kind TEXT,
                 opp_rating_before REAL,
                 opp_rating_after REAL,
-                max_turns INTEGER NOT NULL DEFAULT 220,
+                max_turns INTEGER NOT NULL DEFAULT 500,
                 started_at TEXT NOT NULL DEFAULT (datetime('now')),
                 completed_at TEXT,
                 updated_at TEXT NOT NULL DEFAULT (datetime('now'))

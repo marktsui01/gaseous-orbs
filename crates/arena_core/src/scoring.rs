@@ -1,8 +1,12 @@
+use crate::chunks::ArenaScorePoint;
 use crate::protocol::GameResultSummary;
 use serde::{Deserialize, Serialize};
 use sim_core::rules::compute_empire_turn_stats;
 use sim_core::state::{EmpireId, UniverseState};
 use std::collections::{BTreeMap, BTreeSet};
+
+pub const EARLY_VICTORY_RES_RATIO: u64 = 10;
+pub const EARLY_VICTORY_CONSECUTIVE_TURNS: usize = 10;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SeriesScoreSummary {
@@ -107,11 +111,57 @@ pub fn summarize_series_games(games: &[GameResultSummary]) -> SeriesScoreSummary
     }
 }
 
+/// Returns `Some(winner)` if one empire held `>= 10x` the opponent's `annual_resources`
+/// (with strictly positive resources) for `10` consecutive turns at the tail of `score_curve`.
+pub fn resource_dominance_winner(score_curve: &[ArenaScorePoint]) -> Option<EmpireId> {
+    if score_curve.len() < EARLY_VICTORY_CONSECUTIVE_TURNS {
+        return None;
+    }
+    let window = &score_curve[score_curve.len() - EARLY_VICTORY_CONSECUTIVE_TURNS..];
+    for pair in window.windows(2) {
+        if pair[1].year != pair[0].year.saturating_add(1) {
+            return None;
+        }
+    }
+    let mut leader: Option<EmpireId> = None;
+    for pt in window {
+        let r1 = pt
+            .stats
+            .iter()
+            .find(|s| s.empire_id == 1)
+            .map(|s| s.annual_resources as u64)
+            .unwrap_or(0);
+        let r2 = pt
+            .stats
+            .iter()
+            .find(|s| s.empire_id == 2)
+            .map(|s| s.annual_resources as u64)
+            .unwrap_or(0);
+        let turn_leader = if r1 > 0 && r1 >= r2.saturating_mul(EARLY_VICTORY_RES_RATIO) {
+            Some(1)
+        } else if r2 > 0 && r2 >= r1.saturating_mul(EARLY_VICTORY_RES_RATIO) {
+            Some(2)
+        } else {
+            None
+        }?;
+        match leader {
+            None => leader = Some(turn_leader),
+            Some(prev) if prev == turn_leader => {}
+            Some(_) => return None,
+        }
+    }
+    leader
+}
+
 /// Checks whether a 1v1 Arena match has concluded.
-/// Returns `Some((winner_empire, score_e1, score_e2))` when finished.
+/// Returns `Some((winner_empire, score_e1, score_e2))` when finished via:
+/// 1. Total planet elimination,
+/// 2. Early resource dominance (`>= 10x` annual resources for `10` consecutive turns), or
+/// 3. Turn cap (`year >= 2400 + max_turns`, higher score wins; tie = draw).
 pub fn evaluate_arena_game_over(
     u: &UniverseState,
     max_turns: u32,
+    score_curve: &[ArenaScorePoint],
 ) -> Option<(Option<EmpireId>, u64, u64)> {
     let stats = compute_empire_turn_stats(u);
     let score_e1 = stats
@@ -132,6 +182,9 @@ pub fn evaluate_arena_game_over(
     }
     if alive.is_empty() {
         return Some((None, score_e1, score_e2));
+    }
+    if let Some(winner) = resource_dominance_winner(score_curve) {
+        return Some((Some(winner), score_e1, score_e2));
     }
     if u.year >= 2400u32.saturating_add(max_turns) {
         let winner = if score_e1 > score_e2 {

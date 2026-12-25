@@ -2224,7 +2224,7 @@ async fn step_run(
             .unwrap_or(0);
         Some((Some(opp_eid), s1, s2))
     } else {
-        evaluate_arena_game_over(&next_u, run.max_turns)
+        evaluate_arena_game_over(&next_u, run.max_turns, &next_curve)
     };
 
     if let Some((winner_empire, score_e1, score_e2)) = game_over {

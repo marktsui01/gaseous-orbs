@@ -32,8 +32,9 @@ pub use protocol::{
     TURN_CHUNK_SIZE, WASM_MAGIC_V1,
 };
 pub use scoring::{
-    evaluate_arena_game_over, mirrored_pair_score, normalized_margin, summarize_series_games,
-    Glicko2Rating, SeriesScoreSummary,
+    evaluate_arena_game_over, mirrored_pair_score, normalized_margin, resource_dominance_winner,
+    summarize_series_games, Glicko2Rating, SeriesScoreSummary, EARLY_VICTORY_CONSECUTIVE_TURNS,
+    EARLY_VICTORY_RES_RATIO,
 };
 
 #[cfg(test)]
@@ -101,6 +102,53 @@ mod tests {
         assert_eq!(summary.bot_wins, 2);
         assert_eq!(summary.bot_losses, 1);
         assert!((summary.score_a - (1.0 / 1.5)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn resource_dominance_requires_10x_for_10_consecutive_turns() {
+        use sim_core::state::EmpireTurnStats;
+        let mk_pt = |year: u32, r1: u32, r2: u32| ArenaScorePoint {
+            year,
+            stats: vec![
+                EmpireTurnStats {
+                    empire_id: 1,
+                    annual_resources: r1,
+                    ..Default::default()
+                },
+                EmpireTurnStats {
+                    empire_id: 2,
+                    annual_resources: r2,
+                    ..Default::default()
+                },
+            ],
+        };
+
+        // 9 consecutive turns at 10x is NOT enough
+        let nine: Vec<_> = (0..9).map(|i| mk_pt(2450 + i, 1000, 100)).collect();
+        assert_eq!(resource_dominance_winner(&nine), None);
+
+        // 10 consecutive turns at exact 10x triggers Empire 1 victory
+        let mut ten = nine;
+        ten.push(mk_pt(2459, 1000, 100));
+        assert_eq!(resource_dominance_winner(&ten), Some(1));
+
+        // 9.99x breaks the streak
+        let mut broken = ten.clone();
+        broken[5] = mk_pt(2455, 999, 100);
+        assert_eq!(resource_dominance_winner(&broken), None);
+
+        // Non-consecutive years do not trigger
+        let mut gapped = ten.clone();
+        gapped[9] = mk_pt(2461, 1000, 100);
+        assert_eq!(resource_dominance_winner(&gapped), None);
+
+        // 0 vs 0 does not trigger
+        let zeros: Vec<_> = (0..10).map(|i| mk_pt(2450 + i, 0, 0)).collect();
+        assert_eq!(resource_dominance_winner(&zeros), None);
+
+        // Empire 2 dominance works symmetrically (including opponent at 0 res)
+        let e2_dom: Vec<_> = (0..10).map(|i| mk_pt(2450 + i, 0, 500)).collect();
+        assert_eq!(resource_dominance_winner(&e2_dom), Some(2));
     }
 
     #[test]

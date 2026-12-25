@@ -656,7 +656,7 @@ async fn arena_ranked_abandon_demotes_updates_glicko_and_keeps_pair_locked() {
     assert_eq!(bot["rating_1v1"], 1500.0);
     assert_eq!(bot["rd_1v1"], 350.0);
 
-    // Start a full RANKED Silver run (no practice_pairs, default max_turns=220)
+    // Start a full RANKED Silver run (no practice_pairs, default max_turns=500)
     let (st, run) = send_json(
         &app,
         "POST",
@@ -889,7 +889,7 @@ async fn arena_ranked_abandon_half_pair_forfeit_gets_no_margin_bonus() {
             bot_category: "algorithmic",
             tier: arena_core::GauntletTier::Silver,
             ranked: true,
-            max_turns: 220,
+            max_turns: 500,
             games: &games,
         })
         .unwrap();
@@ -969,7 +969,7 @@ async fn arena_ranked_completion_updates_glicko_rating() {
             bot_category: "algorithmic",
             tier: arena_core::GauntletTier::Silver,
             ranked: true,
-            max_turns: 220,
+            max_turns: 500,
             games: &games,
         })
         .unwrap();
@@ -1398,7 +1398,7 @@ async fn stage2_worker_fencing_validation_calibration_league_and_version_rollout
         "POST",
         "/api/arena/v1/runs",
         Some(&tok),
-        Some(json!({ "bot_id": bot_a_id, "tier": "silver", "max_turns": 220 })),
+        Some(json!({ "bot_id": bot_a_id, "tier": "silver", "max_turns": 500 })),
     )
     .await;
     assert_eq!(st_gq, StatusCode::ACCEPTED);

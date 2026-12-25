@@ -7,7 +7,7 @@ pub const ARENA_PROTOCOL_VERSION: u32 = 1;
 pub const MAX_BOT_STATE_BYTES: usize = 64 * 1024;
 pub const MAX_ORDER_NAME_CHARS: usize = 48;
 pub const DEFAULT_TIME_BUDGET_MS: u32 = 200;
-pub const DEFAULT_MAX_ARENA_TURNS: u32 = 220;
+pub const DEFAULT_MAX_ARENA_TURNS: u32 = 500;
 pub const TURN_CHUNK_SIZE: usize = 10;
 pub const WASM_MAGIC_V1: [u8; 8] = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
 

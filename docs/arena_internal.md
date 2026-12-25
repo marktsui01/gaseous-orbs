@@ -101,7 +101,7 @@ Response `200` (`run_series`):
   "run_series": {
     "series_id": 77,
     "mode": "gauntlet_silver",
-    "max_turns": 220,
+    "max_turns": 500,
     "seat_a": { "kind": "wasm_v1", "bot_id": 51, "name": "OrbitMind", "prt": "It", "wasm_sha256": "9f…" },
     "games": [
       {

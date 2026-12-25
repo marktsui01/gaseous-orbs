@@ -17,7 +17,7 @@ fn print_usage() {
         "Usage:
   arena_worker --compile-only <in.wasm> <out.cwasm>
   arena_worker validate <bot.wasm> --prt <prt> [--turns 4] [--seed 42]
-  arena_worker local <bot.wasm> --prt <prt> [--tier silver] [--pairs N] [--max-turns 220] [--seed N] [--stderr]
+  arena_worker local <bot.wasm> --prt <prt> [--tier silver] [--pairs N] [--max-turns 500] [--seed N] [--stderr]
   arena_worker run [--server URL] [--secret SECRET] [--hmac-secret SECRET] [--worker-id ID] [--once] [--max-jobs N]"
     );
 }
@@ -96,7 +96,7 @@ fn main() {
             let pairs = flag_value(&args, "--pairs").and_then(|s| s.parse().ok());
             let max_turns: u32 = flag_value(&args, "--max-turns")
                 .and_then(|s| s.parse().ok())
-                .unwrap_or(220);
+                .unwrap_or(arena_core::DEFAULT_MAX_ARENA_TURNS);
             let seed = flag_value(&args, "--seed").and_then(|s| s.parse().ok());
             let stderr = args.iter().any(|a| a == "--stderr");
             let hmac_secret = env::var("ARENA_HMAC_SECRET")
