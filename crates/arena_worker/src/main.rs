@@ -126,14 +126,17 @@ fn main() {
                 eprintln!("ARENA_WORKER_SECRET (or --secret) is required");
                 std::process::exit(1);
             }
-            let hmac_secret = flag_value(&args, "--hmac-secret")
+            let (hmac_secret, hmac_source) = match flag_value(&args, "--hmac-secret")
                 .or_else(|| env::var("ARENA_HMAC_SECRET").ok())
-                .map(|s| s.into_bytes())
-                .unwrap_or_else(|| {
+                .filter(|s| !s.is_empty())
+            {
+                Some(s) => (s.into_bytes(), "configured"),
+                None => {
                     let mut buf = [0u8; 32];
                     OsRng.fill_bytes(&mut buf);
-                    buf.to_vec()
-                });
+                    (buf.to_vec(), "ephemeral")
+                }
+            };
             let worker_id = flag_value(&args, "--worker-id")
                 .or_else(|| env::var("FLY_MACHINE_ID").ok())
                 .unwrap_or_else(|| format!("worker_{}", std::process::id()));
@@ -141,6 +144,11 @@ fn main() {
             let max_jobs: usize = flag_value(&args, "--max-jobs")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(50);
+
+            eprintln!(
+                "Arena worker '{}' starting (server={}, max_jobs={}, once={}, hmac={})",
+                worker_id, server_url, max_jobs, once, hmac_source
+            );
 
             let client = WorkerClient::new(server_url, secret, worker_id);
             let mut processed = 0usize;

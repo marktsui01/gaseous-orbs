@@ -374,17 +374,37 @@ impl FlyWakeConfig {
     }
 
     pub fn from_env() -> Option<Self> {
-        let app = std::env::var("ARENA_FLY_WORKER_APP").ok()?;
-        let machine_id = std::env::var("ARENA_FLY_WORKER_MACHINE_ID").ok()?;
-        let api_token = std::env::var("ARENA_FLY_API_TOKEN").ok()?;
-        if app.trim().is_empty() || machine_id.trim().is_empty() || api_token.trim().is_empty() {
+        let app = std::env::var("ARENA_FLY_WORKER_APP").ok();
+        let machine_id = std::env::var("ARENA_FLY_WORKER_MACHINE_ID").ok();
+        let api_token = std::env::var("ARENA_FLY_API_TOKEN").ok();
+        let app_s = app.as_deref().map(str::trim).unwrap_or("");
+        let mid_s = machine_id.as_deref().map(str::trim).unwrap_or("");
+        let tok_s = api_token.as_deref().map(str::trim).unwrap_or("");
+        if app_s.is_empty() && mid_s.is_empty() && tok_s.is_empty() {
+            return None;
+        }
+        if app_s.is_empty() || mid_s.is_empty() || tok_s.is_empty() {
+            let mut missing = Vec::new();
+            if app_s.is_empty() {
+                missing.push("ARENA_FLY_WORKER_APP");
+            }
+            if mid_s.is_empty() {
+                missing.push("ARENA_FLY_WORKER_MACHINE_ID");
+            }
+            if tok_s.is_empty() {
+                missing.push("ARENA_FLY_API_TOKEN");
+            }
+            eprintln!(
+                "Arena Fly worker wake disabled: incomplete ARENA_FLY_* env vars (missing: {})",
+                missing.join(", ")
+            );
             return None;
         }
         let api_base = std::env::var("ARENA_FLY_API_BASE")
             .ok()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "https://api.machines.dev".to_string());
-        let cfg = Self::from_parts(&app, &machine_id, &api_token, &api_base, 30);
+        let cfg = Self::from_parts(app_s, mid_s, tok_s, &api_base, 30);
         if cfg.is_none() {
             eprintln!("Arena Fly worker wake disabled: invalid ARENA_FLY_* configuration");
         }
@@ -442,6 +462,22 @@ impl ArenaRunManager {
         let disable_rate_limit = std::env::var("STARS_ARENA_DISABLE_RATELIMIT")
             .ok()
             .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let fly_wake = FlyWakeConfig::from_env();
+        eprintln!(
+            "Arena Stage 2 config: internal_api={}, fly_wake={}",
+            if worker_secret.is_some() {
+                "enabled"
+            } else {
+                "disabled (ARENA_WORKER_SECRET unset)"
+            },
+            match &fly_wake {
+                Some(w) => format!(
+                    "enabled (app={}, machine={}, api_base={})",
+                    w.app, w.machine_id, w.api_base
+                ),
+                None => "disabled".to_string(),
+            }
+        );
         Self::with_config(
             db,
             ArenaRunManagerConfig {
@@ -450,7 +486,7 @@ impl ArenaRunManager {
                 worker_secret,
                 max_wasm_storage_bytes: wasm_mb.saturating_mul(1024 * 1024),
                 max_daily_worker_jobs,
-                fly_wake: FlyWakeConfig::from_env(),
+                fly_wake,
             },
         )
     }
@@ -538,6 +574,8 @@ impl ArenaRunManager {
             cfg.app,
             cfg.machine_id
         );
+        let app = cfg.app.clone();
+        let machine_id = cfg.machine_id.clone();
         let token = cfg.api_token.clone();
         let agent = agent.clone();
         let wake_state = self.wake_state.clone();
@@ -551,19 +589,28 @@ impl ArenaRunManager {
                 .set("Authorization", &format!("Bearer {}", token))
                 .call()
             {
-                Ok(_) => {
+                Ok(resp) => {
                     guard.succeeded = true;
+                    eprintln!(
+                        "Arena Fly worker wake succeeded: app={} machine={} HTTP {}",
+                        app,
+                        machine_id,
+                        resp.status()
+                    );
                 }
                 Err(ureq::Error::Status(code, _)) => {
                     eprintln!(
-                        "Arena Fly worker wake request failed (best-effort): HTTP {}",
-                        code
+                        "Arena Fly worker wake request failed (best-effort): app={} machine={} HTTP {}",
+                        app, machine_id, code
                     );
                 }
                 Err(ureq::Error::Transport(err)) => {
                     eprintln!(
-                        "Arena Fly worker wake request failed (best-effort): {}",
-                        err.kind()
+                        "Arena Fly worker wake request failed (best-effort): app={} machine={} {:?} ({})",
+                        app,
+                        machine_id,
+                        err.kind(),
+                        err.message().unwrap_or("")
                     );
                 }
             }
@@ -1346,6 +1393,10 @@ async fn upload_wasm_bot(
         .map_err(map_wasm_db_err)?;
 
     if bot.status == "pending_validation" {
+        eprintln!(
+            "Arena queued validation for bot #{} (raw_bytes={})",
+            bot.id, raw_size_bytes
+        );
         state.arena.maybe_wake_worker();
     }
     Ok((StatusCode::ACCEPTED, Json(bot)))
@@ -1429,6 +1480,10 @@ async fn upload_wasm_version(
         .map_err(map_wasm_db_err)?;
 
     if bot.status == "pending_validation" {
+        eprintln!(
+            "Arena queued validation for bot #{} new version (parent={}, raw_bytes={})",
+            bot.id, bot_id, raw_size_bytes
+        );
         state.arena.maybe_wake_worker();
     }
     Ok((StatusCode::ACCEPTED, Json(bot)))
@@ -1748,6 +1803,14 @@ async fn start_run(
                 ),
                 _ => ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e),
             })?;
+        eprintln!(
+            "Arena queued worker Gauntlet series #{} for bot #{} (tier={}, games={}, max_turns={})",
+            series_id,
+            bot.id,
+            tier.as_str(),
+            total_games,
+            max_turns
+        );
         state.arena.maybe_wake_worker();
         return Ok((
             StatusCode::ACCEPTED,
@@ -2829,8 +2892,17 @@ async fn worker_claim_job(
         .claim_next_job(&worker_id)
         .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
     match job {
-        Some(payload) => Ok((StatusCode::OK, Json(payload)).into_response()),
-        None => Ok(StatusCode::NO_CONTENT.into_response()),
+        Some(payload) => {
+            eprintln!(
+                "Arena worker '{}' claimed job #{} (kind={}, attempt={})",
+                worker_id, payload.job_id, payload.kind, payload.attempt
+            );
+            Ok((StatusCode::OK, Json(payload)).into_response())
+        }
+        None => {
+            eprintln!("Arena worker '{}' polled jobs/claim: queue empty (204)", worker_id);
+            Ok(StatusCode::NO_CONTENT.into_response())
+        }
     }
 }
 
@@ -2902,13 +2974,17 @@ async fn worker_submit_validation(
     Path(job_id): Path<i64>,
     Json(req): Json<SubmitValidationRequest>,
 ) -> Result<Json<ArenaBotRow>, ArenaApiError> {
-    let _worker_id = require_worker_auth(&state, &headers)?;
+    let worker_id = require_worker_auth(&state, &headers)?;
     let lease_token = require_lease_token(&headers)?;
     let bot = state
         .arena
         .db
         .submit_validation(job_id, &lease_token, &req)
         .map_err(ArenaApiError::from_worker_db_err)?;
+    eprintln!(
+        "Arena worker '{}' submitted validation for job #{} (bot #{} -> {}, outcome={}, reject={:?})",
+        worker_id, job_id, bot.id, bot.status, req.outcome, req.reject_code
+    );
     if state.arena.db.has_pending_worker_jobs() {
         state.arena.maybe_wake_worker();
     }
@@ -2979,13 +3055,17 @@ async fn worker_submit_game_result(
     Path((job_id, game_index)): Path<(i64, usize)>,
     Json(req): Json<SubmitGameResultRequest>,
 ) -> Result<Json<ArenaSeriesSummaryRow>, ArenaApiError> {
-    let _worker_id = require_worker_auth(&state, &headers)?;
+    let worker_id = require_worker_auth(&state, &headers)?;
     let lease_token = require_lease_token(&headers)?;
     let summary = state
         .arena
         .db
         .submit_worker_game_result(job_id, &lease_token, game_index, &req)
         .map_err(ArenaApiError::from_worker_db_err)?;
+    eprintln!(
+        "Arena worker '{}' submitted game {} for job #{} (series #{}, winner={:?}, year={}, forfeited={})",
+        worker_id, game_index, job_id, summary.id, req.winner_empire, req.final_year, req.forfeited
+    );
     Ok(Json(summary))
 }
 
@@ -2994,13 +3074,17 @@ async fn worker_complete_job(
     headers: HeaderMap,
     Path(job_id): Path<i64>,
 ) -> Result<Json<ArenaSeriesSummaryRow>, ArenaApiError> {
-    let _worker_id = require_worker_auth(&state, &headers)?;
+    let worker_id = require_worker_auth(&state, &headers)?;
     let lease_token = require_lease_token(&headers)?;
     let summary = state
         .arena
         .db
         .complete_worker_job(job_id, &lease_token, state.arena.max_daily_worker_jobs)
         .map_err(ArenaApiError::from_worker_db_err)?;
+    eprintln!(
+        "Arena worker '{}' completed job #{} (series #{} -> {})",
+        worker_id, job_id, summary.id, summary.status
+    );
     if let Err(err) = state.arena.prune_chunks_async().await {
         eprintln!("Arena chunk pruning failed after worker job #{}: {}", job_id, err);
     }
@@ -3021,12 +3105,16 @@ async fn worker_fail_job(
     Path(job_id): Path<i64>,
     Json(req): Json<FailJobRequest>,
 ) -> Result<Json<FailJobResponse>, ArenaApiError> {
-    let _worker_id = require_worker_auth(&state, &headers)?;
+    let worker_id = require_worker_auth(&state, &headers)?;
     let lease_token = require_lease_token(&headers)?;
     let status = state
         .arena
         .db
         .fail_worker_job(job_id, &lease_token, req.code, req.retryable)
         .map_err(ArenaApiError::from_worker_db_err)?;
+    eprintln!(
+        "Arena worker '{}' failed job #{} (code={:?}, retryable={} -> {})",
+        worker_id, job_id, req.code, req.retryable, status
+    );
     Ok(Json(FailJobResponse { status }))
 }

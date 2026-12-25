@@ -548,9 +548,21 @@ fn execute_validate_job(
     };
     let actual_sha = sha256_hex(&wasm_bytes);
     if !actual_sha.eq_ignore_ascii_case(&payload.wasm_sha256) {
+        eprintln!(
+            "Job #{} bot #{} wasm sha256 mismatch (expected {}, got {})",
+            job_id, payload.bot_id, payload.wasm_sha256, actual_sha
+        );
         let _ = client.fail_job(job_id, lease_token, WorkerFailCode::WasmHashMismatch, false);
         return;
     }
+    eprintln!(
+        "Job #{} fetched bot #{} wasm ({} bytes); running {}-turn smoke validation (prt={})",
+        job_id,
+        payload.bot_id,
+        wasm_bytes.len(),
+        payload.smoke_turns,
+        payload.prt
+    );
     let wasm_path = tmp.path().join("bot.wasm");
     if let Err(e) = std::fs::write(&wasm_path, &wasm_bytes) {
         eprintln!("Job #{} write wasm failed: {}", job_id, e);
@@ -569,6 +581,7 @@ fn execute_validate_job(
     ) {
         Ok(r) => r,
         Err(code) => {
+            eprintln!("Job #{} validation infrastructure error: {:?}", job_id, code);
             if !cancelled.load(Ordering::Relaxed) {
                 let _ = client.fail_job(job_id, lease_token, code, true);
             }
@@ -578,8 +591,21 @@ fn execute_validate_job(
     if cancelled.load(Ordering::Relaxed) {
         return;
     }
+    eprintln!(
+        "Job #{} validated bot #{} (outcome={}, reject={:?}, turns={}, max_fuel={}, peak_mem_bytes={}, cwasm_bytes={})",
+        job_id,
+        payload.bot_id,
+        req.outcome,
+        req.reject_code,
+        req.report.turns_run,
+        req.report.max_fuel_used,
+        req.report.peak_memory_bytes,
+        req.report.compiled_size_bytes
+    );
     if let Err(e) = client.submit_validation(job_id, lease_token, &req) {
         eprintln!("Job #{} submit_validation failed: {}", job_id, e);
+    } else {
+        eprintln!("Job #{} validation submitted successfully.", job_id);
     }
 }
 
@@ -631,6 +657,16 @@ fn execute_series_job(
         let _ = client.fail_job(job_id, lease_token, WorkerFailCode::WorkerInternalError, true);
         return;
     };
+
+    eprintln!(
+        "Job #{} starting series #{} (mode={}, games={}, already_done={}, max_turns={})",
+        job_id,
+        payload.series_id,
+        payload.mode,
+        payload.games.len(),
+        payload.completed_game_indices.len(),
+        payload.max_turns
+    );
 
     // Download & compile each unique wasm_v1 bot once for the series.
     let mut modules: HashMap<i64, wasmtime::Module> = HashMap::new();
@@ -927,10 +963,25 @@ fn execute_series_job(
             let _ = client.fail_job(job_id, lease_token, WorkerFailCode::WorkerInternalError, true);
             return;
         }
+        eprintln!(
+            "Job #{} finished game {}/{} (series #{}, winner={:?}, year={}, forfeited={})",
+            job_id,
+            game.game_index + 1,
+            payload.games.len(),
+            payload.series_id,
+            winner,
+            u.year,
+            forfeited
+        );
     }
 
     if let Err(err) = client.complete_job(job_id, lease_token) {
         eprintln!("Job #{} complete_job failed: {}", job_id, err);
+    } else {
+        eprintln!(
+            "Job #{} completed series #{} successfully.",
+            job_id, payload.series_id
+        );
     }
 }
 

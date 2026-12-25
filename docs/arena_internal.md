@@ -246,10 +246,81 @@ Key M4 `arena.db` changes (clean forward schema, no legacy shims):
 | `STARS_ARENA_DB_PATH` | Web | `arena.db` path (default: sibling of `STARS_DB_PATH`). *(Existing)* |
 | `STARS_ARENA_REPLAY_BUDGET_MB` | Web | Replay chunk pruning budget (default `250`). *(Existing)* |
 | `ARENA_WORKER_SECRET` | Web + Worker | Internal API bearer secret (`>= 32` random bytes). Unset disables Stage 2 routes (`404`). |
-| `ARENA_HMAC_SECRET` | Worker | Secret seeding per-turn WASI `random_get`. |
-| `ARENA_SERVER_URL` | Worker | Web server base URL (e.g. `http://gaseous-orbs.internal:8080` on Fly). |
+| `ARENA_HMAC_SECRET` | Worker | *(Optional)* Secret seeding per-turn WASI `random_get`. When omitted during `arena_worker run`, a fresh random 32-byte key is generated per boot via `OsRng`. |
+| `ARENA_SERVER_URL` | Worker | Web server base URL (`https://gaseous-orbs.fly.dev` on Fly so HTTPS wakes suspended web machines and works with IPv4 `0.0.0.0:8080`). |
 | `ARENA_FLY_WORKER_APP`, `ARENA_FLY_WORKER_MACHINE_ID`, `ARENA_FLY_API_TOKEN` | Web | Best-effort Fly Machines wake (`POST /v1/apps/<app>/machines/<id>/start`, debounced 30 s). Unset = no-op for local dev. |
 | `ARENA_MAX_DAILY_WORKER_JOBS` | Web | Global rolling 24 h cap on queued worker jobs (default `200`). |
 | `ARENA_MAX_WASM_STORAGE_MB` | Web | Global cap on stored `wasm_blob_zst` bytes (default `128`). |
 
-Worker Fly machine (`fly.worker.toml` + `Dockerfile.worker`): `shared-cpu-1x`, `512 MiB`–`1 GiB` RAM, no HTTP services or public ports, no mounted volume, restart policy `no` (exits cleanly once `POST /jobs/claim` returns `204` or after max batch size).
+Worker Fly machine (`fly.worker.toml` + `Dockerfile.worker`): `shared-cpu-1x`, `1 GiB` RAM, no HTTP services or public ports, no mounted volume, `[[restart]] policy = "never"` (exits cleanly once `POST /jobs/claim` returns `204` or after max batch size of 50 jobs).
+
+### 5.1 First-Time Provisioning (`gaseous-orbs-worker`)
+
+The web server (`gaseous-orbs`, `fly.toml`) automatically opens `/data/arena.db` next to `STARS_DB_PATH=/data/stars.db` on the existing `orbs_data` volume. Internal worker routes stay disabled (`404`) until `ARENA_WORKER_SECRET` is set. Run **Part A** and **Part B** in the same terminal session so `$ARENA_WORKER_SECRET` stays set in your shell until `unset`.
+
+**Part A — Deploy web app, create worker app, and get worker Machine ID + deploy token:**
+```bash
+# 1. Optional safety snapshot + deploy updated web server
+fly volumes list -a gaseous-orbs
+fly volumes snapshots create -a gaseous-orbs <YOUR_VOLUME_ID>
+fly deploy --ha=false
+
+# 2. Generate high-entropy bearer secret in your local shell (persisted in Fly secrets; no need to save locally)
+export ARENA_WORKER_SECRET="$(openssl rand -hex 32)"
+
+# 3. Create the worker app (use `fly apps create`, not `fly launch`, to keep fly.worker.toml)
+fly apps create gaseous-orbs-worker
+
+# Stage secrets before the first deploy so the initial boot can read them
+# (ARENA_HMAC_SECRET is optional on Fly: arena_worker generates a fresh OsRng key per boot)
+fly secrets set --stage -a gaseous-orbs-worker \
+  ARENA_WORKER_SECRET="$ARENA_WORKER_SECRET" \
+  ARENA_SERVER_URL="https://gaseous-orbs.fly.dev"
+
+# 4. Deploy a single ephemeral worker machine
+fly deploy -c fly.worker.toml --ha=false
+
+# Grab the newly created worker Machine ID and a worker-app-scoped Fly deploy token
+fly machines list -a gaseous-orbs-worker
+fly tokens create deploy -a gaseous-orbs-worker
+```
+
+**Part B — Wire the worker Machine ID and scoped token into `gaseous-orbs`:**
+```bash
+# 5. Replace <WORKER_MACHINE_ID> and <SCOPED_DEPLOY_TOKEN> with the outputs from Part A
+fly secrets set -a gaseous-orbs \
+  ARENA_WORKER_SECRET="$ARENA_WORKER_SECRET" \
+  ARENA_FLY_WORKER_APP="gaseous-orbs-worker" \
+  ARENA_FLY_WORKER_MACHINE_ID="<WORKER_MACHINE_ID>" \
+  ARENA_FLY_API_TOKEN="<SCOPED_DEPLOY_TOKEN>"
+
+# Clean up local shell variable
+unset ARENA_WORKER_SECRET
+```
+
+**Why `https://gaseous-orbs.fly.dev` instead of `http://gaseous-orbs.internal:8080`?**
+- `fly.toml` uses `auto_stop_machines = "suspend"` with `min_machines_running = 0`, and Fly removes suspended machines from `.internal` DNS (`No address associated with hostname`).
+- Fly's `.internal` 6PN network is IPv6-only (`fdaa:...`), while `Dockerfile` binds `STARS_ADDR=0.0.0.0:8080` (IPv4-only). Using `https://gaseous-orbs.fly.dev` encrypts traffic with TLS over the Fly proxy and automatically wakes `gaseous-orbs` whenever suspended.
+
+**Smoke tests after provisioning:**
+```bash
+# Should return 401 Unauthorized (not 404)
+curl -i -X POST https://gaseous-orbs.fly.dev/api/arena/internal/v1/jobs/claim
+
+# Start the worker once and confirm it connects and exits cleanly on an empty queue
+fly machine start <WORKER_MACHINE_ID> -a gaseous-orbs-worker
+fly logs -a gaseous-orbs-worker --no-tail
+# Expected: "Queue empty after 0 job(s); exiting cleanly."
+```
+
+### 5.2 Routine Redeploys (Web vs. Worker)
+
+`gaseous-orbs` (`fly.toml` + `Dockerfile`) and `gaseous-orbs-worker` (`fly.worker.toml` + `Dockerfile.worker`) are **two separate Fly apps** so untrusted WASM never runs on the web VM. Running `fly deploy --ha=false` alone only updates the web server.
+
+| What Changed | Command(s) to Run |
+| :--- | :--- |
+| Web UI / HTTP API / auth / DB only (`web/`, `crates/server/`) | `fly deploy --ha=false` |
+| Worker / WASM sandbox only (`crates/arena_worker/`, `Dockerfile.worker`, `fly.worker.toml`) | `fly deploy -c fly.worker.toml --ha=false` |
+| Shared engine, AI, or Arena protocol (`crates/sim_core/`, `crates/sim_ai/`, `crates/arena_core/`) | **Both:** `fly deploy --ha=false && fly deploy -c fly.worker.toml --ha=false` |
+
+Normal redeploys reuse the existing worker Machine ID, so you only need to update `ARENA_FLY_WORKER_MACHINE_ID` on `gaseous-orbs` if you destroy and recreate the worker machine.
