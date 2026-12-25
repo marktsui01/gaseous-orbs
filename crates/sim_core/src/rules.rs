@@ -5006,14 +5006,14 @@ pub fn race_preset(prt: Prt) -> RaceConfig {
     match prt {
         Prt::He => {
             r.name = "Hyper-Expansionist".to_string();
-            r.lrts.extend([Lrt::Ife, Lrt::Obrm, Lrt::Nas]);
-            r.grav = crate::state::HabRange::new(13, 87);
-            r.temp = crate::state::HabRange::new(13, 87);
-            r.rad = crate::state::HabRange::new(13, 87);
+            r.lrts.extend([Lrt::Ife, Lrt::Obrm, Lrt::Lsp]);
+            r.grav = crate::state::HabRange::new(14, 86);
+            r.temp = crate::state::HabRange::new(14, 86);
+            r.rad = crate::state::HabRange::new(14, 86);
             r.growth_rate = 17;
             r.factory_cost = 9;
             r.factory_operable = 12;
-            r.mine_output = 12;
+            r.mine_output = 11;
         }
         Prt::Ss => {
             r.name = "Super-Stealth".to_string();
