@@ -1793,7 +1793,7 @@ pub fn plan_colonies_t1_with_index(
             if skip_for_mines {
                 // Keep manual empty so zero-mineral AutoMine breaks mineral starvation first.
             } else if is_ar_col
-                && planet_miner_id.is_some_and(&ship_minerals_ok)
+                && planet_miner_id.is_some_and(ship_minerals_ok)
                 && ar_yard_ready
                 && ar_heavy_miner_yard_ok
                 && queued_miners < miner_concurrent_cap
