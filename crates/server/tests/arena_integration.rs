@@ -27,7 +27,20 @@ fn test_app(replay_budget_bytes: u64, disable_rate_limit: bool) -> (axum::Router
 fn full_app() -> (axum::Router, Arc<ArenaDb>) {
     let db = Arc::new(Db::open(":memory:").expect("stars memory db"));
     let arena_db = Arc::new(ArenaDb::open_in_memory().expect("arena memory db"));
-    let app = build_router_with_arena(db, arena_db.clone(), "../../web");
+    let arena_mgr = Arc::new(server::arena_api::ArenaRunManager::with_options(
+        arena_db.clone(),
+        250 * 1024 * 1024,
+        true,
+    ));
+    let state = server::api::AppState {
+        db,
+        arena: arena_mgr,
+        game_locks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+    };
+    let app = axum::Router::new()
+        .route("/api/auth/register", axum::routing::post(register_shim))
+        .merge(server::arena_api::arena_router())
+        .with_state(state);
     (app, arena_db)
 }
 
@@ -3212,4 +3225,31 @@ async fn stage2_can_upload_version_respects_hidden_retired_latest_version() {
     let r_v2 = bots_with_ret.iter().find(|b| b["id"] == v2_id).unwrap();
     assert_eq!(r_v1["can_upload_version"], false);
     assert_eq!(r_v2["can_upload_version"], true);
+}
+
+#[tokio::test]
+async fn arena_rate_limiter_enforces_burst_cap() {
+    let db = Arc::new(Db::open(":memory:").expect("stars memory db"));
+    let arena_db = Arc::new(ArenaDb::open_in_memory().expect("arena memory db"));
+    let app = build_router_with_arena(db, arena_db, "../../web");
+    let tok = register_user(&app, "rl_burst_user").await;
+
+    let mut saw_429 = false;
+    for _ in 0..25 {
+        let (st, v) = send_json(
+            &app,
+            "POST",
+            "/api/arena/v1/bots",
+            Some(&tok),
+            Some(json!({ "name": "x", "prt": "Joat", "category": "algorithmic" })),
+        )
+        .await;
+        if st == StatusCode::TOO_MANY_REQUESTS {
+            assert_eq!(v["code"], "RATE_LIMITED");
+            saw_429 = true;
+            break;
+        }
+        assert_eq!(st, StatusCode::BAD_REQUEST, "unexpected status {}: {}", st, v);
+    }
+    assert!(saw_429, "expected RATE_LIMITED (429) once 20-token burst is exhausted");
 }
