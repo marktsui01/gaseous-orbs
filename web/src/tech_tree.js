@@ -1,9 +1,12 @@
 import {
   buildOmniscientFocusedGameState,
   componentStatsSummary,
+  componentTechMeets,
   effectiveNextResearch,
   escHtml,
   estimatedResearchRpYr,
+  isComponentUnlockedForEmpire,
+  isMysteryTraderComponent,
   traitReqLabels,
   traitReqStatus,
 } from "./api.js";
@@ -27,11 +30,92 @@ function reqEntries(reqTech) {
   return out;
 }
 
-function techMeets(empTech, reqTech) {
-  for (const f of TECH_FIELDS) {
-    if ((empTech?.[f.toLowerCase()] || 0) < (reqTech?.[f.toLowerCase()] || 0)) return false;
+export function buildTechTreeItems(emp, cat, { mtEnabled = false } = {}) {
+  const items = [];
+  for (const h of cat?.hulls || []) {
+    const req = {
+      energy: 0,
+      weapons: 0,
+      propulsion: 0,
+      construction: h.req_construction || 0,
+      electronics: 0,
+      biotechnology: 0,
+    };
+    const dockTxt =
+      h.dock_capacity === 0
+        ? "No Dock"
+        : h.dock_capacity != null
+          ? `${h.dock_capacity}kT Dock`
+          : "Unlim Dock";
+    const tr = cat.hull_traits?.[h.id];
+    const trStatus = traitReqStatus(tr, emp.race);
+    const trTags = traitReqLabels(tr);
+    items.push({
+      id: h.id,
+      category: "Hull",
+      name: h.name,
+      summary: h.is_starbase
+        ? `Starbase • ${dockTxt} • Armor ${h.base_armor} • Init ${h.base_initiative}`
+        : `Mass ${h.base_mass}kT • Armor ${h.base_armor} • Init ${h.base_initiative} • Cargo ${h.cargo_capacity}kT`,
+      cost: h.cost,
+      req,
+      isMysteryTrader: false,
+      unlocked: componentTechMeets(emp.tech, req) && trStatus.allowed,
+      traitStatus: trStatus,
+      traitTags: trTags,
+    });
   }
-  return true;
+  for (const c of cat?.components || []) {
+    const isMt = isMysteryTraderComponent(cat, c.id);
+    const mtUnlocked = isMt && isComponentUnlockedForEmpire(cat, emp, c);
+    if (isMt && !mtEnabled && !mtUnlocked) {
+      continue;
+    }
+    const tr = cat.component_traits?.[c.id];
+    const trStatus = traitReqStatus(tr, emp.race);
+    const trTags = traitReqLabels(tr);
+    items.push({
+      id: c.id,
+      category: "Part",
+      name: c.name,
+      summary: componentStatsSummary(c),
+      cost: c.cost,
+      req: isMt ? null : c.req_tech,
+      isMysteryTrader: isMt,
+      unlocked: isComponentUnlockedForEmpire(cat, emp, c) && trStatus.allowed,
+      traitStatus: trStatus,
+      traitTags: trTags,
+    });
+  }
+  return items;
+}
+
+export function filterAndSortTechTreeItems(items, { filterField = "All", hideRaceGated = false } = {}) {
+  return (items || [])
+    .filter((it) => {
+      if (hideRaceGated && !it.traitStatus?.allowed) return false;
+      if (filterField === "All") return true;
+      if (filterField === "Mystery Trader") return Boolean(it.isMysteryTrader);
+      if (it.isMysteryTrader) return false;
+      const reqs = reqEntries(it.req);
+      if (filterField === "Base") return reqs.length === 0;
+      return reqs.some((r) => r.field === filterField);
+    })
+    .sort((a, b) => {
+      const bucket = (it) =>
+        it.unlocked
+          ? 1
+          : !it.traitStatus?.allowed
+            ? 3
+            : it.isMysteryTrader
+              ? 2
+              : 0;
+      const bDiff = bucket(a) - bucket(b);
+      if (bDiff !== 0) return bDiff;
+      const maxA = Math.max(0, ...reqEntries(a.req).map((r) => r.level));
+      const maxB = Math.max(0, ...reqEntries(b.req).map((r) => r.level));
+      return maxA - maxB || a.name.localeCompare(b.name);
+    });
 }
 
 export class TechTreeController {
@@ -128,74 +212,21 @@ export class TechTreeController {
     }).join("");
 
     // Group hulls & components into unlockable items
-    const items = [];
-    for (const h of cat.hulls || []) {
-      const req = {
-        energy: 0,
-        weapons: 0,
-        propulsion: 0,
-        construction: h.req_construction || 0,
-        electronics: 0,
-        biotechnology: 0,
-      };
-      const dockTxt =
-        h.dock_capacity === 0
-          ? "No Dock"
-          : h.dock_capacity != null
-            ? `${h.dock_capacity}kT Dock`
-            : "Unlim Dock";
-      const tr = cat.hull_traits?.[h.id];
-      const trStatus = traitReqStatus(tr, emp.race);
-      const trTags = traitReqLabels(tr);
-      items.push({
-        category: "Hull",
-        name: h.name,
-        summary: h.is_starbase
-          ? `Starbase • ${dockTxt} • Armor ${h.base_armor} • Init ${h.base_initiative}`
-          : `Mass ${h.base_mass}kT • Armor ${h.base_armor} • Init ${h.base_initiative} • Cargo ${h.cargo_capacity}kT`,
-        cost: h.cost,
-        req,
-        unlocked: techMeets(emp.tech, req) && trStatus.allowed,
-        traitStatus: trStatus,
-        traitTags: trTags,
-      });
-    }
-    for (const c of cat.components || []) {
-      const tr = cat.component_traits?.[c.id];
-      const trStatus = traitReqStatus(tr, emp.race);
-      const trTags = traitReqLabels(tr);
-      items.push({
-        category: "Part",
-        name: c.name,
-        summary: componentStatsSummary(c),
-        cost: c.cost,
-        req: c.req_tech,
-        unlocked: techMeets(emp.tech, c.req_tech) && trStatus.allowed,
-        traitStatus: trStatus,
-        traitTags: trTags,
-      });
+    const mtEnabled = Boolean(gs.view?.enable_mystery_trader);
+    const items = buildTechTreeItems(emp, cat, { mtEnabled });
+    const showMtFilter = mtEnabled || items.some((it) => it.isMysteryTrader);
+    if (!showMtFilter && this.filterField === "Mystery Trader") {
+      this.filterField = "All";
     }
 
-    const filtered = items
-      .filter((it) => {
-        if (this.hideRaceGated && !it.traitStatus?.allowed) return false;
-        if (this.filterField === "All") return true;
-        const reqs = reqEntries(it.req);
-        if (this.filterField === "Base") return reqs.length === 0;
-        return reqs.some((r) => r.field === this.filterField);
-      })
-      .sort((a, b) => {
-        const bucket = (it) => (it.unlocked ? 1 : it.traitStatus?.allowed ? 0 : 2);
-        const bDiff = bucket(a) - bucket(b);
-        if (bDiff !== 0) return bDiff;
-        const maxA = Math.max(0, ...reqEntries(a.req).map((r) => r.level));
-        const maxB = Math.max(0, ...reqEntries(b.req).map((r) => r.level));
-        return maxA - maxB || a.name.localeCompare(b.name);
-      });
+    const filtered = filterAndSortTechTreeItems(items, {
+      filterField: this.filterField,
+      hideRaceGated: this.hideRaceGated,
+    });
 
     const treeCardsHtml = filtered
       .map((it) => {
-        const reqs = reqEntries(it.req);
+        const reqs = it.isMysteryTrader ? [] : reqEntries(it.req);
         const reqStr = reqs.length
           ? reqs.map((r) => `${r.field.slice(0, 3)} ${r.level}`).join(" + ")
           : "Base (L0)";
@@ -203,29 +234,35 @@ export class TechTreeController {
           .filter((r) => (emp.tech[r.field.toLowerCase()] || 0) < r.level)
           .sort((a, b) => (b.level - (emp.tech[b.field.toLowerCase()] || 0)) - (a.level - (emp.tech[a.field.toLowerCase()] || 0)));
         const targetField = missing[0]?.field || null;
+        const mtBadge = it.isMysteryTrader ? `<span class="badge">Mystery Trader</span>` : "";
         const traitBadge = !it.traitStatus?.allowed
           ? `<span class="badge badge-danger">${escHtml(it.traitStatus.reason)}</span>`
           : it.traitTags?.length
             ? `<span class="badge">${escHtml(it.traitTags.join(" "))}</span>`
             : "";
+        const reqMetaHtml = it.isMysteryTrader
+          ? `Unlock: Mystery Trader trade`
+          : `Req: ${escHtml(reqStr)}`;
         return `<div class="tech-card ${it.unlocked ? "unlocked" : ""}">
           <div class="row-between">
-            <strong><span class="muted">[${it.category}]</span> ${escHtml(it.name)} ${traitBadge}</strong>
+            <strong><span class="muted">[${it.category}]</span> ${escHtml(it.name)} ${mtBadge} ${traitBadge}</strong>
             ${
               it.unlocked
                 ? `<span class="badge badge-ok">Unlocked</span>`
                 : !it.traitStatus?.allowed
                   ? `<span class="badge">Race Gated</span>`
-                  : `<button class="btn btn-sm btn-primary" data-target-field="${targetField}">Target ${targetField.slice(0, 4)}</button>`
+                  : it.isMysteryTrader
+                    ? `<span class="badge">MT Trade Only</span>`
+                    : `<button class="btn btn-sm btn-primary" data-target-field="${targetField}">Target ${targetField.slice(0, 4)}</button>`
             }
           </div>
           <div style="font-size:12.5px;">${escHtml(it.summary)}</div>
-          <div class="mono muted" style="font-size:12.5px;">Req: ${escHtml(reqStr)} • R:${it.cost.resources} I:${it.cost.minerals.ironium} B:${it.cost.minerals.boranium} G:${it.cost.minerals.germanium}</div>
+          <div class="mono muted" style="font-size:12.5px;">${reqMetaHtml} • R:${it.cost.resources} I:${it.cost.minerals.ironium} B:${it.cost.minerals.boranium} G:${it.cost.minerals.germanium}</div>
         </div>`;
       })
       .join("");
 
-    const filterBtns = ["All", "Base", ...TECH_FIELDS]
+    const filterBtns = ["All", "Base", ...TECH_FIELDS, ...(showMtFilter ? ["Mystery Trader"] : [])]
       .map(
         (f) =>
           `<button class="quick-chip ${this.filterField === f ? "active" : ""}" data-tree-filter="${f}">${f}</button>`

@@ -133,6 +133,8 @@ async function main() {
     fleetScannerCombinedRanges,
     formatGravTick,
     formatRadTick,
+    isComponentUnlockedForEmpire,
+    isMysteryTraderComponent,
     formatScannedFleetMotion,
     formatTempTick,
     hasQueuePartialProgress,
@@ -2780,6 +2782,105 @@ async function main() {
       const catJson = await catRes.json();
       assert(Array.isArray(catJson.mystery_trader_components), "catalog must list mystery_trader_components");
       assert.equal(catJson.mystery_trader_components.length, 5);
+      const techTreeMod = await import(pathToFileURL(path.join(ROOT, "web", "src", "tech_tree.js")).href);
+      const { buildTechTreeItems, filterAndSortTechTreeItems } = techTreeMod;
+      const maxTech = {
+        energy: 26,
+        weapons: 26,
+        propulsion: 26,
+        construction: 26,
+        electronics: 26,
+        biotechnology: 26,
+      };
+      const zeroTech = {
+        energy: 0,
+        weapons: 0,
+        propulsion: 0,
+        construction: 0,
+        electronics: 0,
+        biotechnology: 0,
+      };
+      const baseRace = { prt: "Joat", lrts: [] };
+      const langston = catJson.components.find((c) => c.id === "LangstonShell");
+      assert(langston, "catalog must include LangstonShell");
+      assert.equal(isMysteryTraderComponent(catJson, "LangstonShell"), true);
+      assert.equal(
+        isComponentUnlockedForEmpire(catJson, { tech: maxTech, unlocked_mt_parts: [] }, langston),
+        false,
+        "Mystery Trader parts must stay locked at max tech until traded"
+      );
+      assert.equal(
+        isComponentUnlockedForEmpire(catJson, { tech: zeroTech, unlocked_mt_parts: ["LangstonShell"] }, langston),
+        true,
+        "Mystery Trader parts unlock immediately once granted by trade"
+      );
+
+      // Tech Tree hides MT parts when disabled and never treats them as researchable
+      const ttDisabled = buildTechTreeItems(
+        { tech: maxTech, race: baseRace, unlocked_mt_parts: [] },
+        catJson,
+        { mtEnabled: false }
+      );
+      assert.equal(
+        ttDisabled.filter((it) => it.isMysteryTrader).length,
+        0,
+        "Tech tree must hide locked MT parts when Mystery Trader is disabled"
+      );
+      const ttEnabledMax = buildTechTreeItems(
+        { tech: maxTech, race: baseRace, unlocked_mt_parts: [] },
+        catJson,
+        { mtEnabled: true }
+      );
+      const mtItemsMax = ttEnabledMax.filter((it) => it.isMysteryTrader);
+      assert.equal(mtItemsMax.length, 5, "Tech tree shows all 5 MT parts when Mystery Trader is enabled");
+      assert(
+        mtItemsMax.every((it) => !it.unlocked && it.req === null),
+        "Un-traded MT parts must stay locked and non-researchable even at Tech 26"
+      );
+      for (const f of ["Base", "Energy", "Weapons", "Propulsion", "Construction", "Electronics", "Biotechnology"]) {
+        const byField = filterAndSortTechTreeItems(ttEnabledMax, { filterField: f });
+        assert(
+          byField.every((it) => !it.isMysteryTrader),
+          `MT parts must not appear under research filter ${f}`
+        );
+      }
+      assert.equal(
+        filterAndSortTechTreeItems(ttEnabledMax, { filterField: "Mystery Trader" }).length,
+        5,
+        "Mystery Trader filter must show all 5 MT parts"
+      );
+      const ttTradedZero = buildTechTreeItems(
+        { tech: zeroTech, race: baseRace, unlocked_mt_parts: ["LangstonShell"] },
+        catJson,
+        { mtEnabled: false }
+      );
+      const tradedLangston = ttTradedZero.find((it) => it.id === "LangstonShell");
+      assert(tradedLangston && tradedLangston.unlocked === true && tradedLangston.isMysteryTrader === true);
+
+      // Superseded component filter must not treat locked MT parts as usable
+      const lockedMtSup = computeSupersededComponentIds(
+        [
+          { id: "RoboMiniMiner", mass: 240, req_tech: { construction: 2, electronics: 1 }, allowed_slots: ["Mining", "Mechanical", "General"], kind: { Miner: { mining_rate: 4 } } },
+          { id: "AlienMiner", mass: 20, req_tech: { construction: 10, biotechnology: 10 }, allowed_slots: ["Mining", "Mechanical", "General"], kind: { Miner: { mining_rate: 10 } } },
+        ],
+        maxTech,
+        baseRace,
+        {},
+        { mysteryTraderComponents: ["AlienMiner"], unlockedMtParts: [] }
+      );
+      assert.equal(lockedMtSup.has("RoboMiniMiner"), false, "Locked MT AlienMiner must not supersede RoboMiniMiner");
+      const unlockedMtSup = computeSupersededComponentIds(
+        [
+          { id: "RoboMiniMiner", mass: 240, req_tech: { construction: 2, electronics: 1 }, allowed_slots: ["Mining", "Mechanical", "General"], kind: { Miner: { mining_rate: 4 } } },
+          { id: "AlienMiner", mass: 20, req_tech: { construction: 10, biotechnology: 10 }, allowed_slots: ["Mining", "Mechanical", "General"], kind: { Miner: { mining_rate: 10 } } },
+        ],
+        { energy: 0, weapons: 0, propulsion: 0, construction: 2, electronics: 1, biotechnology: 0 },
+        baseRace,
+        {},
+        { mysteryTraderComponents: ["AlienMiner"], unlockedMtParts: ["AlienMiner"] }
+      );
+      assert.equal(unlockedMtSup.has("RoboMiniMiner"), true, "Unlocked MT AlienMiner should supersede RoboMiniMiner");
+
       const whStatus = describeFleetMapStatus(afterHold, {
         ...holdFlAfter,
         waypoints: [{ x: holdFlAfter.x, y: holdFlAfter.y, warp: 5, task: "Wormhole" }],

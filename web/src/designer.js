@@ -4,9 +4,10 @@ import {
   buildOmniscientFocusedGameState,
   cloakPctFromPoints,
   componentStatsSummary,
-  componentTechMeets,
   computeSupersededComponentIds,
   escHtml,
+  isComponentUnlockedForEmpire,
+  isMysteryTraderComponent,
   traitReqLabels,
   traitReqStatus,
 } from "./api.js";
@@ -208,21 +209,10 @@ const ROLE_TITLES = {
 const DEFAULT_DRAFT_NAME_RE =
   /^(?:Custom .+)|(?:.+ (?:Kiter|Brawler|Scout|Bomber|Freighter|Tanker|Miner|Fortress|Colonizer|Mine Layer))$/;
 
-function isMtComponent(catalog, cid) {
-  return Array.isArray(catalog?.mystery_trader_components) && catalog.mystery_trader_components.includes(cid);
-}
-
-function isPartUnlockedForEmpire(catalog, emp, c) {
-  if (isMtComponent(catalog, c.id)) {
-    return Array.isArray(emp?.unlocked_mt_parts) && emp.unlocked_mt_parts.includes(c.id);
-  }
-  return componentTechMeets(emp.tech, c.req_tech);
-}
-
 function unlockedSlotParts(hull, sl, catalog, emp) {
   return (catalog?.components || []).filter((c) => {
     if (!componentFitsHullSlot(c, sl)) return false;
-    if (!isPartUnlockedForEmpire(catalog, emp, c)) return false;
+    if (!isComponentUnlockedForEmpire(catalog, emp, c)) return false;
     if (!traitReqStatus(catalog.component_traits?.[c.id], emp.race).allowed) return false;
     if (c.id === "SettlersDelight" && hull.id !== "MiniColonyShip") return false;
     return true;
@@ -1407,7 +1397,11 @@ export class DesignerController {
             this.catalog.components,
             emp.tech,
             emp.race,
-            this.catalog.component_traits || {}
+            this.catalog.component_traits || {},
+            {
+              mysteryTraderComponents: this.catalog.mystery_trader_components || [],
+              unlockedMtParts: emp.unlocked_mt_parts || [],
+            }
           )
         : new Set();
       let hiddenCompCount = 0;
@@ -1423,8 +1417,8 @@ export class DesignerController {
           const mtEnabled = Boolean(this.gameState?.view?.enable_mystery_trader);
           const compatibles = allCompat.filter((c) => {
             const isCur = cur.component === c.id;
-            const isMt = isMtComponent(this.catalog, c.id);
-            const unlocked = isPartUnlockedForEmpire(this.catalog, emp, c);
+            const isMt = isMysteryTraderComponent(this.catalog, c.id);
+            const unlocked = isComponentUnlockedForEmpire(this.catalog, emp, c);
             if (isMt && !mtEnabled && !unlocked && !isCur) {
               return false;
             }
@@ -1442,12 +1436,13 @@ export class DesignerController {
           });
 
           const renderCompOption = (c) => {
-            const isMt = isMtComponent(this.catalog, c.id);
-            const unlocked = isPartUnlockedForEmpire(this.catalog, emp, c);
+            const isMt = isMysteryTraderComponent(this.catalog, c.id);
+            const unlocked = isComponentUnlockedForEmpire(this.catalog, emp, c);
             const tr = traitReqStatus(this.catalog.component_traits?.[c.id], emp.race);
             const hullRestricted = c.id === "SettlersDelight" && this.draft.hull !== "MiniColonyShip";
             const statSum = componentStatsSummary(c);
             const spec = statSum ? `${statSum}, ` : "";
+            const reqPart = isMt ? "" : `, ${techReqLabel(c.req_tech)}`;
             const trNote = !tr.allowed
               ? ` [${tr.reason}]`
               : hullRestricted
@@ -1456,7 +1451,7 @@ export class DesignerController {
                   ? " [Mystery Trader]"
                   : "";
             const disAttr = (!tr.allowed || hullRestricted || (isMt && !unlocked)) && cur.component !== c.id ? "disabled" : "";
-            return `<option value="${c.id}" ${cur.component === c.id ? "selected" : ""} ${disAttr}>${escHtml(c.name)} (${spec}${c.mass}kT, ${c.cost.resources}r, ${techReqLabel(c.req_tech)})${escHtml(trNote)}${unlocked ? "" : " [LOCKED]"}</option>`;
+            return `<option value="${c.id}" ${cur.component === c.id ? "selected" : ""} ${disAttr}>${escHtml(c.name)} (${spec}${c.mass}kT, ${c.cost.resources}r${reqPart})${escHtml(trNote)}${unlocked ? "" : " [LOCKED]"}</option>`;
           };
 
           const groups = new Map();

@@ -2344,6 +2344,21 @@ export function componentTechMeets(have, req) {
   );
 }
 
+export function isMysteryTraderComponent(catalog, cid) {
+  return (
+    Array.isArray(catalog?.mystery_trader_components) &&
+    catalog.mystery_trader_components.includes(cid)
+  );
+}
+
+export function isComponentUnlockedForEmpire(catalog, emp, comp) {
+  if (!comp) return false;
+  if (isMysteryTraderComponent(catalog, comp.id)) {
+    return Array.isArray(emp?.unlocked_mt_parts) && emp.unlocked_mt_parts.includes(comp.id);
+  }
+  return componentTechMeets(emp?.tech, comp.req_tech);
+}
+
 function sameAllowedSlots(a, b) {
   const sa = a?.allowed_slots || [];
   const sb = b?.allowed_slots || [];
@@ -2390,10 +2405,23 @@ function componentDominatesSingleFamily(a, b) {
   return false;
 }
 
-export function computeSupersededComponentIds(components, tech, race, componentTraits = {}) {
+export function computeSupersededComponentIds(
+  components,
+  tech,
+  race,
+  componentTraits = {},
+  options = {}
+) {
+  const pseudoCatalog = {
+    mystery_trader_components: options.mysteryTraderComponents || [],
+  };
+  const pseudoEmp = {
+    tech,
+    unlocked_mt_parts: options.unlockedMtParts || [],
+  };
   const usable = (components || []).filter(
     (c) =>
-      componentTechMeets(tech, c.req_tech) &&
+      isComponentUnlockedForEmpire(pseudoCatalog, pseudoEmp, c) &&
       traitReqStatus(componentTraits?.[c.id], race).allowed
   );
   const superseded = new Set();
