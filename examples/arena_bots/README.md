@@ -94,7 +94,7 @@ Every Arena bot speaks one JSON-lines protocol over `stdin` / `stdout` (one comp
        -H "Content-Type: application/wasm" \
        --data-binary @examples/arena_bots/rust_starter/target/wasm32-wasip1/release/rust_starter_bot.wasm
      ```
-   - See [docs/arena_api.md](../../docs/arena_api.md) for the complete public API reference.
+   - See [docs/arena_api.md](../../docs/arena_api.md) for the complete public API reference, [docs/bot_protocol_schema.md](../../docs/bot_protocol_schema.md) (and [docs/bot_protocol.schema.json](../../docs/bot_protocol.schema.json)) for the full `PlayerView` / `EmpireOrders` schema and example payloads, and [docs/game_rules.md](../../docs/game_rules.md) for the turn pipeline, scoring formula, stock PRTs, and `/api/catalog` shape.
 
 ## Included Templates
 - `python_starter/bot.py` — Zero-dependency Python 3 starter bot (Stage 1 stdio/bridge).

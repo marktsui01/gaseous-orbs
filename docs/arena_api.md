@@ -2,7 +2,10 @@
 
 > **Status:** Stage 1 and Stage 2 (M4/M5 WASM Bot-vs-Bot League) are live. Tags below indicate when endpoints and behaviors were introduced.
 >
-> Operator, internal worker, and security architecture docs live in [arena_internal.md](arena_internal.md).
+> **Companion docs for bot authors:**
+> - **Turn protocol schema & order cheat sheet:** [bot_protocol_schema.md](bot_protocol_schema.md) · machine-readable [bot_protocol.schema.json](bot_protocol.schema.json) · verified examples ([request](examples/bot_turn_request.json), [response](examples/bot_turn_response.json)).
+> - **Game rules, scoring, stock PRTs & `/api/catalog` sample:** [game_rules.md](game_rules.md).
+> - Operator, internal worker, and security architecture docs live in [arena_internal.md](arena_internal.md).
 
 | Tag | Meaning |
 | :--- | :--- |
@@ -51,9 +54,10 @@ Two divisions:
    # -> 201 { "user": { "id": 1, "username": "my_handle" }, "token": "stars_..." }
    ```
    Verify a token anytime with `GET /api/auth/me` using `Authorization: Bearer <token>`.
-2. **Inspect starter bots & game data:**
+2. **Inspect starter bots, schemas & game data:**
    - Templates: [examples/arena_bots/python_starter/bot.py](../examples/arena_bots/python_starter/bot.py) and [examples/arena_bots/rust_starter/](../examples/arena_bots/rust_starter/).
-   - Component/hull/tech tables: `GET /api/catalog` (public, no auth).
+   - Turn protocol schema & order cheat sheet: [bot_protocol_schema.md](bot_protocol_schema.md), machine-readable [bot_protocol.schema.json](bot_protocol.schema.json), and full examples ([bot_turn_request.json](examples/bot_turn_request.json), [bot_turn_response.json](examples/bot_turn_response.json)).
+   - Game rules, turn pipeline, scoring formula, stock PRTs & `/api/catalog` sample: [game_rules.md](game_rules.md) (live tables at `GET /api/catalog`, public, no auth).
    - Canonical Rust schema for `PlayerView` and `EmpireOrders`: [crates/sim_core/src/state.rs](../crates/sim_core/src/state.rs).
 3. **Test offline (Stage 1 stdio):**
    ```bash
@@ -120,6 +124,8 @@ Two divisions:
 ## 3. Bot Turn Protocol (Shared)
 
 Remote HTTP bots, local stdio bots (`sim_cli arena-local` / `arena-bridge`), and Stage 2 WASM bots all exchange the same JSON objects. For stdio and WASM bots, **every request and response must be a single compact JSON line terminated by `\n`** (multi-line pretty-printed JSON breaks `sim_cli`'s line reader).
+
+> For complete field-by-field schemas of `PlayerView` and `EmpireOrders` (all `QueueItemKind`, `WaypointTask`, `CargoAction`, `FleetOp`, `ShipDesign`, and `BattlePlan` JSON shapes), see [bot_protocol_schema.md](bot_protocol_schema.md), [bot_protocol.schema.json](bot_protocol.schema.json), and the CI-verified examples [examples/bot_turn_request.json](examples/bot_turn_request.json) and [examples/bot_turn_response.json](examples/bot_turn_response.json).
 
 ### 3.1 `BotTurnRequest` (Server / Worker → Bot)
 ```json

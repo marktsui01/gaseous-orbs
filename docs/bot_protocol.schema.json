@@ -1,0 +1,3210 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/marktsui01/gaseous-orbs/blob/main/docs/bot_protocol.schema.json",
+  "title": "Gaseous Orbs! AI Arena Bot Turn Protocol (v1)",
+  "description": "JSON Schema for BotTurnRequest (server/worker -> bot) and BotTurnResponse (bot -> server/worker). Reference #/$defs/BotTurnRequest or #/$defs/BotTurnResponse directly.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/BotTurnRequest"
+    },
+    {
+      "$ref": "#/$defs/BotTurnResponse"
+    }
+  ],
+  "$defs": {
+    "TechField": {
+      "type": "string",
+      "enum": [
+        "Energy",
+        "Weapons",
+        "Propulsion",
+        "Construction",
+        "Electronics",
+        "Biotechnology"
+      ]
+    },
+    "Prt": {
+      "type": "string",
+      "enum": [
+        "He",
+        "Ss",
+        "Wm",
+        "Ca",
+        "Is",
+        "Sd",
+        "Pp",
+        "It",
+        "Ar",
+        "Joat"
+      ]
+    },
+    "Lrt": {
+      "type": "string",
+      "enum": [
+        "Ife",
+        "Tt",
+        "Arm",
+        "Isb",
+        "Gr",
+        "Ur",
+        "Ma",
+        "Nrse",
+        "Ce",
+        "Obrm",
+        "Nas",
+        "Lsp",
+        "Bet",
+        "Rs"
+      ]
+    },
+    "HullId": {
+      "type": "string",
+      "enum": [
+        "Scout",
+        "ColonyShip",
+        "MiniColonyShip",
+        "SmallFreighter",
+        "MediumFreighter",
+        "LargeFreighter",
+        "SuperFreighter",
+        "FuelTransport",
+        "Privateer",
+        "MidgetMiner",
+        "MiniMiner",
+        "Miner",
+        "MaxiMiner",
+        "UltraMiner",
+        "Frigate",
+        "Destroyer",
+        "Bomber",
+        "B17Bomber",
+        "B52Bomber",
+        "StealthBomber",
+        "Cruiser",
+        "BattleCruiser",
+        "Rogue",
+        "Galleon",
+        "MetaMorph",
+        "Battleship",
+        "Dreadnought",
+        "Nubian",
+        "SuperFuelXport",
+        "MiniMineLayer",
+        "SuperMineLayer",
+        "OrbitalFort",
+        "SpaceDock",
+        "OrbitalStarbase",
+        "UltraStation",
+        "DeathStar"
+      ]
+    },
+    "ComponentId": {
+      "type": "string",
+      "enum": [
+        "QuickJump5",
+        "LongHump6",
+        "DaddyLongLegs7",
+        "AlphaDrive8",
+        "TransGalacticDrive",
+        "TransStar10",
+        "Interspace10",
+        "FuelMizer",
+        "RadiatingHydroRam",
+        "SubGalacticScoop",
+        "TransGalacticScoop",
+        "TransGalacticSuperScoop",
+        "TransGalacticMizerScoop",
+        "SettlersDelight",
+        "GalaxyScoop",
+        "Laser",
+        "XRayLaser",
+        "YakimoraLightPhaser",
+        "PulsedSapper",
+        "MiniGun",
+        "PhaserBazooka",
+        "Blackjack",
+        "HeavyBlaster",
+        "MiniBlaster",
+        "ColloidalPhaser",
+        "Blunderbuss",
+        "PhasedSapper",
+        "MyopicDisruptor",
+        "StreamingPulverizer",
+        "AntiMatterPulverizer",
+        "Disruptor",
+        "SyncroSapper",
+        "MegaDisruptor",
+        "GatlingLaser",
+        "GatlingNeutrinoCannon",
+        "BigMuthaCannon",
+        "AlphaTorpedo",
+        "BetaTorpedo",
+        "DeltaTorpedo",
+        "EpsilonTorpedo",
+        "RhoTorpedo",
+        "UpsilonTorpedo",
+        "OmegaTorpedo",
+        "JihadMissile",
+        "JuggernautMissile",
+        "DoomsdayMissile",
+        "ArmageddonMissile",
+        "MoleSkinShield",
+        "CowHideShield",
+        "WolverineShield",
+        "BearNeutrinoBarrier",
+        "GorillaDelagator",
+        "ElephantHideFortress",
+        "CompletePhaseShield",
+        "ShadowShield",
+        "CrobySharmor",
+        "Tritanium",
+        "CarbonicArmor",
+        "Crobmnium",
+        "Strobnium",
+        "OrganicArmor",
+        "Kelarium",
+        "FieldedKelarium",
+        "Neutronium",
+        "DepletedNeutronium",
+        "Valanium",
+        "Superlatanium",
+        "BattleComputer",
+        "SuperComputer",
+        "BattleNexus",
+        "EnergyCapacitor",
+        "FluxCapacitor",
+        "BeamDeflector",
+        "Jammer10",
+        "Jammer20",
+        "Jammer30",
+        "Jammer50",
+        "ManeuveringJet",
+        "Overthruster",
+        "BatScanner",
+        "RhinoScanner",
+        "PossumScanner",
+        "MoleScanner",
+        "GazelleScanner",
+        "EagleEyeScanner",
+        "FerretScanner",
+        "DolphinScanner",
+        "ElephantScanner",
+        "PeerlessScanner",
+        "ChameleonScanner",
+        "PickPocketScanner",
+        "RobberBaronScanner",
+        "StealthCloak",
+        "TransportCloak",
+        "SuperStealthCloak",
+        "UltraStealthCloak",
+        "TachyonDetector",
+        "MineDispenser40",
+        "MineDispenser50",
+        "MineDispenser80",
+        "MineDispenser130",
+        "HeavyDispenser50",
+        "HeavyDispenser110",
+        "HeavyDispenser200",
+        "SpeedTrap20",
+        "SpeedTrap30",
+        "SpeedTrap50",
+        "ColonyModule",
+        "OrbitalConstructionModule",
+        "CargoPod",
+        "SuperCargoPod",
+        "MultiCargoPod",
+        "FuelTank",
+        "SuperFuelTank",
+        "AntiMatterGenerator",
+        "RoboMidgetMiner",
+        "RoboMiniMiner",
+        "RoboMiner",
+        "RoboMaxiMiner",
+        "RoboSuperMiner",
+        "RoboUltraMiner",
+        "OrbitalAdjuster",
+        "Stargate100To250",
+        "StargateAnyTo300",
+        "Stargate150To600",
+        "Stargate300To500",
+        "StargateAnyTo800",
+        "Stargate100ToAny",
+        "StargateAnyToAny",
+        "MassDriver5",
+        "MassDriver6",
+        "SuperDriver7",
+        "SuperDriver8",
+        "SuperDriver9",
+        "UltraDriver10",
+        "UltraDriver11",
+        "UltraDriver12",
+        "UltraDriver13",
+        "LadyFingerBomb",
+        "BlackCatBomb",
+        "CherryBomb",
+        "LbuBomb",
+        "Lbu32Bomb",
+        "Lbu74Bomb",
+        "M70Bomb",
+        "M80Bomb",
+        "SmartBomb",
+        "NeutronBomb",
+        "EnrichedNeutronBomb",
+        "PeerlessBomb",
+        "AnnihilatorBomb",
+        "RetroBomb",
+        "HushABoom",
+        "LangstonShell",
+        "EnigmaPulsar",
+        "AntiMatterTorpedo",
+        "AlienMiner",
+        "MegaPolyShell"
+      ]
+    },
+    "SlotType": {
+      "type": "string",
+      "enum": [
+        "Engine",
+        "Scanner",
+        "Shield",
+        "Armor",
+        "Weapon",
+        "Bomb",
+        "Mining",
+        "MineLayer",
+        "Electrical",
+        "Mechanical",
+        "Orbital",
+        "General"
+      ]
+    },
+    "MineType": {
+      "type": "string",
+      "enum": [
+        "Standard",
+        "Heavy",
+        "SpeedTrap"
+      ]
+    },
+    "WormholeStability": {
+      "type": "string",
+      "enum": [
+        "RockSolid",
+        "Stable",
+        "MostlyStable",
+        "Average",
+        "SlightlyVolatile",
+        "Volatile"
+      ]
+    },
+    "WormholeSide": {
+      "type": "string",
+      "enum": [
+        "A",
+        "B"
+      ]
+    },
+    "BattleTactic": {
+      "type": "string",
+      "enum": [
+        "MaximizeDamage",
+        "Kite",
+        "MinimizeSelfDamage",
+        "Disengage"
+      ]
+    },
+    "TargetPriority": {
+      "type": "string",
+      "enum": [
+        "ArmedShips",
+        "Starbases",
+        "BombersFreighters",
+        "CapitalShips",
+        "Any"
+      ]
+    },
+    "TechCostMod": {
+      "type": "string",
+      "enum": [
+        "Cheap",
+        "Normal",
+        "Expensive"
+      ]
+    },
+    "LeftoverSpend": {
+      "type": "string",
+      "enum": [
+        "SurfaceMinerals",
+        "Mines",
+        "Factories",
+        "Defenses",
+        "MineralConcentration"
+      ]
+    },
+    "AiDifficulty": {
+      "type": "string",
+      "enum": [
+        "Passive",
+        "Easy",
+        "Standard",
+        "Hard",
+        "Expert"
+      ]
+    },
+    "AiCheeseStrategy": {
+      "type": "string",
+      "enum": [
+        "FrigateRush",
+        "EcoTurtle",
+        "PacketSpam",
+        "MineWall"
+      ]
+    },
+    "TurnEventCategory": {
+      "type": "string",
+      "enum": [
+        "Info",
+        "Battle",
+        "Warning",
+        "Success"
+      ]
+    },
+    "MineLayFailureReason": {
+      "type": "string",
+      "enum": [
+        "NoMinelayers",
+        "EmpireLimitReached"
+      ]
+    },
+    "RemoteMineFailureReason": {
+      "type": "string",
+      "enum": [
+        "NotInOrbit",
+        "Colonized",
+        "NoRoboMiners"
+      ]
+    },
+    "BombardFailureReason": {
+      "type": "string",
+      "enum": [
+        "NotInOrbit",
+        "OwnPlanet",
+        "TeammatePlanet",
+        "StarbaseBlocks",
+        "OrbitalColonyImmune",
+        "NoBombs",
+        "Uninhabited"
+      ]
+    },
+    "CargoOrderKind": {
+      "type": "string",
+      "enum": [
+        "Load",
+        "Unload",
+        "Transfer",
+        "Transport"
+      ]
+    },
+    "Minerals": {
+      "type": "object",
+      "properties": {
+        "ironium": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "boranium": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "germanium": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "ironium",
+        "boranium",
+        "germanium"
+      ],
+      "description": "Physical mineral quantities in kT."
+    },
+    "Cost": {
+      "type": "object",
+      "properties": {
+        "resources": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "minerals": {
+          "$ref": "#/$defs/Minerals"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "resources",
+        "minerals"
+      ],
+      "description": "Construction cost in annual Resources and physical I/B/G minerals."
+    },
+    "TechLevels": {
+      "type": "object",
+      "properties": {
+        "energy": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 26
+        },
+        "weapons": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 26
+        },
+        "propulsion": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 26
+        },
+        "construction": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 26
+        },
+        "electronics": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 26
+        },
+        "biotechnology": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 26
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "energy",
+        "weapons",
+        "propulsion",
+        "construction",
+        "electronics",
+        "biotechnology"
+      ]
+    },
+    "Environment": {
+      "type": "object",
+      "properties": {
+        "grav": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "temp": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "rad": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "grav",
+        "temp",
+        "rad"
+      ],
+      "description": "3-axis planetary environment in 0..=100 ticks (50 = 1.00g / 0C / 50mR)."
+    },
+    "HabRange": {
+      "type": "object",
+      "properties": {
+        "min": {
+          "type": "integer",
+          "minimum": -32768,
+          "maximum": 32767
+        },
+        "max": {
+          "type": "integer",
+          "minimum": -32768,
+          "maximum": 32767
+        },
+        "immune": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "min",
+        "max",
+        "immune"
+      ]
+    },
+    "SlotAssignment": {
+      "type": "object",
+      "properties": {
+        "slot_index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "component": {
+          "$ref": "#/$defs/ComponentId"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "slot_index",
+        "component",
+        "count"
+      ]
+    },
+    "ShipDesign": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295,
+          "description": "Unique DesignId. Pass 0 in EmpireOrders.new_designs to auto-assign."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "hull": {
+          "$ref": "#/$defs/HullId"
+        },
+        "slots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SlotAssignment"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "hull",
+        "slots"
+      ]
+    },
+    "BattlePlan": {
+      "type": "object",
+      "properties": {
+        "primary": {
+          "$ref": "#/$defs/TargetPriority"
+        },
+        "secondary": {
+          "$ref": "#/$defs/TargetPriority"
+        },
+        "tactic": {
+          "$ref": "#/$defs/BattleTactic"
+        },
+        "disengage_round": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "allow_mine_sweep": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "primary",
+        "secondary",
+        "tactic",
+        "disengage_round"
+      ]
+    },
+    "RaceConfig": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "prt": {
+          "$ref": "#/$defs/Prt"
+        },
+        "lrts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Lrt"
+          },
+          "uniqueItems": true
+        },
+        "grav": {
+          "$ref": "#/$defs/HabRange"
+        },
+        "temp": {
+          "$ref": "#/$defs/HabRange"
+        },
+        "rad": {
+          "$ref": "#/$defs/HabRange"
+        },
+        "growth_rate": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20
+        },
+        "colonists_per_res": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "factory_output": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "factory_cost": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "factory_operable": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "factory_less_germ": {
+          "type": "boolean"
+        },
+        "mine_output": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "mine_cost": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "mine_operable": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "tech_costs": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/TechField"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/TechCostMod"
+          }
+        },
+        "expensive_starts_at_3": {
+          "type": "boolean"
+        },
+        "leftover_spend": {
+          "$ref": "#/$defs/LeftoverSpend"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "prt",
+        "grav",
+        "temp",
+        "rad"
+      ]
+    },
+    "QueueItemKind": {
+      "description": "Externally-tagged Rust enum: unit variants serialize as strings; Ship and Starbase serialize as single-key objects wrapping a DesignId.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "Mine",
+            "Factory",
+            "Defense",
+            "Scanner",
+            "Terraform",
+            "MineralAlchemy",
+            "PacketIronium",
+            "PacketBoranium",
+            "PacketGermanium",
+            "PacketMixed",
+            "AutoMine",
+            "AutoFactory",
+            "AutoDefense",
+            "AutoTerraform",
+            "AutoPacketIronium",
+            "AutoPacketBoranium",
+            "AutoPacketGermanium",
+            "AutoPacketMixed"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Ship": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          "required": [
+            "Ship"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Starbase": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          "required": [
+            "Starbase"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "BuildQueueItem": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/QueueItemKind"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "partial_paid": {
+          "$ref": "#/$defs/Cost",
+          "description": "Optional (defaults to zero). Server preserves true partial progress for matching existing items."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "count"
+      ]
+    },
+    "CargoAction": {
+      "description": "Per-resource action inside TransportOrder. Colonist amounts are raw colonists (100 colonists = 1 kT); mineral amounts are kT; fuel is mg.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "NoAction",
+            "UnloadAll",
+            "LoadAll",
+            "LoadOptimal",
+            "LoadDunnage"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "UnloadAmount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          "required": [
+            "UnloadAmount"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "LoadAmount": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          "required": [
+            "LoadAmount"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "SetAmountTo": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          "required": [
+            "SetAmountTo"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "SetWaypointTo": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          "required": [
+            "SetWaypointTo"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "FillPct": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            }
+          },
+          "required": [
+            "FillPct"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "WaitForPct": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            }
+          },
+          "required": [
+            "WaitForPct"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "TransportOrder": {
+      "type": "object",
+      "properties": {
+        "ironium": {
+          "$ref": "#/$defs/CargoAction"
+        },
+        "boranium": {
+          "$ref": "#/$defs/CargoAction"
+        },
+        "germanium": {
+          "$ref": "#/$defs/CargoAction"
+        },
+        "colonists": {
+          "$ref": "#/$defs/CargoAction"
+        },
+        "fuel": {
+          "$ref": "#/$defs/CargoAction"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "ironium",
+        "boranium",
+        "germanium",
+        "colonists",
+        "fuel"
+      ]
+    },
+    "WaypointTask": {
+      "description": "Externally-tagged Rust enum describing the task executed at a Waypoint.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "None",
+            "Hold",
+            "Colonize",
+            "Bombard",
+            "Scrap",
+            "UnloadAll",
+            "Route",
+            "RemoteMine",
+            "StealCargo",
+            "Wormhole"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "LayMines": {
+              "type": "object",
+              "properties": {
+                "pct": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 100
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "pct"
+              ]
+            }
+          },
+          "required": [
+            "LayMines"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "LoadMinerals": {
+              "$ref": "#/$defs/Minerals"
+            }
+          },
+          "required": [
+            "LoadMinerals"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "CargoTransfer": {
+              "type": "object",
+              "properties": {
+                "ironium": {
+                  "type": "integer",
+                  "minimum": -2147483648,
+                  "maximum": 2147483647
+                },
+                "boranium": {
+                  "type": "integer",
+                  "minimum": -2147483648,
+                  "maximum": 2147483647
+                },
+                "germanium": {
+                  "type": "integer",
+                  "minimum": -2147483648,
+                  "maximum": 2147483647
+                },
+                "colonists": {
+                  "type": "integer",
+                  "minimum": -2147483648,
+                  "maximum": 2147483647
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "ironium",
+                "boranium",
+                "germanium",
+                "colonists"
+              ],
+              "description": "Positive values load from planet to fleet; negative values unload from fleet to planet."
+            }
+          },
+          "required": [
+            "CargoTransfer"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Transport": {
+              "$ref": "#/$defs/TransportOrder"
+            }
+          },
+          "required": [
+            "Transport"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Patrol": {
+              "type": "object",
+              "properties": {
+                "radius": {
+                  "type": "integer",
+                  "minimum": 50,
+                  "maximum": 500
+                },
+                "warp": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 10
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "radius",
+                "warp"
+              ]
+            }
+          },
+          "required": [
+            "Patrol"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Stargate": {
+              "type": "object",
+              "properties": {
+                "dest_planet_id": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "dest_planet_id"
+              ]
+            }
+          },
+          "required": [
+            "Stargate"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "InterceptTrader": {
+              "type": "object",
+              "properties": {
+                "trader_id": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "trader_id"
+              ]
+            }
+          },
+          "required": [
+            "InterceptTrader"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Waypoint": {
+      "type": "object",
+      "properties": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "planet_id": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "target_fleet_id": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "warp": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10
+        },
+        "task": {
+          "$ref": "#/$defs/WaypointTask"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "x",
+        "y",
+        "warp",
+        "task"
+      ]
+    },
+    "FleetOp": {
+      "description": "Immediate fleet operations executed during Step 1 (apply_orders).",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "Merge": {
+              "type": "object",
+              "properties": {
+                "source_fleet_id": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "target_fleet_id": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "source_fleet_id",
+                "target_fleet_id"
+              ]
+            }
+          },
+          "required": [
+            "Merge"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Split": {
+              "type": "object",
+              "properties": {
+                "source_fleet_id": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "ships": {
+                  "type": "object",
+                  "propertyNames": {
+                    "pattern": "^[0-9]+$"
+                  },
+                  "additionalProperties": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295
+                  },
+                  "description": "Map of stringified DesignId -> ship count to move into the new fleet."
+                },
+                "cargo_colonists": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "cargo_minerals": {
+                  "$ref": "#/$defs/Minerals"
+                },
+                "new_name": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "maxLength": 48
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "source_fleet_id",
+                "ships"
+              ]
+            }
+          },
+          "required": [
+            "Split"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "TransferCargo": {
+              "type": "object",
+              "properties": {
+                "fleet_id": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "planet_id": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "ironium": {
+                  "type": "integer",
+                  "minimum": -2147483648,
+                  "maximum": 2147483647
+                },
+                "boranium": {
+                  "type": "integer",
+                  "minimum": -2147483648,
+                  "maximum": 2147483647
+                },
+                "germanium": {
+                  "type": "integer",
+                  "minimum": -2147483648,
+                  "maximum": 2147483647
+                },
+                "colonists": {
+                  "type": "integer",
+                  "minimum": -2147483648,
+                  "maximum": 2147483647
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "fleet_id",
+                "planet_id",
+                "ironium",
+                "boranium",
+                "germanium",
+                "colonists"
+              ],
+              "description": "Positive loads from planet onto fleet; negative unloads from fleet onto planet."
+            }
+          },
+          "required": [
+            "TransferCargo"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "TransferFuel": {
+              "type": "object",
+              "properties": {
+                "source_fleet_id": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "target_fleet_id": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "amount": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "source_fleet_id",
+                "target_fleet_id",
+                "amount"
+              ]
+            }
+          },
+          "required": [
+            "TransferFuel"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "TransferSalvage": {
+              "type": "object",
+              "properties": {
+                "fleet_id": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "salvage_id": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "ironium": {
+                  "type": "integer",
+                  "minimum": -2147483648,
+                  "maximum": 2147483647
+                },
+                "boranium": {
+                  "type": "integer",
+                  "minimum": -2147483648,
+                  "maximum": 2147483647
+                },
+                "germanium": {
+                  "type": "integer",
+                  "minimum": -2147483648,
+                  "maximum": 2147483647
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "fleet_id",
+                "salvage_id",
+                "ironium",
+                "boranium",
+                "germanium"
+              ]
+            }
+          },
+          "required": [
+            "TransferSalvage"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "NextResearchPolicy": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "SameField",
+            "LowestField"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Field": {
+              "$ref": "#/$defs/TechField"
+            }
+          },
+          "required": [
+            "Field"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Planet": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "name": {
+          "type": "string"
+        },
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "concentrations": {
+          "$ref": "#/$defs/Minerals"
+        },
+        "surface": {
+          "$ref": "#/$defs/Minerals"
+        },
+        "env": {
+          "$ref": "#/$defs/Environment"
+        },
+        "original_env": {
+          "$ref": "#/$defs/Environment"
+        },
+        "is_homeworld": {
+          "type": "boolean"
+        },
+        "is_orbital_colony": {
+          "type": "boolean"
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "population": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "mines": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "factories": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "defenses": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "has_scanner": {
+          "type": "boolean"
+        },
+        "mining_depletion_accum": {
+          "$ref": "#/$defs/Minerals"
+        },
+        "starbase": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "route_target": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "packet_dest": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "packet_warp": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "queue": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BuildQueueItem"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "x",
+        "y",
+        "concentrations",
+        "surface",
+        "owner",
+        "population",
+        "mines",
+        "factories",
+        "starbase",
+        "queue"
+      ]
+    },
+    "PlanetIntel": {
+      "type": "object",
+      "properties": {
+        "planet_id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "last_seen_year": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "env": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Environment"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "original_env": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Environment"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "concentrations": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Minerals"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "surface": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Minerals"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "estimated_pop": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "has_starbase": {
+          "type": "boolean"
+        },
+        "is_orbital_colony": {
+          "type": "boolean"
+        },
+        "defenses": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "planet_id",
+        "last_seen_year",
+        "owner",
+        "concentrations",
+        "surface",
+        "estimated_pop",
+        "has_starbase"
+      ]
+    },
+    "PlanetReportView": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "name": {
+          "type": "string"
+        },
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "intel": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanetIntel"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "in_scanner_range": {
+          "type": "boolean"
+        },
+        "hab_now": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -2147483648,
+              "maximum": 2147483647
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hab_after_terraform": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -2147483648,
+              "maximum": 2147483647
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "terraformed_env": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Environment"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max_pop": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "x",
+        "y",
+        "intel",
+        "in_scanner_range",
+        "hab_now",
+        "hab_after_terraform",
+        "terraformed_env"
+      ]
+    },
+    "Fleet": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "name": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "ships": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[0-9]+$"
+          },
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "description": "Map of stringified DesignId -> ship count."
+        },
+        "armor_damage": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[0-9]+$"
+          },
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "description": "Map of stringified DesignId -> total accumulated armor damage."
+        },
+        "cargo_colonists": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "cargo_minerals": {
+          "$ref": "#/$defs/Minerals"
+        },
+        "fuel": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "repeat_orders": {
+          "type": "boolean"
+        },
+        "battle_plan": {
+          "$ref": "#/$defs/BattlePlan"
+        },
+        "waypoints": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Waypoint"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "owner",
+        "x",
+        "y",
+        "ships",
+        "armor_damage",
+        "cargo_colonists",
+        "cargo_minerals",
+        "battle_plan",
+        "waypoints"
+      ]
+    },
+    "ScannedFleet": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "owner": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "name": {
+          "type": "string"
+        },
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "total_ships": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "ships_by_design": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "$ref": "#/$defs/ShipDesign"
+              },
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              }
+            ],
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "estimated_mass": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "warp": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "heading_dx": {
+          "type": "number"
+        },
+        "heading_dy": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "owner",
+        "name",
+        "x",
+        "y",
+        "total_ships",
+        "ships_by_design",
+        "estimated_mass"
+      ]
+    },
+    "Minefield": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "owner": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "mine_type": {
+          "$ref": "#/$defs/MineType"
+        },
+        "mines": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "owner",
+        "x",
+        "y",
+        "mine_type",
+        "mines"
+      ]
+    },
+    "MineralPacket": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "owner": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "dest_planet_id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "warp": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "safe_warp": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "minerals": {
+          "$ref": "#/$defs/Minerals"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "owner",
+        "x",
+        "y",
+        "dest_planet_id",
+        "warp",
+        "safe_warp",
+        "minerals"
+      ]
+    },
+    "Salvage": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "minerals": {
+          "$ref": "#/$defs/Minerals"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "x",
+        "y",
+        "minerals"
+      ]
+    },
+    "WormholeEndpointView": {
+      "type": "object",
+      "properties": {
+        "wormhole_id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "side": {
+          "$ref": "#/$defs/WormholeSide"
+        },
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "stability": {
+          "$ref": "#/$defs/WormholeStability"
+        },
+        "dest_x": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dest_y": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "wormhole_id",
+        "side",
+        "x",
+        "y",
+        "stability"
+      ]
+    },
+    "MysteryTraderView": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "dest_x": {
+          "type": "number"
+        },
+        "dest_y": {
+          "type": "number"
+        },
+        "warp": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "min_minerals": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "you_traded": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "x",
+        "y",
+        "dest_x",
+        "dest_y",
+        "warp",
+        "min_minerals"
+      ]
+    },
+    "StackSnapshot": {
+      "type": "object",
+      "properties": {
+        "stack_id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "empire_id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "design": {
+          "$ref": "#/$defs/ShipDesign"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "start_x": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9
+        },
+        "start_y": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9
+        },
+        "max_shields": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "max_armor": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "battle_speed": {
+          "type": "number"
+        },
+        "shields_per_ship": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "has_shield_regen": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "stack_id",
+        "empire_id",
+        "design",
+        "count",
+        "start_x",
+        "start_y",
+        "max_shields",
+        "max_armor",
+        "battle_speed"
+      ]
+    },
+    "BattleEvent": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "RoundStart": {
+              "type": "object",
+              "properties": {
+                "round": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 255
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "round"
+              ]
+            }
+          },
+          "required": [
+            "RoundStart"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Move": {
+              "type": "object",
+              "properties": {
+                "stack_id": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "to_x": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9
+                },
+                "to_y": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "stack_id",
+                "to_x",
+                "to_y"
+              ]
+            }
+          },
+          "required": [
+            "Move"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "FireBeam": {
+              "type": "object",
+              "properties": {
+                "attacker": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "target": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "weapon_name": {
+                  "type": "string"
+                },
+                "shield_dmg": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "armor_dmg": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "kills": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "attacker",
+                "target",
+                "weapon_name",
+                "shield_dmg",
+                "armor_dmg",
+                "kills"
+              ]
+            }
+          },
+          "required": [
+            "FireBeam"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "FireTorpedo": {
+              "type": "object",
+              "properties": {
+                "attacker": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "target": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "weapon_name": {
+                  "type": "string"
+                },
+                "shots": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "hits": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "shield_dmg": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "armor_dmg": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "kills": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "attacker",
+                "target",
+                "weapon_name",
+                "shots",
+                "hits",
+                "shield_dmg",
+                "armor_dmg",
+                "kills"
+              ]
+            }
+          },
+          "required": [
+            "FireTorpedo"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Disengage": {
+              "type": "object",
+              "properties": {
+                "stack_id": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "stack_id"
+              ]
+            }
+          },
+          "required": [
+            "Disengage"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "BattleEnd": {
+              "type": "object",
+              "properties": {
+                "winner_empire": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 4294967295
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "salvage": {
+                  "$ref": "#/$defs/Minerals"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "winner_empire",
+                "salvage"
+              ]
+            }
+          },
+          "required": [
+            "BattleEnd"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "BattleReplay": {
+      "type": "object",
+      "properties": {
+        "year": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "location_x": {
+          "type": "number"
+        },
+        "location_y": {
+          "type": "number"
+        },
+        "planet_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "participants": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "initial_stacks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StackSnapshot"
+          }
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BattleEvent"
+          }
+        },
+        "winner_empire": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "salvage": {
+          "$ref": "#/$defs/Minerals"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "year",
+        "location_x",
+        "location_y",
+        "planet_name",
+        "participants",
+        "initial_stacks",
+        "events",
+        "winner_empire",
+        "salvage"
+      ]
+    },
+    "TurnEventTarget": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "Tech"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Planet": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          "required": [
+            "Planet"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Fleet": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          "required": [
+            "Fleet"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Coords": {
+              "type": "object",
+              "properties": {
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "x",
+                "y"
+              ]
+            }
+          },
+          "required": [
+            "Coords"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "TurnEvent": {
+      "description": "Externally-tagged Rust enum (53 variants; see crates/sim_core/src/state.rs TurnEvent). Serializes as a single-key object whose key is the variant name.",
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 1,
+      "propertyNames": {
+        "type": "string",
+        "enum": [
+          "PlanetSurveyed",
+          "MinefieldHitOwnFleet",
+          "MinefieldStruckEnemy",
+          "PacketCaught",
+          "PacketStruckOwnPlanet",
+          "PacketStruckEnemyPlanet",
+          "PatrolScrambled",
+          "InterceptLostTarget",
+          "StargateJumped",
+          "StargateFailed",
+          "CheapEngineStalled",
+          "OutOfFuel",
+          "RadiationKilledColonists",
+          "OrbitalColonyCollapsed",
+          "BattleSummary",
+          "FleetScrappedAtPlanet",
+          "FleetScrappedInSpace",
+          "ArSurfaceTroopsPerished",
+          "TeammateColonistDropBlocked",
+          "InvasionBlocked",
+          "ForeignCargoLoadBlocked",
+          "UninhabitedColonistLoadBlocked",
+          "CargoOrderFailed",
+          "RemoteMineFailed",
+          "RemoteMineArrived",
+          "RemoteMined",
+          "ColonizeFailed",
+          "Colonized",
+          "BombardFailed",
+          "BombardedEnemy",
+          "PlanetBombarded",
+          "StealCargoMissingScanner",
+          "StoleCargo",
+          "StealthRaidersStoleCargo",
+          "GroundInvasionCaptured",
+          "PlanetFellToInvasion",
+          "GroundInvasionRepelled",
+          "PlanetRepelledInvasion",
+          "ColonyPerishedHostileEnv",
+          "ScannerCompleted",
+          "StarbaseCompleted",
+          "ResearchComplete",
+          "MineLayFailed",
+          "MinefieldDetonationHitOwnFleet",
+          "MinefieldDetonated",
+          "MinefieldSweptByUs",
+          "MinefieldSweptByEnemy",
+          "SalvageLoaded",
+          "WormholeJump",
+          "WormholeCollapsed",
+          "MysteryTraderArrived",
+          "MysteryTraderTrade",
+          "MysteryTraderDeparted"
+        ]
+      },
+      "additionalProperties": {
+        "type": "object"
+      }
+    },
+    "RenderedTurnLogEntry": {
+      "type": "object",
+      "properties": {
+        "year": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "event": {
+          "$ref": "#/$defs/TurnEvent"
+        },
+        "category": {
+          "$ref": "#/$defs/TurnEventCategory"
+        },
+        "message": {
+          "type": "string"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnEventTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "replay_index": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "year",
+        "event",
+        "category",
+        "message"
+      ]
+    },
+    "Empire": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "name": {
+          "type": "string"
+        },
+        "race": {
+          "$ref": "#/$defs/RaceConfig"
+        },
+        "ai_difficulty": {
+          "$ref": "#/$defs/AiDifficulty"
+        },
+        "ai_cheese": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AiCheeseStrategy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tech": {
+          "$ref": "#/$defs/TechLevels"
+        },
+        "research_field": {
+          "$ref": "#/$defs/TechField"
+        },
+        "research_pct": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "research_invested": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "research_progress": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/TechField"
+          },
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "next_research": {
+          "$ref": "#/$defs/NextResearchPolicy"
+        },
+        "designs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ShipDesign"
+          }
+        },
+        "planet_intel": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[0-9]+$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/PlanetIntel"
+          }
+        },
+        "seen_designs": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ShipDesign"
+          }
+        },
+        "known_wormhole_links": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "unlocked_mt_parts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ComponentId"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "tech",
+        "research_field",
+        "research_pct",
+        "research_invested",
+        "designs",
+        "planet_intel",
+        "seen_designs"
+      ]
+    },
+    "PlayerView": {
+      "type": "object",
+      "properties": {
+        "year": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "width": {
+          "type": "number"
+        },
+        "height": {
+          "type": "number"
+        },
+        "empire": {
+          "$ref": "#/$defs/Empire"
+        },
+        "teams": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[0-9]+$"
+          },
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255
+          },
+          "description": "Map of stringified EmpireId -> TeamId."
+        },
+        "ally_stargates": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[0-9]+$"
+          },
+          "additionalProperties": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              }
+            ],
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "description": "Map of stringified PlanetId -> [max_mass, max_range] for allied stargates."
+        },
+        "owned_planets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Planet"
+          }
+        },
+        "planet_reports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlanetReportView"
+          }
+        },
+        "owned_fleets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Fleet"
+          }
+        },
+        "scanned_fleets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ScannedFleet"
+          }
+        },
+        "visible_minefields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Minefield"
+          }
+        },
+        "visible_packets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MineralPacket"
+          }
+        },
+        "visible_salvage": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Salvage"
+          }
+        },
+        "enable_wormholes": {
+          "type": "boolean"
+        },
+        "visible_wormholes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WormholeEndpointView"
+          }
+        },
+        "enable_mystery_trader": {
+          "type": "boolean"
+        },
+        "mystery_traders": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MysteryTraderView"
+          }
+        },
+        "recent_replays": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BattleReplay"
+          }
+        },
+        "turn_log": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RenderedTurnLogEntry"
+          }
+        },
+        "log_history": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RenderedTurnLogEntry"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "year",
+        "width",
+        "height",
+        "empire",
+        "teams",
+        "ally_stargates",
+        "owned_planets",
+        "planet_reports",
+        "owned_fleets",
+        "scanned_fleets",
+        "recent_replays",
+        "turn_log"
+      ],
+      "description": "Fog-of-war filtered snapshot seen by bots and human clients."
+    },
+    "EmpireOrders": {
+      "type": "object",
+      "properties": {
+        "research_field": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TechField"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "research_pct": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "next_research": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NextResearchPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "planet_queues": {
+          "type": "object",
+          "maxProperties": 512,
+          "propertyNames": {
+            "pattern": "^[0-9]+$"
+          },
+          "additionalProperties": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "$ref": "#/$defs/BuildQueueItem"
+            }
+          },
+          "description": "Map of stringified PlanetId -> replacement build queue. Omit a planet ID to preserve its existing queue."
+        },
+        "fleet_waypoints": {
+          "type": "object",
+          "maxProperties": 2048,
+          "propertyNames": {
+            "pattern": "^[0-9]+$"
+          },
+          "additionalProperties": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "$ref": "#/$defs/Waypoint"
+            }
+          },
+          "description": "Map of stringified FleetId -> replacement waypoint list. Omit a fleet ID to preserve its existing waypoints."
+        },
+        "fleet_battle_plans": {
+          "type": "object",
+          "maxProperties": 2048,
+          "propertyNames": {
+            "pattern": "^[0-9]+$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/BattlePlan"
+          },
+          "description": "Map of stringified FleetId -> replacement BattlePlan."
+        },
+        "fleet_repeat_orders": {
+          "type": "object",
+          "maxProperties": 2048,
+          "propertyNames": {
+            "pattern": "^[0-9]+$"
+          },
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "description": "Map of stringified FleetId -> repeat_orders flag."
+        },
+        "fleet_ops": {
+          "type": "array",
+          "maxItems": 512,
+          "items": {
+            "$ref": "#/$defs/FleetOp"
+          }
+        },
+        "fleet_renames": {
+          "type": "object",
+          "maxProperties": 2048,
+          "propertyNames": {
+            "pattern": "^[0-9]+$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 48
+          },
+          "description": "Map of stringified FleetId -> new single-line fleet name (<= 48 chars)."
+        },
+        "planet_routes": {
+          "type": "object",
+          "maxProperties": 512,
+          "propertyNames": {
+            "pattern": "^[0-9]+$"
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": "Map of stringified PlanetId -> destination PlanetId (or null to clear auto-route)."
+        },
+        "planet_packet_orders": {
+          "type": "object",
+          "maxProperties": 512,
+          "propertyNames": {
+            "pattern": "^[0-9]+$"
+          },
+          "additionalProperties": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 16
+              }
+            ],
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "description": "Map of stringified PlanetId -> [dest_planet_id_or_null, req_warp]. req_warp=0 uses the driver's safe warp."
+        },
+        "new_designs": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/ShipDesign"
+          }
+        },
+        "delete_designs": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "detonate_minefields": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "uniqueItems": true,
+          "description": "Space Demolition (Sd) only: MinefieldIds to remotely detonate during Step 8."
+        }
+      },
+      "additionalProperties": false,
+      "required": [],
+      "description": "Turn orders submitted by an empire. All fields are optional/defaulted; omitting an entity key preserves its previous state."
+    },
+    "BotTurnRequest": {
+      "type": "object",
+      "properties": {
+        "protocol_version": {
+          "type": "integer",
+          "const": 1
+        },
+        "match_id": {
+          "type": "string"
+        },
+        "game_index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "total_games": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "turn_index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "year": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "time_budget_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "fuel_budget": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bot_state": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 65536
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "view": {
+          "$ref": "#/$defs/PlayerView"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "protocol_version",
+        "match_id",
+        "game_index",
+        "total_games",
+        "turn_index",
+        "year",
+        "time_budget_ms",
+        "view"
+      ],
+      "description": "Turn input sent by the server/worker to a bot."
+    },
+    "BotTurnResponse": {
+      "type": "object",
+      "properties": {
+        "orders": {
+          "$ref": "#/$defs/EmpireOrders"
+        },
+        "bot_state": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 65536
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "orders"
+      ],
+      "description": "Turn output returned by a bot."
+    }
+  }
+}
