@@ -2501,22 +2501,50 @@ fn ensure_modern_designs_inner(
             profile.difficulty >= AiDifficulty::Hard && profile.enable_counter_design;
         if headroom_ok {
             if emp.race.prt == Prt::Ar && profile.difficulty >= AiDifficulty::Hard {
-                if let Some(cand) = crate::ar_vcr::select_best_ar_warship_design(
-                    emp,
-                    best_war_hull,
-                    map_width,
-                    scanned_fleets,
-                    year,
-                ) {
-                    push_if_missing(
-                        Some(cand),
-                        new_designs,
-                        &mut budget,
-                        &mut ship_slots_used,
-                        &mut sb_slots_used,
-                    );
+                // Stagger and cadence-gate cold VCR design tournaments so stateless WASM
+                // turns never run both primary + beam fallback tournaments on the same turn.
+                let has_primary_on_hull = emp.designs.iter().any(|d| {
+                    d.hull == best_war_hull
+                        && !d.name.starts_with("Beam ")
+                        && !d.name.starts_with("Support DD ")
+                        && !d.name.starts_with("Chaff ")
+                        && {
+                            let st = compute_design_stats_for_race(d, &emp.tech, &emp.race);
+                            st.is_armed() && st.mine_layers.is_empty()
+                        }
+                });
+                let has_beam_fallback_on_hull = emp.designs.iter().any(|d| {
+                    d.hull == best_war_hull
+                        && !d.name.starts_with("Support DD ")
+                        && !d.name.starts_with("Chaff ")
+                        && {
+                            let st = compute_design_stats_for_race(d, &emp.tech, &emp.race);
+                            st.is_armed()
+                                && st.mine_layers.is_empty()
+                                && st.cost.minerals.ironium <= 400
+                        }
+                });
+                let run_primary_vcr = !has_primary_on_hull || year.is_multiple_of(4);
+                let run_beam_vcr =
+                    !run_primary_vcr && (!has_beam_fallback_on_hull || year % 4 == 2);
+                if run_primary_vcr {
+                    if let Some(cand) = crate::ar_vcr::select_best_ar_warship_design(
+                        emp,
+                        best_war_hull,
+                        map_width,
+                        scanned_fleets,
+                        year,
+                    ) {
+                        push_if_missing(
+                            Some(cand),
+                            new_designs,
+                            &mut budget,
+                            &mut ship_slots_used,
+                            &mut sb_slots_used,
+                        );
+                    }
                 }
-                if is_capital_hull && ship_slots_used < 23 && budget > 0 {
+                if is_capital_hull && ship_slots_used < 23 && budget > 0 && run_beam_vcr {
                     if let Some(beam_cand) = crate::ar_vcr::select_best_ar_beam_fallback_design(
                         emp,
                         best_war_hull,

@@ -11848,3 +11848,189 @@ fn warship_scrambles_to_intercept_unarmed_enemy_bombers_near_colony() {
         );
     }
 }
+
+#[test]
+fn ar_vcr_design_tournaments_stagger_primary_and_beam_fallback_across_turns() {
+    use sim_core::state::{ComponentId, ShipDesign, SlotAssignment, TechLevels};
+
+    let ar_race = sim_core::rules::race_preset(Prt::Ar);
+    let mut g = generate_galaxy(9711, 24, 2);
+    g.year = 2461; // non-multiple of 4
+
+    let enemy_bb = ShipDesign {
+        id: 500,
+        name: "Enemy Heavy BB".into(),
+        hull: HullId::Battleship,
+        slots: vec![
+            SlotAssignment {
+                slot_index: 0,
+                component: ComponentId::TransGalacticScoop,
+                count: 4,
+            },
+            SlotAssignment {
+                slot_index: 2,
+                component: ComponentId::CompletePhaseShield,
+                count: 8,
+            },
+            SlotAssignment {
+                slot_index: 3,
+                component: ComponentId::ArmageddonMissile,
+                count: 6,
+            },
+            SlotAssignment {
+                slot_index: 4,
+                component: ComponentId::ArmageddonMissile,
+                count: 6,
+            },
+            SlotAssignment {
+                slot_index: 8,
+                component: ComponentId::Neutronium,
+                count: 6,
+            },
+            SlotAssignment {
+                slot_index: 9,
+                component: ComponentId::SuperComputer,
+                count: 3,
+            },
+        ],
+    };
+
+    {
+        let emp = g.empires.get_mut(&2).unwrap();
+        emp.race = ar_race;
+        emp.tech = TechLevels::new(22, 26, 18, 16, 18, 3);
+        emp.designs = sim_core::rules::starter_designs_for_race(2, 1, &emp.race);
+        emp.seen_designs.insert("1:500".to_string(), enemy_bb);
+        emp.ai_difficulty = AiDifficulty::Expert;
+    }
+
+    let prof = profile_for(AiArchetype::Standard(AiDifficulty::Expert), Prt::Ar);
+
+    // Turn 1 (year 2461, % 4 == 1): newly unlocked Battleship must design primary immediately,
+    // without running the Beam fallback tournament on the same turn.
+    let view1 = build_player_view(&g, 2).unwrap();
+    let ord1 = plan_turn_with_profile(&view1, &prof, &mut ChaCha8Rng::seed_from_u64(42));
+    let primary_bb = ord1
+        .new_designs
+        .iter()
+        .find(|d| {
+            d.hull == HullId::Battleship
+                && !d.name.starts_with("Beam ")
+                && !d.name.starts_with("Support DD ")
+                && !d.name.starts_with("Chaff ")
+        })
+        .expect("Expected AR Expert to design primary Battleship immediately at year 2461");
+    assert!(
+        !ord1
+            .new_designs
+            .iter()
+            .any(|d| d.hull == HullId::Battleship && d.name.starts_with("Beam ")),
+        "Expected AR Expert NOT to run Beam fallback tournament on the same turn as primary VCR: {:?}",
+        ord1.new_designs
+            .iter()
+            .map(|d| (&d.name, d.hull))
+            .collect::<Vec<_>>()
+    );
+
+    // Install primary high-Fe Battleship (using ord1's design if ironium > 450, else ArmageddonMissile BB).
+    let install_bb = {
+        let emp = &g.empires[&2];
+        let next_id = emp.designs.iter().map(|d| d.id).max().unwrap_or(0) + 1;
+        let p_st = compute_design_stats_for_race(primary_bb, &emp.tech, &emp.race);
+        let mut d = if p_st.cost.minerals.ironium > 450 {
+            primary_bb.clone()
+        } else {
+            ShipDesign {
+                id: next_id,
+                name: "Battleship 2461".into(),
+                hull: HullId::Battleship,
+                slots: vec![
+                    SlotAssignment {
+                        slot_index: 0,
+                        component: ComponentId::TransGalacticMizerScoop,
+                        count: 4,
+                    },
+                    SlotAssignment {
+                        slot_index: 1,
+                        component: ComponentId::Overthruster,
+                        count: 1,
+                    },
+                    SlotAssignment {
+                        slot_index: 2,
+                        component: ComponentId::ElephantHideFortress,
+                        count: 8,
+                    },
+                    SlotAssignment {
+                        slot_index: 3,
+                        component: ComponentId::ArmageddonMissile,
+                        count: 6,
+                    },
+                    SlotAssignment {
+                        slot_index: 4,
+                        component: ComponentId::ArmageddonMissile,
+                        count: 6,
+                    },
+                    SlotAssignment {
+                        slot_index: 5,
+                        component: ComponentId::ArmageddonMissile,
+                        count: 2,
+                    },
+                    SlotAssignment {
+                        slot_index: 6,
+                        component: ComponentId::ArmageddonMissile,
+                        count: 2,
+                    },
+                    SlotAssignment {
+                        slot_index: 7,
+                        component: ComponentId::ArmageddonMissile,
+                        count: 4,
+                    },
+                    SlotAssignment {
+                        slot_index: 8,
+                        component: ComponentId::Neutronium,
+                        count: 6,
+                    },
+                    SlotAssignment {
+                        slot_index: 9,
+                        component: ComponentId::SuperComputer,
+                        count: 3,
+                    },
+                    SlotAssignment {
+                        slot_index: 10,
+                        component: ComponentId::SuperComputer,
+                        count: 3,
+                    },
+                ],
+            }
+        };
+        d.id = next_id;
+        d
+    };
+    g.empires.get_mut(&2).unwrap().designs.push(install_bb);
+
+    // Turn 2 (year 2462, % 4 == 2): primary exists -> skips primary VCR, runs Beam fallback VCR.
+    g.year = 2462;
+    let view2 = build_player_view(&g, 2).unwrap();
+    let ord2 = plan_turn_with_profile(&view2, &prof, &mut ChaCha8Rng::seed_from_u64(42));
+    let beam_bb = ord2
+        .new_designs
+        .iter()
+        .find(|d| d.hull == HullId::Battleship && d.name.starts_with("Beam "))
+        .expect("Expected AR Expert to design Beam Battleship fallback on turn 2 (year 2462)");
+    let beam_st =
+        compute_design_stats_for_race(beam_bb, &view2.empire.tech, &view2.empire.race);
+    assert!(
+        beam_st.cost.minerals.ironium <= 400,
+        "Expected Beam Battleship fallback ironium <= 400, got {}",
+        beam_st.cost.minerals.ironium
+    );
+    assert!(
+        !ord2.new_designs.iter().any(|d| {
+            d.hull == HullId::Battleship
+                && !d.name.starts_with("Beam ")
+                && !d.name.starts_with("Support DD ")
+                && !d.name.starts_with("Chaff ")
+        }),
+        "Expected AR Expert NOT to run primary Battleship VCR on year 2462 when primary exists"
+    );
+}

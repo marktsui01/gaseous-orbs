@@ -1052,7 +1052,12 @@ fn try_defensive_scramble_t4(
             false,
         );
         if !opp_mobile.is_empty() {
-            if let Some(v) = crate::ar_vcr::evaluate_ar_engagement_vcr(
+            let comb_own = def_own_pwr.saturating_add(already_pwr);
+            if comb_own >= threat_pwr.saturating_mul(4) {
+                should_anchor_sb = false;
+            } else if comb_own.saturating_mul(4) < threat_pwr {
+                should_anchor_sb = true;
+            } else if let Some(v) = crate::ar_vcr::evaluate_ar_engagement_vcr(
                 emp,
                 &my_mobile,
                 None,
@@ -1068,7 +1073,7 @@ fn try_defensive_scramble_t4(
                     should_anchor_sb = true;
                 }
             } else {
-                should_anchor_sb = def_own_pwr.saturating_add(already_pwr) < threat_pwr;
+                should_anchor_sb = comb_own < threat_pwr;
             }
         } else {
             should_anchor_sb = def_own_pwr.saturating_add(already_pwr) < threat_pwr;
@@ -1769,7 +1774,27 @@ pub fn dispatch_combat_fleet_t4_with_index(
             })
             .flatten();
         let ar_deadlock_cap = if large_map { 56 } else { 40 };
-        if let Some(v) = crate::ar_vcr::evaluate_ar_engagement_vcr(
+        let vcr_min_ships = if max_enemy_stack >= 16 {
+            min_strike_ships
+        } else {
+            min_strike_ships.min(if target_has_sb { 14 } else { 8 })
+        };
+        let opp_pwr_est = eff_target_threat.saturating_add(nearby_enemy_pwr / 2);
+        if opp_sb.is_none()
+            && !opp_mobile.is_empty()
+            && opp_pwr_est > 0
+            && stack_power >= opp_pwr_est.saturating_mul(4)
+        {
+            if stack_ships >= vcr_min_ships {
+                ready_to_strike = true;
+            }
+        } else if opp_sb.is_none()
+            && !opp_mobile.is_empty()
+            && stack_ships < ar_deadlock_cap
+            && stack_power.saturating_mul(4) < opp_pwr_est
+        {
+            ready_to_strike = false;
+        } else if let Some(v) = crate::ar_vcr::evaluate_ar_engagement_vcr(
             emp,
             &my_mobile,
             None,
@@ -1780,11 +1805,6 @@ pub fn dispatch_combat_fleet_t4_with_index(
         ) {
             if v.should_engage {
                 tactic = v.best_tactic;
-                let vcr_min_ships = if max_enemy_stack >= 16 {
-                    min_strike_ships
-                } else {
-                    min_strike_ships.min(if target_has_sb { 14 } else { 8 })
-                };
                 if stack_ships >= vcr_min_ships {
                     ready_to_strike = true;
                 }
@@ -1792,7 +1812,7 @@ pub fn dispatch_combat_fleet_t4_with_index(
                 ready_to_strike = false;
             }
         } else if stack_ships < ar_deadlock_cap {
-            let need = (eff_target_threat.saturating_add(nearby_enemy_pwr / 2) as f32) * req_ratio;
+            let need = (opp_pwr_est as f32) * req_ratio;
             ready_to_strike = has_min_stack && (stack_power as f32) >= need;
         }
     }
