@@ -5,10 +5,13 @@ import {
   buildTimelineNavigation,
   canTogglePublicSpectate,
   chartIconSvg,
+  computeHeadToHeadSnapshot,
   computePreTurnAlerts,
   computeTimelineSparklineBars,
   escHtml,
   estimatedResearchRpYr,
+  findBattleNavigation,
+  findStepTurnId,
   fleetCanColonize,
   fleetMaxWarp,
   getActiveAuthToken,
@@ -107,6 +110,7 @@ const state = {
   mapLayers: loadSavedMapLayers(),
   historyNodes: [],
   historyGameId: null,
+  historyPov: null,
   historyReqSeq: 0,
   preferredBranch: null,
   timelineMetric: "kt",
@@ -117,6 +121,7 @@ const state = {
   checkingOut: false,
   replayActive: false,
   replayPaused: false,
+  replayScrubbing: false,
   replayTimer: null,
   replaySpeedMs: 800,
   replayOriginTurnId: null,
@@ -160,6 +165,12 @@ const state = {
   spectatorPollTimer: null,
   spectatorPollBusy: false,
   spectatorPendingLatest: null,
+  spectatorNavSeq: 0,
+  spectatorCheckoutAbort: null,
+  prefetchAbort: null,
+  prefetchInFlightKey: null,
+  spectatorTurnCache: new Map(),
+  spectatorCompareOpen: false,
 };
 
 const els = {
@@ -168,7 +179,9 @@ const els = {
   mobPublicBadge: document.getElementById("mob-public-badge"),
   hudResearchBox: document.getElementById("hud-research-box"),
   hudSpectatorBox: document.getElementById("hud-spectator-box"),
+  hudArenaGameSelect: document.getElementById("hud-arena-game-select"),
   hudSpectatorPov: document.getElementById("hud-spectator-pov"),
+  btnSpectatorCompare: document.getElementById("btn-spectator-compare"),
   hudSpectatorFollowWrap: document.getElementById("hud-spectator-follow-wrap"),
   hudSpectatorFollow: document.getElementById("hud-spectator-follow"),
   btnSpectatorCopyLink: document.getElementById("btn-spectator-copy-link"),
@@ -180,8 +193,12 @@ const els = {
   spectatorNewTurnBanner: document.getElementById("spectator-new-turn-banner"),
   spectatorNewTurnText: document.getElementById("spectator-new-turn-text"),
   btnSpectatorJumpLive: document.getElementById("btn-spectator-jump-live"),
+  spectatorCompareStrip: document.getElementById("spectator-compare-strip"),
   mobResearchBox: document.getElementById("mob-research-box"),
   mobSpectatorControls: document.getElementById("mob-spectator-controls"),
+  mobArenaGameWrap: document.getElementById("mob-arena-game-wrap"),
+  mobArenaGameSelect: document.getElementById("mob-arena-game-select"),
+  btnMobSpectatorCompare: document.getElementById("btn-mob-spectator-compare"),
   mobMenuSpectatorPov: document.getElementById("mob-menu-spectator-pov"),
   mobSpectatorFollowWrap: document.getElementById("mob-spectator-follow-wrap"),
   mobSpectatorFollow: document.getElementById("mob-spectator-follow"),
@@ -205,11 +222,18 @@ const els = {
   pastTurnText: document.getElementById("past-turn-text"),
   btnJumpLatest: document.getElementById("btn-jump-latest"),
   replayBar: document.getElementById("replay-bar"),
+  btnReplayStart: document.getElementById("btn-replay-start"),
+  btnReplayPrevBattle: document.getElementById("btn-replay-prev-battle"),
+  btnReplayBack5: document.getElementById("btn-replay-back5"),
   btnReplayPlay: document.getElementById("btn-replay-play"),
   btnReplayPrev: document.getElementById("btn-replay-prev"),
   btnReplayNext: document.getElementById("btn-replay-next"),
+  btnReplayFwd5: document.getElementById("btn-replay-fwd5"),
+  btnReplayNextBattle: document.getElementById("btn-replay-next-battle"),
+  replayScrubber: document.getElementById("replay-scrubber"),
   replayStatus: document.getElementById("replay-status"),
   btnReplaySpeed: document.getElementById("btn-replay-speed"),
+  btnReplayVcr: document.getElementById("btn-replay-vcr"),
   btnReplayStay: document.getElementById("btn-replay-stay"),
   btnReplayExit: document.getElementById("btn-replay-exit"),
   timelineModalBody: document.getElementById("timeline-modal-body"),
@@ -468,7 +492,14 @@ function clearPlotMode() {
 }
 
 function syncToastBottom() {
+  const pane = document.querySelector(".starmap-pane");
   const mm = document.getElementById("starmap-minimap");
+  const legendH = document.querySelector(".map-legend")?.getBoundingClientRect().height || 0;
+  const toolbarH = document.querySelector(".map-toolbar")?.getBoundingClientRect().height || 0;
+  if (pane) {
+    pane.style.setProperty("--map-legend-h", `${Math.ceil(legendH || 42)}px`);
+    pane.style.setProperty("--map-toolbar-h", `${Math.ceil(toolbarH || 40)}px`);
+  }
   if (isMobileLayout()) {
     if (els.toastContainer) {
       els.toastContainer.style.bottom = "";
@@ -477,7 +508,6 @@ function syncToastBottom() {
     if (mm) mm.style.bottom = "";
     return;
   }
-  const legendH = document.querySelector(".map-legend")?.getBoundingClientRect().height || 0;
   const bot = legendH > 0 ? `${Math.ceil(legendH + 22)}px` : "76px";
   const mmVisible = Boolean(mm && getComputedStyle(mm).display !== "none");
   if (els.toastContainer) {
@@ -961,7 +991,7 @@ const arenaModal = new ArenaModalController(
   {
     getAuthUser: () => state.authUser,
     onWatchGame: (seriesId, gameIndex) => {
-      enterArenaSpectatorMode(seriesId, gameIndex);
+      enterArenaSpectatorMode(seriesId, gameIndex, { startAtFirstTurn: true });
     },
     onOpenScoreGraph: async (seriesId, gameIndex) => {
       victoryModal.setLoading(`Arena Series #${seriesId} Game ${gameIndex + 1}`);
@@ -1069,9 +1099,16 @@ function openModal(id) {
   el.querySelector(".modal-close")?.focus?.();
 }
 
+function isReplayBarVisible() {
+  return Boolean(
+    state.gameState &&
+      (state.replayActive || (isSpectating() && getTimelineNav().branchPath.length >= 2))
+  );
+}
+
 function syncBottomOverlayClasses() {
   document.body.classList.toggle("mobile-spectating", isSpectating());
-  document.body.classList.toggle("mobile-replay-active", Boolean(state.replayActive && state.gameState));
+  document.body.classList.toggle("mobile-replay-active", isReplayBarVisible());
 }
 
 function syncExportButtonState() {
@@ -1182,13 +1219,127 @@ function getTimelineNav() {
   );
 }
 
+const REPLAY_SPEEDS = [800, 400, 180, 80];
+const REPLAY_SPEED_LABELS = { 800: "1x", 400: "2x", 180: "4x", 80: "8x" };
+const SPECTATOR_TURN_CACHE_MAX = 32;
+
+function abortSpectatorRequests() {
+  if (state.spectatorCheckoutAbort) {
+    state.spectatorCheckoutAbort.abort();
+    state.spectatorCheckoutAbort = null;
+  }
+  if (state.prefetchAbort) {
+    state.prefetchAbort.abort();
+    state.prefetchAbort = null;
+  }
+  state.prefetchInFlightKey = null;
+}
+
+function spectatorCacheKey(turnId, pov = state.spectatorPov) {
+  if (turnId == null) return null;
+  if (state.spectatorArena) {
+    return `arena:${state.spectatorArena.seriesId}:${state.spectatorArena.gameIndex}:${pov}:${turnId}`;
+  }
+  if (state.gameState?.status === "finished" && state.spectatorGameId != null) {
+    return `pub:${state.spectatorGameId}:${pov}:${turnId}`;
+  }
+  return null;
+}
+
+function lruCacheGet(key) {
+  if (!key || !state.spectatorTurnCache.has(key)) return undefined;
+  const val = state.spectatorTurnCache.get(key);
+  state.spectatorTurnCache.delete(key);
+  state.spectatorTurnCache.set(key, val);
+  return val;
+}
+
+function lruCacheSet(key, val) {
+  if (!key || !val) return;
+  if (state.spectatorTurnCache.has(key)) {
+    state.spectatorTurnCache.delete(key);
+  }
+  state.spectatorTurnCache.set(key, val);
+  while (state.spectatorTurnCache.size > SPECTATOR_TURN_CACHE_MAX) {
+    const oldestKey = state.spectatorTurnCache.keys().next().value;
+    state.spectatorTurnCache.delete(oldestKey);
+  }
+}
+
+function hasImmutableHistoryReady() {
+  const gs = state.gameState;
+  if (!gs) return false;
+  const immutable = Boolean(state.spectatorArena) || gs.status === "finished";
+  return (
+    immutable &&
+    state.historyGameId === gs.game_id &&
+    state.historyPov === state.spectatorPov &&
+    state.historyNodes.length > 0
+  );
+}
+
+function prefetchSpectatorTurn() {
+  if (!isSpectating() || !state.replayActive || state.replayPaused || state.replayScrubbing) return;
+  const nav = getTimelineNav();
+  const nextTid = nav.nextTurnId;
+  if (nextTid == null) return;
+  const pov = state.spectatorPov;
+  const key = spectatorCacheKey(nextTid, pov);
+  if (!key || state.spectatorTurnCache.has(key) || state.prefetchInFlightKey === key) return;
+  if (state.prefetchAbort) {
+    state.prefetchAbort.abort();
+    state.prefetchAbort = null;
+  }
+  const ac = new AbortController();
+  const seq = state.spectatorNavSeq;
+  const arenaCtx = state.spectatorArena
+    ? { seriesId: state.spectatorArena.seriesId, gameIndex: state.spectatorArena.gameIndex }
+    : null;
+  const gid = state.spectatorGameId || state.gameState?.game_id;
+  state.prefetchAbort = ac;
+  state.prefetchInFlightKey = key;
+  const req = arenaCtx
+    ? api.arenaGetGame(arenaCtx.seriesId, arenaCtx.gameIndex, {
+        turnId: nextTid,
+        pov,
+        signal: ac.signal,
+      })
+    : api.getPublicGame(gid, { turnId: nextTid, pov, signal: ac.signal });
+  req
+    .then((gs) => {
+      if (seq !== state.spectatorNavSeq || pov !== state.spectatorPov) return;
+      lruCacheSet(key, gs);
+    })
+    .catch(() => {})
+    .finally(() => {
+      if (state.prefetchInFlightKey === key) state.prefetchInFlightKey = null;
+      if (state.prefetchAbort === ac) state.prefetchAbort = null;
+    });
+}
+
+function syncArenaUrlTurn() {
+  if (state.spectatorArena && state.gameState?.timeline?.current_turn_id != null) {
+    setArenaUrlParams(
+      state.spectatorArena.seriesId,
+      state.spectatorArena.gameIndex,
+      state.gameState.timeline.current_turn_id
+    );
+  }
+}
+
 function stopReplay(render = true) {
   if (state.replayTimer) {
     clearTimeout(state.replayTimer);
     state.replayTimer = null;
   }
+  if (state.prefetchAbort) {
+    state.prefetchAbort.abort();
+    state.prefetchAbort = null;
+    state.prefetchInFlightKey = null;
+  }
   state.replayActive = false;
   state.replayPaused = false;
+  syncArenaUrlTurn();
   if (render) syncTimelineControls();
 }
 
@@ -1204,7 +1355,7 @@ async function exitReplay({ restoreOrigin = true } = {}) {
     state.gameState &&
     state.gameState.timeline?.current_turn_id !== originTid
   ) {
-    await checkoutTurnId(originTid, { keepBranch: originBranch });
+    await checkoutTurnId(originTid, { keepBranch: originBranch, updateUrl: true });
     return;
   }
   syncTimelineControls();
@@ -1216,17 +1367,19 @@ function scheduleReplayTick() {
     state.replayTimer = null;
   }
   if (!state.replayActive || state.replayPaused) return;
+  prefetchSpectatorTurn();
   state.replayTimer = setTimeout(async () => {
     state.replayTimer = null;
-    if (!state.replayActive || state.replayPaused || !state.gameState) return;
+    if (!state.replayActive || state.replayPaused || state.replayScrubbing || !state.gameState) return;
     const nav = getTimelineNav();
     if (!nav.nextTurnId) {
       state.replayPaused = true;
+      syncArenaUrlTurn();
       syncTimelineControls();
       toast(`Replay reached end of ${nav.activeBranch} (Yr ${nav.current?.year ?? state.gameState.view.year}).`);
       return;
     }
-    await checkoutTurnId(nav.nextTurnId, { keepReplay: true });
+    await checkoutTurnId(nav.nextTurnId, { keepReplay: true, updateUrl: false });
     if (state.replayActive && !state.replayPaused) {
       scheduleReplayTick();
     }
@@ -1240,7 +1393,9 @@ async function startReplay(fromTurnId = null, branchName = null) {
     state.replayOriginBranch =
       state.preferredBranch || state.gameState.timeline?.branch_name || null;
   }
-  await refreshTimelineHistory();
+  if (!hasImmutableHistoryReady()) {
+    await refreshTimelineHistory();
+  }
   if (branchName) state.preferredBranch = branchName;
   const nav = getTimelineNav();
   state.replayActive = true;
@@ -1248,7 +1403,7 @@ async function startReplay(fromTurnId = null, branchName = null) {
   closeModal("modal-timeline");
   const startId = fromTurnId ?? nav.branchPath[0]?.id ?? null;
   if (startId != null && startId !== state.gameState.timeline?.current_turn_id) {
-    await checkoutTurnId(startId, { keepReplay: true, keepBranch: nav.activeBranch });
+    await checkoutTurnId(startId, { keepReplay: true, keepBranch: nav.activeBranch, updateUrl: false });
   } else {
     syncTimelineControls();
   }
@@ -1259,10 +1414,12 @@ async function startReplay(fromTurnId = null, branchName = null) {
 
 async function refreshTimelineHistory() {
   const gid = state.gameState?.game_id;
+  const pov = state.spectatorPov;
   const reqSeq = ++state.historyReqSeq;
   if (!gid) {
     state.historyNodes = [];
     state.historyGameId = null;
+    state.historyPov = null;
     syncTimelineControls();
     return;
   }
@@ -1271,15 +1428,16 @@ async function refreshTimelineHistory() {
       ? await api.arenaGetHistory(
           state.spectatorArena.seriesId,
           state.spectatorArena.gameIndex,
-          { pov: state.spectatorPov === "omniscient" ? null : state.spectatorPov }
+          { pov: pov === "omniscient" ? null : pov }
         )
       : isSpectating()
         ? await api.getPublicHistory(gid, {
-            pov: state.spectatorPov === "omniscient" ? null : state.spectatorPov,
+            pov: pov === "omniscient" ? null : pov,
           })
         : await api.getHistory(gid);
     if (reqSeq !== state.historyReqSeq || state.gameState?.game_id !== gid) return;
     state.historyGameId = gid;
+    state.historyPov = isSpectating() ? pov : null;
     state.historyNodes = res.nodes || [];
     syncTimelineControls();
     if (!document.getElementById("modal-timeline")?.classList.contains("hidden")) {
@@ -1327,16 +1485,22 @@ function setSpectateUrlParam(gameId) {
   }
 }
 
-function setArenaUrlParams(seriesId, gameIndex) {
+function setArenaUrlParams(seriesId, gameIndex, turnId = null) {
   try {
     const url = new URL(window.location.href);
     if (seriesId != null && gameIndex != null) {
       url.searchParams.set("arena_series", String(seriesId));
       url.searchParams.set("arena_game", String(gameIndex));
       url.searchParams.delete("spectate");
+      if (turnId != null && Number.isSafeInteger(Number(turnId)) && Number(turnId) >= 0) {
+        url.searchParams.set("turn_id", String(Number(turnId)));
+      } else {
+        url.searchParams.delete("turn_id");
+      }
     } else {
       url.searchParams.delete("arena_series");
       url.searchParams.delete("arena_game");
+      url.searchParams.delete("turn_id");
     }
     window.history.replaceState({}, "", url.pathname + url.search + url.hash);
   } catch {
@@ -1363,6 +1527,7 @@ async function pollSpectatorStatus() {
     if (!isSpectating() || (state.spectatorGameId || state.gameState?.game_id) !== gid) return;
     const curTid = state.gameState?.timeline?.current_turn_id ?? 0;
     if (st.latest_turn_id && st.latest_turn_id !== curTid) {
+      state.spectatorTurnCache.clear();
       const canAutoAdvance =
         state.spectatorFollowLive &&
         !state.replayActive &&
@@ -1397,10 +1562,16 @@ async function enterSpectatorMode(
   gameId,
   { startReplayFromBeginning = false, pov = "omniscient", turnId = null } = {}
 ) {
+  const seq = ++state.spectatorNavSeq;
+  abortSpectatorRequests();
+  state.spectatorTurnCache.clear();
+  const ac = new AbortController();
+  state.spectatorCheckoutAbort = ac;
   try {
     try {
       await flushPendingOrders();
     } catch {}
+    if (seq !== state.spectatorNavSeq) return;
     cancelPendingSave();
     stopMpPolling();
     stopLobbyPolling();
@@ -1412,30 +1583,43 @@ async function enterSpectatorMode(
       prefetchedHistory = await api.getPublicHistory(gameId, {
         pov: pov === "omniscient" ? null : pov,
       });
+      if (seq !== state.spectatorNavSeq) return;
       initialTurnId = prefetchedHistory?.nodes?.[0]?.id ?? null;
     }
     const gs = await api.getPublicGame(gameId, {
       pov,
       turnId: initialTurnId,
+      signal: ac.signal,
     });
+    if (seq !== state.spectatorNavSeq) return;
     state.spectatorArena = null;
     state.spectatorGameId = Number(gameId);
     state.spectatorPov = pov;
+    state.spectatorCompareOpen = false;
     state.spectatorFocusEmpireId = gs.spectator_empires?.[0]?.id ?? 1;
     state.spectatorListFilter = "all";
     state.spectatorFollowLive = false;
     state.spectatorPendingLatest = null;
     state.turnReplaysCache.clear();
+    if (prefetchedHistory?.nodes) {
+      state.historyGameId = Number(gameId);
+      state.historyPov = pov;
+      state.historyNodes = prefetchedHistory.nodes;
+    }
     setSpectateUrlParam(gameId);
     closeModal("modal-auth", { force: true });
     closeModal("modal-games", { force: true });
     closeModal("modal-arena", { force: true });
     closeModal("modal-lobby");
-    applyLoadedGame(gs, false, { clearLastGame: false });
+    applyLoadedGame(gs, false, {
+      clearLastGame: false,
+      skipHistoryRefresh: Boolean(prefetchedHistory?.nodes?.length),
+    });
     if (prefetchedHistory?.nodes) {
-      state.historyGameId = Number(gameId);
-      state.historyNodes = prefetchedHistory.nodes;
       syncTimelineControls();
+    }
+    if (gs.status === "finished" && gs.timeline?.current_turn_id != null) {
+      lruCacheSet(spectatorCacheKey(gs.timeline.current_turn_id, pov), gs);
     }
     startSpectatorPolling();
     if (startReplayFromBeginning) {
@@ -1444,6 +1628,7 @@ async function enterSpectatorMode(
       toast(`Spectating "${gs.name}" (Yr ${gs.game_status.year})`);
     }
   } catch (err) {
+    if (err?.name === "AbortError" || seq !== state.spectatorNavSeq) return;
     setSpectateUrlParam(null);
     const errMsg = `Cannot spectate game: ${err.message}`;
     if (!state.gameState) {
@@ -1458,70 +1643,104 @@ async function enterSpectatorMode(
       await openGamesModal("public");
     }
     toast(errMsg, true);
+  } finally {
+    if (state.spectatorCheckoutAbort === ac) state.spectatorCheckoutAbort = null;
   }
 }
 
 async function enterArenaSpectatorMode(
   seriesId,
   gameIndex,
-  { startReplayFromBeginning = false, pov = "omniscient", turnId = null } = {}
+  { startAtFirstTurn = true, startReplayFromBeginning = false, pov = "omniscient", turnId = null } = {}
 ) {
+  const sNum = Number(seriesId);
+  const gNum = Number(gameIndex);
+  const cachedSeriesDetail =
+    state.spectatorArena?.seriesId === sNum ? state.spectatorArena.seriesDetail || null : null;
+  const seq = ++state.spectatorNavSeq;
+  abortSpectatorRequests();
+  state.spectatorTurnCache.clear();
+  const ac = new AbortController();
+  state.spectatorCheckoutAbort = ac;
   try {
     try {
       await flushPendingOrders();
     } catch {}
+    if (seq !== state.spectatorNavSeq) return;
     cancelPendingSave();
     stopMpPolling();
     stopLobbyPolling();
     stopSpectatorPolling();
     stopReplay(false);
-    let initialTurnId = turnId;
-    const prefetchedHistory = await api.arenaGetHistory(seriesId, gameIndex, {
+    const histPromise = api.arenaGetHistory(sNum, gNum, {
       pov: pov === "omniscient" ? null : pov,
+      signal: ac.signal,
     });
-    if (startReplayFromBeginning && initialTurnId == null) {
-      initialTurnId = prefetchedHistory?.nodes?.[0]?.id ?? null;
+    const seriesPromise = cachedSeriesDetail
+      ? Promise.resolve(cachedSeriesDetail)
+      : api.arenaGetSeries(sNum, { signal: ac.signal }).catch(() => null);
+    const [prefetchedHistory, seriesDetail] = await Promise.all([histPromise, seriesPromise]);
+    if (seq !== state.spectatorNavSeq) return;
+    const nodes = prefetchedHistory?.nodes || [];
+    let initialTurnId = turnId;
+    if (initialTurnId != null && nodes.length > 0 && !nodes.some((n) => n.id === initialTurnId)) {
+      toast(`Turn #${initialTurnId} not found in this replay — opened Yr ${nodes[0].year}.`);
+      initialTurnId = nodes[0].id;
+    } else if (initialTurnId == null && (startAtFirstTurn || startReplayFromBeginning)) {
+      initialTurnId = nodes[0]?.id ?? null;
     }
-    const gs = await api.arenaGetGame(seriesId, gameIndex, {
+    const gs = await api.arenaGetGame(sNum, gNum, {
       pov,
       turnId: initialTurnId,
+      signal: ac.signal,
     });
+    if (seq !== state.spectatorNavSeq) return;
     state.spectatorArena = {
-      seriesId: Number(seriesId),
-      gameIndex: Number(gameIndex),
+      seriesId: sNum,
+      gameIndex: gNum,
       title: gs.name,
+      seriesDetail: seriesDetail || null,
     };
     state.spectatorGameId = Number(gs.game_id);
     state.spectatorPov = pov;
+    state.spectatorCompareOpen = Boolean(gs.spectator_omniscient && !isMobileLayout());
     state.spectatorFocusEmpireId = gs.spectator_empires?.[0]?.id ?? 1;
     state.spectatorListFilter = "all";
     state.spectatorFollowLive = false;
     state.spectatorPendingLatest = null;
     state.turnReplaysCache.clear();
-    setArenaUrlParams(seriesId, gameIndex);
+    const resolvedTid = gs.timeline?.current_turn_id ?? initialTurnId;
+    lruCacheSet(spectatorCacheKey(resolvedTid, pov), gs);
+    state.historyGameId = Number(gs.game_id);
+    state.historyPov = pov;
+    state.historyNodes = nodes;
+    setArenaUrlParams(sNum, gNum, resolvedTid);
     closeModal("modal-auth", { force: true });
     closeModal("modal-games", { force: true });
     closeModal("modal-arena", { force: true });
     closeModal("modal-lobby");
-    applyLoadedGame(gs, false, { clearLastGame: false });
-    if (prefetchedHistory?.nodes) {
-      state.historyGameId = Number(gs.game_id);
-      state.historyNodes = prefetchedHistory.nodes;
-      syncTimelineControls();
-    }
+    applyLoadedGame(gs, false, {
+      clearLastGame: false,
+      skipHistoryRefresh: nodes.length > 0,
+    });
+    syncTimelineControls();
+    renderSpectatorCompareStrip();
     if (startReplayFromBeginning) {
-      await startReplay(initialTurnId);
+      await startReplay(resolvedTid);
     } else {
       toast(`Spectating Arena "${gs.name}" (Yr ${gs.game_status.year})`);
     }
   } catch (err) {
-    setArenaUrlParams(null, null);
+    if (err?.name === "AbortError" || seq !== state.spectatorNavSeq) return;
+    setArenaUrlParams(null, null, null);
     const errMsg = `Cannot open Arena replay: ${err.message}`;
     if (!state.gameState) {
       closeModal("modal-auth", { force: true });
-      await openArenaModal("leaderboard", Number(seriesId));
+      await openArenaModal("leaderboard", sNum);
     }
     toast(errMsg, true);
+  } finally {
+    if (state.spectatorCheckoutAbort === ac) state.spectatorCheckoutAbort = null;
   }
 }
 
@@ -1529,39 +1748,65 @@ async function switchSpectatorPov(nextPov) {
   if (!isSpectating()) return;
   const gid = state.spectatorGameId || state.gameState?.game_id;
   const turnId = state.gameState?.timeline?.current_turn_id ?? null;
+  const arenaCtx = state.spectatorArena
+    ? { seriesId: state.spectatorArena.seriesId, gameIndex: state.spectatorArena.gameIndex }
+    : null;
   if (!gid) return;
+  const seq = ++state.spectatorNavSeq;
+  abortSpectatorRequests();
+  state.spectatorTurnCache.clear();
+  const ac = new AbortController();
+  state.spectatorCheckoutAbort = ac;
   try {
-    const gs = state.spectatorArena
-      ? await api.arenaGetGame(state.spectatorArena.seriesId, state.spectatorArena.gameIndex, {
+    const gs = arenaCtx
+      ? await api.arenaGetGame(arenaCtx.seriesId, arenaCtx.gameIndex, {
           pov: nextPov,
           turnId,
+          signal: ac.signal,
         })
-      : await api.getPublicGame(gid, { pov: nextPov, turnId });
+      : await api.getPublicGame(gid, { pov: nextPov, turnId, signal: ac.signal });
+    if (seq !== state.spectatorNavSeq) return;
     state.spectatorPov = nextPov;
+    state.spectatorCompareOpen =
+      nextPov === "omniscient" && Boolean(state.spectatorArena) && !isMobileLayout();
     state.turnReplaysCache.clear();
     if (nextPov.startsWith("empire:")) {
       state.spectatorFocusEmpireId = Number(nextPov.slice(7)) || 1;
     }
+    const resolvedTid = gs.timeline?.current_turn_id ?? turnId;
+    if (arenaCtx || gs.status === "finished") {
+      lruCacheSet(spectatorCacheKey(resolvedTid, nextPov), gs);
+    }
     applyLoadedGame(gs, false, { clearLastGame: false });
+    renderSpectatorCompareStrip();
     await refreshTimelineHistory();
   } catch (err) {
+    if (err?.name === "AbortError" || seq !== state.spectatorNavSeq) return;
     toast(`Failed to switch perspective: ${err.message}`, true);
+  } finally {
+    if (state.spectatorCheckoutAbort === ac) state.spectatorCheckoutAbort = null;
   }
 }
 
 async function exitSpectatorMode() {
   const prevArenaSeriesId = state.spectatorArena?.seriesId ?? null;
+  state.spectatorNavSeq++;
+  abortSpectatorRequests();
+  state.spectatorTurnCache.clear();
   stopSpectatorPolling();
   stopReplay(false);
   vcrViewer.stop();
   setSpectateUrlParam(null);
-  setArenaUrlParams(null, null);
+  setArenaUrlParams(null, null, null);
   state.spectatorArena = null;
   state.spectatorGameId = null;
   state.spectatorPov = "omniscient";
+  state.spectatorCompareOpen = false;
   state.spectatorPendingLatest = null;
   state.spectatorFollowLive = false;
+  state.historyPov = null;
   renderSpectatorNewTurnBanner();
+  renderSpectatorCompareStrip();
   applyLoadedGame(null, false, { clearLastGame: false });
   if (prevArenaSeriesId != null) {
     await openArenaModal("leaderboard", prevArenaSeriesId);
@@ -1754,36 +1999,104 @@ function syncTimelineControls() {
     }
   }
   if (els.replayBar) {
-    els.replayBar.classList.toggle("hidden", !state.replayActive);
-    if (state.replayActive) {
-      if (els.replayStatus) {
-        els.replayStatus.textContent = `Yr ${gs.game_status.year} (${bName})`;
+    const showBar = isReplayBarVisible();
+    els.replayBar.classList.toggle("hidden", !showBar);
+    if (showBar) {
+      const bNav = findBattleNavigation(nav.branchPath, gs.timeline?.current_turn_id ?? null);
+      const lastNode = nav.branchPath[nav.branchPath.length - 1];
+      const latestYear = lastNode?.year ?? gs.game_status.year;
+      const isPlaying = state.replayActive && !state.replayPaused;
+      if (els.replayStatus && !state.replayScrubbing) {
+        els.replayStatus.textContent = isSpec
+          ? `Yr ${gs.game_status.year} / ${latestYear}`
+          : `Yr ${gs.game_status.year} (${bName})`;
       }
       if (els.btnReplayPlay) {
-        els.btnReplayPlay.textContent = state.replayPaused ? "▶" : "||";
-        els.btnReplayPlay.title = state.replayPaused ? "Resume Replay" : "Pause Replay";
+        els.btnReplayPlay.textContent = isPlaying ? "||" : "▶";
+        els.btnReplayPlay.title = isPlaying ? "Pause Replay (Space)" : "Play Replay (Space)";
       }
       if (els.btnReplaySpeed) {
-        els.btnReplaySpeed.textContent = state.replaySpeedMs <= 400 ? "2x" : "1x";
+        els.btnReplaySpeed.textContent = REPLAY_SPEED_LABELS[state.replaySpeedMs] || "1x";
       }
-      if (els.btnReplayPrev) els.btnReplayPrev.disabled = busy || !hasPrev;
-      if (els.btnReplayNext) els.btnReplayNext.disabled = busy || !hasNext;
+      if (els.btnReplayStart) {
+        els.btnReplayStart.disabled = !nav.branchPath.length || nav.currentIndexInPath <= 0;
+      }
+      if (els.btnReplayPrevBattle) {
+        els.btnReplayPrevBattle.disabled = bNav.prevBattleId == null;
+        els.btnReplayPrevBattle.title =
+          bNav.prevBattleYear != null
+            ? `Previous Battle: Yr ${bNav.prevBattleYear} ([)`
+            : "No earlier battle turn ([)";
+      }
+      if (els.btnReplayNextBattle) {
+        els.btnReplayNextBattle.disabled = bNav.nextBattleId == null;
+        els.btnReplayNextBattle.title =
+          bNav.nextBattleYear != null
+            ? `Next Battle: Yr ${bNav.nextBattleYear} (])`
+            : "No later battle turn (])";
+      }
+      if (els.btnReplayBack5) els.btnReplayBack5.disabled = !hasPrev;
+      if (els.btnReplayPrev) els.btnReplayPrev.disabled = (!isSpec && busy) || !hasPrev;
+      if (els.btnReplayNext) els.btnReplayNext.disabled = (!isSpec && busy) || !hasNext;
+      if (els.btnReplayFwd5) els.btnReplayFwd5.disabled = !hasNext;
+      if (els.replayScrubber && !state.replayScrubbing) {
+        const maxIdx = Math.max(0, nav.branchPath.length - 1);
+        els.replayScrubber.max = String(maxIdx);
+        els.replayScrubber.value = String(Math.max(0, nav.currentIndexInPath));
+        els.replayScrubber.disabled = maxIdx === 0;
+      }
+      if (els.btnReplayVcr) {
+        els.btnReplayVcr.classList.toggle("hidden", !bNav.currentHasBattles);
+      }
+      els.btnReplayStay?.classList.toggle("hidden", isSpec);
+      els.btnReplayExit?.classList.toggle("hidden", isSpec);
     }
   }
   syncBottomOverlayClasses();
   renderMpHud();
 }
 
-async function checkoutTurnId(turnId, { keepReplay = false, keepBranch = null } = {}) {
+async function checkoutTurnId(
+  turnId,
+  { keepReplay = false, keepBranch = null, updateUrl = false } = {}
+) {
   const gs = state.gameState;
-  if (!gs || turnId == null || isServerBusy()) return;
+  if (!gs || turnId == null) return;
+  const isSpec = isSpectating();
+  if (!isSpec && isServerBusy()) return;
   if (!keepReplay && state.replayActive) stopReplay(false);
   if (keepBranch) state.preferredBranch = keepBranch;
+
+  const pov = state.spectatorPov;
+  const arenaCtx = state.spectatorArena
+    ? { seriesId: state.spectatorArena.seriesId, gameIndex: state.spectatorArena.gameIndex }
+    : null;
+  const gid = gs.game_id;
+  const cacheKey = isSpec ? spectatorCacheKey(turnId, pov) : null;
+  const cached = cacheKey ? lruCacheGet(cacheKey) : undefined;
+  const skipHist = hasImmutableHistoryReady();
+
+  if (cached) {
+    if (isSpec && cached.timeline?.is_leaf) state.spectatorPendingLatest = null;
+    if (updateUrl && arenaCtx) setArenaUrlParams(arenaCtx.seriesId, arenaCtx.gameIndex, turnId);
+    applyLoadedGame(cached, true, { clearLastGame: false, skipHistoryRefresh: skipHist });
+    renderSpectatorCompareStrip();
+    if (isSpec && state.replayActive && !state.replayPaused) prefetchSpectatorTurn();
+    return;
+  }
+
+  let seq = null;
+  let ac = null;
+  if (isSpec) {
+    seq = ++state.spectatorNavSeq;
+    abortSpectatorRequests();
+    ac = new AbortController();
+    state.spectatorCheckoutAbort = ac;
+  }
   state.checkingOut = true;
   syncTimelineControls();
   setSync("Loading turn...", "dirty");
   try {
-    const isSpec = isSpectating();
     if (!isSpec) {
       if (gs.timeline?.is_leaf) {
         try {
@@ -1796,17 +2109,21 @@ async function checkoutTurnId(turnId, { keepReplay = false, keepBranch = null } 
         await state.saveChain.catch(() => {});
       }
     }
-    const nextState = state.spectatorArena
-      ? await api.arenaGetGame(state.spectatorArena.seriesId, state.spectatorArena.gameIndex, {
+    const nextState = arenaCtx
+      ? await api.arenaGetGame(arenaCtx.seriesId, arenaCtx.gameIndex, {
           turnId,
-          pov: state.spectatorPov,
+          pov,
+          signal: ac?.signal || null,
         })
       : isSpec
-        ? await api.getPublicGame(gs.game_id, {
+        ? await api.getPublicGame(gid, {
             turnId,
-            pov: state.spectatorPov,
+            pov,
+            signal: ac?.signal || null,
           })
-        : await api.checkoutTurn(gs.game_id, turnId);
+        : await api.checkoutTurn(gid, turnId);
+    if (isSpec && seq !== state.spectatorNavSeq) return;
+    if (cacheKey) lruCacheSet(cacheKey, nextState);
     if (isSpec && nextState.timeline?.is_leaf) {
       state.spectatorPendingLatest = null;
     }
@@ -1820,14 +2137,30 @@ async function checkoutTurnId(turnId, { keepReplay = false, keepBranch = null } 
         state.preferredBranch = nextState.timeline.branch_name;
       }
     }
-    applyLoadedGame(nextState, true, { clearLastGame: false });
+    if (updateUrl && arenaCtx) {
+      setArenaUrlParams(
+        arenaCtx.seriesId,
+        arenaCtx.gameIndex,
+        nextState.timeline?.current_turn_id ?? turnId
+      );
+    }
+    applyLoadedGame(nextState, true, {
+      clearLastGame: false,
+      skipHistoryRefresh: skipHist,
+    });
+    renderSpectatorCompareStrip();
+    if (isSpec && state.replayActive && !state.replayPaused) prefetchSpectatorTurn();
   } catch (err) {
+    if (err?.name === "AbortError" || (isSpec && seq !== state.spectatorNavSeq)) return;
     if (state.replayActive) stopReplay();
     setSync("Error", "error");
     toast(`Checkout failed: ${err.message}`, true);
   } finally {
-    state.checkingOut = false;
-    syncTimelineControls();
+    if (!isSpec || seq === state.spectatorNavSeq) {
+      state.checkingOut = false;
+      if (state.spectatorCheckoutAbort === ac) state.spectatorCheckoutAbort = null;
+      syncTimelineControls();
+    }
   }
 }
 
@@ -2323,6 +2656,95 @@ function renderTimelineModal() {
   );
 }
 
+function renderArenaGameSelects() {
+  const games = state.spectatorArena?.seriesDetail?.games;
+  const show = Boolean(state.spectatorArena && Array.isArray(games) && games.length > 0);
+  els.hudArenaGameSelect?.classList.toggle("hidden", !show);
+  els.mobArenaGameWrap?.classList.toggle("hidden", !show);
+  if (!show) return;
+  const optsHtml = games
+    .map((g) => {
+      const unlocked = Boolean(g.replay_unlocked && g.has_turn_chunks);
+      let label;
+      if (!unlocked) {
+        label = `G${g.game_index + 1} • Locked`;
+      } else if (g.status !== "completed") {
+        label = `G${g.game_index + 1} • Live`;
+      } else {
+        const res =
+          g.winner_empire == null
+            ? "Draw"
+            : g.winner_empire === g.bot_empire_id
+              ? "Win"
+              : "Loss";
+        label = `G${g.game_index + 1} • ${res} Yr ${g.final_year}`;
+      }
+      return `<option value="${g.game_index}" ${unlocked ? "" : "disabled"}>${escHtml(label)}</option>`;
+    })
+    .join("");
+  const curIdx = String(state.spectatorArena.gameIndex);
+  for (const sel of [els.hudArenaGameSelect, els.mobArenaGameSelect]) {
+    if (!sel) continue;
+    if (sel.innerHTML !== optsHtml) sel.innerHTML = optsHtml;
+    sel.value = curIdx;
+  }
+}
+
+function renderSpectatorCompareStrip() {
+  const gs = state.gameState;
+  const isOmni = Boolean(gs?.spectator && gs?.spectator_omniscient && gs?.omniscient);
+  els.btnSpectatorCompare?.classList.toggle("hidden", !isOmni);
+  els.btnMobSpectatorCompare?.classList.toggle("hidden", !isOmni);
+  els.btnSpectatorCompare?.classList.toggle("active", Boolean(isOmni && state.spectatorCompareOpen));
+  els.btnMobSpectatorCompare?.classList.toggle("active", Boolean(isOmni && state.spectatorCompareOpen));
+  const strip = els.spectatorCompareStrip;
+  if (!strip) return;
+  if (!isOmni || !state.spectatorCompareOpen) {
+    strip.classList.add("hidden");
+    return;
+  }
+  const rows = computeHeadToHeadSnapshot(gs, state.catalog);
+  if (!rows || !rows.length) {
+    strip.classList.add("hidden");
+    return;
+  }
+  strip.classList.remove("hidden");
+  strip.innerHTML = rows
+    .map((r) => {
+      const focused = Number(state.spectatorFocusEmpireId) === r.id;
+      return `
+        <button type="button" class="compare-strip-row${focused ? " focused" : ""}" data-compare-empire="${r.id}">
+          <span class="mono"><strong>E${r.id}</strong> ${escHtml(r.name)} (${escHtml(r.prt)})</span>
+          <span class="mono" title="Planets / Starbases">${r.planets}p/${r.starbases}sb</span>
+          <span class="mono" title="Annual Resources">${fmtCompactHud(r.resYr)} r/y</span>
+          <span class="mono" title="Population">${formatCompactPop(r.pop)}</span>
+          <span class="mono" title="Total Tech Sum">T${r.techSum}</span>
+          <span class="mono" title="Ships">${r.totalShips} sh</span>
+          <span class="compare-strip-sub mono">${escHtml(r.techStr)} • ${escHtml(r.hullSummary)} • ${r.factories}f/${r.mines}m</span>
+        </button>
+      `;
+    })
+    .join("");
+  strip.querySelectorAll("[data-compare-empire]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const eid = Number(btn.dataset.compareEmpire);
+      if (!Number.isInteger(eid) || eid <= 0) return;
+      state.spectatorFocusEmpireId = eid;
+      renderSpectatorCompareStrip();
+      renderCurrentInspector();
+      if (!document.getElementById("modal-tech")?.classList.contains("hidden")) {
+        techTree.open(state.gameState, state.catalog);
+      }
+      if (!document.getElementById("modal-reports")?.classList.contains("hidden")) {
+        reports.open(state.gameState, state.catalog);
+      }
+      if (!document.getElementById("modal-designer")?.classList.contains("hidden")) {
+        designer.open(state.gameState, state.catalog);
+      }
+    })
+  );
+}
+
 function renderHud() {
   const gs = state.gameState;
   if (!gs) return;
@@ -2369,6 +2791,8 @@ function renderHud() {
     els.mobMpControls?.classList.add("hidden");
     els.btnEndTurn?.classList.add("hidden");
   }
+  renderArenaGameSelects();
+  renderSpectatorCompareStrip();
 
   els.hudYear.textContent = String(st.year);
   els.hudPlanets.textContent = String(st.owned_planets);
@@ -2849,7 +3273,7 @@ function renderCurrentInspector() {
 function applyLoadedGame(
   nextState,
   keepSelection = false,
-  { clearLastGame = true, keepSpectateUrl = false } = {}
+  { clearLastGame = true, keepSpectateUrl = false, skipHistoryRefresh = false } = {}
 ) {
   cancelPendingSave();
   if (!nextState) {
@@ -2868,6 +3292,7 @@ function applyLoadedGame(
     state.replayOriginBranch = null;
     state.historyNodes = [];
     state.historyGameId = null;
+    state.historyPov = null;
     state.preferredBranch = null;
     state.timelineExpandedTurnId = null;
     state.turnReplaysCache.clear();
@@ -2901,6 +3326,11 @@ function applyLoadedGame(
     els.mobResearchBox?.classList.add("hidden");
     els.mobSpectatorControls?.classList.add("hidden");
     els.spectatorNewTurnBanner?.classList.add("hidden");
+    els.spectatorCompareStrip?.classList.add("hidden");
+    els.btnSpectatorCompare?.classList.add("hidden");
+    els.btnMobSpectatorCompare?.classList.add("hidden");
+    els.hudArenaGameSelect?.classList.add("hidden");
+    els.mobArenaGameWrap?.classList.add("hidden");
     els.btnEndTurn?.classList.add("hidden");
     els.btnHudAlerts?.classList.add("hidden");
     closeAlertsPopover();
@@ -2928,6 +3358,7 @@ function applyLoadedGame(
     state.replayOriginBranch = null;
     state.historyNodes = [];
     state.historyGameId = null;
+    state.historyPov = null;
     state.preferredBranch = nextState.timeline?.branch_name || null;
     state.timelineExpandedTurnId = null;
     state.turnReplaysCache.clear();
@@ -3006,7 +3437,9 @@ function applyLoadedGame(
   syncTimelineControls();
   syncAuthUi();
   renderCurrentInspector();
-  refreshTimelineHistory();
+  if (!skipHistoryRefresh) {
+    refreshTimelineHistory();
+  }
   if (!document.getElementById("modal-tech")?.classList.contains("hidden")) {
     techTree.open(nextState, state.catalog);
   }
@@ -4121,6 +4554,24 @@ function wireStaticControls() {
       switchSpectatorPov(e.target.value);
     });
   }
+  for (const sel of [els.hudArenaGameSelect, els.mobArenaGameSelect]) {
+    sel?.addEventListener("change", (e) => {
+      if (!state.spectatorArena) return;
+      const nextIdx = Number(e.target.value);
+      if (!Number.isInteger(nextIdx) || nextIdx < 0) return;
+      closeModal("modal-mobile-menu");
+      enterArenaSpectatorMode(state.spectatorArena.seriesId, nextIdx, {
+        startAtFirstTurn: true,
+        pov: state.spectatorPov,
+      });
+    });
+  }
+  const toggleCompare = () => {
+    state.spectatorCompareOpen = !state.spectatorCompareOpen;
+    renderSpectatorCompareStrip();
+  };
+  els.btnSpectatorCompare?.addEventListener("click", toggleCompare);
+  els.btnMobSpectatorCompare?.addEventListener("click", toggleCompare);
   for (const chk of [els.hudSpectatorFollow, els.mobSpectatorFollow]) {
     chk?.addEventListener("change", (e) => {
       state.spectatorFollowLive = Boolean(e.target.checked);
@@ -4135,21 +4586,25 @@ function wireStaticControls() {
     });
   }
   els.btnSpectatorCopyLink?.addEventListener("click", () => {
+    const curTid = state.gameState?.timeline?.current_turn_id ?? null;
     const link = state.spectatorArena
       ? arenaShareUrl(
           state.spectatorArena.seriesId,
           state.spectatorArena.gameIndex,
-          window.location.origin
+          window.location.origin,
+          curTid
         )
       : spectateShareUrl(state.spectatorGameId || state.gameState?.game_id, window.location.origin);
     copyTextWithFeedback(link, els.btnSpectatorCopyLink);
   });
   els.btnMobSpectatorCopyLink?.addEventListener("click", () => {
+    const curTid = state.gameState?.timeline?.current_turn_id ?? null;
     const link = state.spectatorArena
       ? arenaShareUrl(
           state.spectatorArena.seriesId,
           state.spectatorArena.gameIndex,
-          window.location.origin
+          window.location.origin,
+          curTid
         )
       : spectateShareUrl(state.spectatorGameId || state.gameState?.game_id, window.location.origin);
     copyTextWithFeedback(link, els.btnMobSpectatorCopyLink);
@@ -4576,7 +5031,14 @@ function wireStaticControls() {
         closeLayersPopover();
         return;
       }
-      if (state.replayActive) {
+      if (state.replayActive && isSpectating()) {
+        if (!state.replayPaused) {
+          state.replayPaused = true;
+          syncArenaUrlTurn();
+          syncTimelineControls();
+          return;
+        }
+      } else if (state.replayActive) {
         exitReplay({ restoreOrigin: true });
         return;
       }
@@ -4624,7 +5086,9 @@ function wireStaticControls() {
       }
       return;
     }
+    const isReplayScrubber = active?.id === "replay-scrubber";
     if (isVcrScrubber) return;
+    if (isReplayScrubber && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
 
     if (anyModalOpen()) return;
 
@@ -4633,12 +5097,51 @@ function wireStaticControls() {
       e.preventDefault();
       if (state.replayActive) {
         state.replayPaused = !state.replayPaused;
+        if (state.replayPaused) syncArenaUrlTurn();
         syncTimelineControls();
         if (!state.replayPaused) scheduleReplayTick();
+      } else if (isSpectating() && getTimelineNav().branchPath.length >= 2) {
+        const nav = getTimelineNav();
+        const restartTid = nav.nextTurnId ? null : nav.branchPath[0]?.id ?? null;
+        startReplay(restartTid ?? state.gameState?.timeline?.current_turn_id ?? null);
       } else if (!isSpectating()) {
         handleEndTurn();
       }
       return;
+    }
+
+    if (isReplayBarVisible() && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const nav = getTimelineNav();
+      const curTid = state.gameState?.timeline?.current_turn_id ?? null;
+      if (e.key === "[" || e.key === "]") {
+        const bNav = findBattleNavigation(nav.branchPath, curTid);
+        const tid = e.key === "[" ? bNav.prevBattleId : bNav.nextBattleId;
+        if (tid != null) {
+          e.preventDefault();
+          state.replayPaused = true;
+          checkoutTurnId(tid, { keepReplay: state.replayActive, updateUrl: true });
+        }
+        return;
+      }
+      if (!isReplayScrubber && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+        const delta = (e.key === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 10 : 1);
+        const tid = findStepTurnId(nav.branchPath, curTid, delta);
+        if (tid != null) {
+          e.preventDefault();
+          state.replayPaused = true;
+          checkoutTurnId(tid, { keepReplay: state.replayActive, updateUrl: true });
+        }
+        return;
+      }
+      if (!isReplayScrubber && (e.key === "Home" || e.key === "End")) {
+        const target = e.key === "Home" ? nav.branchPath[0]?.id : nav.latestTurnId;
+        if (target != null && target !== curTid) {
+          e.preventDefault();
+          state.replayPaused = true;
+          checkoutTurnId(target, { keepReplay: state.replayActive, updateUrl: true });
+        }
+        return;
+      }
     }
 
     if (e.key === "Enter" && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -4823,28 +5326,109 @@ function wireStaticControls() {
     const nav = getTimelineNav();
     if (nav.latestTurnId) checkoutTurnId(nav.latestTurnId, { keepBranch: nav.activeBranch });
   });
+  const stepReplayBy = (delta) => {
+    const nav = getTimelineNav();
+    const tid = findStepTurnId(nav.branchPath, state.gameState?.timeline?.current_turn_id ?? null, delta);
+    state.replayPaused = true;
+    if (tid != null) checkoutTurnId(tid, { keepReplay: state.replayActive, updateUrl: true });
+    else syncTimelineControls();
+  };
+  els.btnReplayStart?.addEventListener("click", () => {
+    const nav = getTimelineNav();
+    const firstId = nav.branchPath[0]?.id;
+    state.replayPaused = true;
+    if (firstId != null && firstId !== state.gameState?.timeline?.current_turn_id) {
+      checkoutTurnId(firstId, { keepReplay: state.replayActive, updateUrl: true });
+    } else {
+      syncTimelineControls();
+    }
+  });
+  els.btnReplayPrevBattle?.addEventListener("click", () => {
+    const nav = getTimelineNav();
+    const bNav = findBattleNavigation(nav.branchPath, state.gameState?.timeline?.current_turn_id ?? null);
+    state.replayPaused = true;
+    if (bNav.prevBattleId != null) {
+      checkoutTurnId(bNav.prevBattleId, { keepReplay: state.replayActive, updateUrl: true });
+    } else {
+      syncTimelineControls();
+    }
+  });
+  els.btnReplayNextBattle?.addEventListener("click", () => {
+    const nav = getTimelineNav();
+    const bNav = findBattleNavigation(nav.branchPath, state.gameState?.timeline?.current_turn_id ?? null);
+    state.replayPaused = true;
+    if (bNav.nextBattleId != null) {
+      checkoutTurnId(bNav.nextBattleId, { keepReplay: state.replayActive, updateUrl: true });
+    } else {
+      syncTimelineControls();
+    }
+  });
+  els.btnReplayBack5?.addEventListener("click", () => stepReplayBy(-5));
+  els.btnReplayFwd5?.addEventListener("click", () => stepReplayBy(5));
   els.btnReplayPlay?.addEventListener("click", () => {
-    if (!state.replayActive) return;
+    if (!state.replayActive) {
+      if (!isSpectating()) return;
+      const nav = getTimelineNav();
+      const startTid = nav.nextTurnId ? state.gameState?.timeline?.current_turn_id ?? null : nav.branchPath[0]?.id ?? null;
+      startReplay(startTid);
+      return;
+    }
     state.replayPaused = !state.replayPaused;
+    if (state.replayPaused) syncArenaUrlTurn();
     syncTimelineControls();
     if (!state.replayPaused) scheduleReplayTick();
   });
-  els.btnReplayPrev?.addEventListener("click", () => {
-    const nav = getTimelineNav();
-    state.replayPaused = true;
-    if (nav.prevTurnId) checkoutTurnId(nav.prevTurnId, { keepReplay: true });
-    else syncTimelineControls();
-  });
-  els.btnReplayNext?.addEventListener("click", () => {
-    const nav = getTimelineNav();
-    state.replayPaused = true;
-    if (nav.nextTurnId) checkoutTurnId(nav.nextTurnId, { keepReplay: true });
-    else syncTimelineControls();
-  });
+  els.btnReplayPrev?.addEventListener("click", () => stepReplayBy(-1));
+  els.btnReplayNext?.addEventListener("click", () => stepReplayBy(1));
   els.btnReplaySpeed?.addEventListener("click", () => {
-    state.replaySpeedMs = state.replaySpeedMs <= 400 ? 800 : 400;
+    const idx = REPLAY_SPEEDS.indexOf(state.replaySpeedMs);
+    state.replaySpeedMs = REPLAY_SPEEDS[(idx + 1) % REPLAY_SPEEDS.length];
     syncTimelineControls();
     if (state.replayActive && !state.replayPaused) scheduleReplayTick();
+  });
+  els.btnReplayVcr?.addEventListener("click", () => {
+    const curTid = state.gameState?.timeline?.current_turn_id ?? null;
+    const replays = state.gameState?.view?.recent_replays;
+    if (Array.isArray(replays) && replays.length > 0) {
+      openModal("modal-vcr");
+      vcrViewer.open(replays, 0, state.catalog);
+      return;
+    }
+    if (curTid != null) openHistoricalTurnVcr(curTid, 0);
+  });
+  els.replayScrubber?.addEventListener("pointerdown", () => {
+    state.replayScrubbing = true;
+    if (state.replayActive && !state.replayPaused) {
+      state.replayPaused = true;
+      syncTimelineControls();
+    }
+  });
+  els.replayScrubber?.addEventListener("input", (e) => {
+    state.replayScrubbing = true;
+    if (state.replayActive && !state.replayPaused) {
+      state.replayPaused = true;
+    }
+    const nav = getTimelineNav();
+    const idx = Math.max(0, Math.min(nav.branchPath.length - 1, Number(e.target.value) || 0));
+    const node = nav.branchPath[idx];
+    const lastNode = nav.branchPath[nav.branchPath.length - 1];
+    if (node && els.replayStatus) {
+      const hasB = Boolean(node.has_battles || Number(node.battle_count || 0) > 0);
+      els.replayStatus.textContent = isSpectating()
+        ? `Yr ${node.year} / ${lastNode?.year ?? node.year}${hasB ? " ⚔" : ""}`
+        : `Yr ${node.year}${hasB ? " ⚔" : ""}`;
+    }
+  });
+  els.replayScrubber?.addEventListener("change", (e) => {
+    state.replayScrubbing = false;
+    const nav = getTimelineNav();
+    const idx = Math.max(0, Math.min(nav.branchPath.length - 1, Number(e.target.value) || 0));
+    const node = nav.branchPath[idx];
+    if (node && node.id !== state.gameState?.timeline?.current_turn_id) {
+      checkoutTurnId(node.id, { keepReplay: state.replayActive, updateUrl: true });
+    } else {
+      syncTimelineControls();
+    }
   });
   els.btnReplayStay?.addEventListener("click", () => stopReplay(true));
   els.btnReplayExit?.addEventListener("click", () => exitReplay({ restoreOrigin: true }));
@@ -5924,7 +6508,10 @@ async function bootAuth() {
       }
     }
     if (arenaParams != null) {
-      await enterArenaSpectatorMode(arenaParams.seriesId, arenaParams.gameIndex);
+      await enterArenaSpectatorMode(arenaParams.seriesId, arenaParams.gameIndex, {
+        startAtFirstTurn: arenaParams.turnId == null,
+        turnId: arenaParams.turnId,
+      });
     } else {
       await enterSpectatorMode(spectateId);
     }

@@ -53,8 +53,9 @@
         </div>
         <div id="hud-spectator-box" class="spectator-hud hidden">
           <span class="badge badge-spectate">SPECTATING</span>
-          <label for="hud-spectator-pov" class="lbl">POV</label>
+          <select id="hud-arena-game-select" class="input-sm hidden" aria-label="Arena Series Game"></select>
           <select id="hud-spectator-pov" class="input-sm" aria-label="Spectator Perspective"></select>
+          <button id="btn-spectator-compare" class="btn btn-secondary btn-sm hidden" type="button" title="Toggle head-to-head empire comparison">Compare</button>
           <label id="hud-spectator-follow-wrap" class="spectator-follow-toggle hidden" title="Auto-advance to new turns as players resolve them">
             <input id="hud-spectator-follow" type="checkbox" />
             <span>Follow Live</span>
@@ -155,17 +156,26 @@
           <button id="btn-spectator-jump-live" class="btn btn-sm btn-primary" type="button">Jump to Latest</button>
         </div>
 
+        <div id="spectator-compare-strip" class="spectator-compare-strip hidden" aria-label="Head-to-Head Empire Comparison"></div>
+
         <div id="past-turn-banner" class="past-turn-banner hidden">
           <span id="past-turn-text">Viewing Past Turn • End Turn forks timeline</span>
           <button id="btn-jump-latest" class="btn btn-sm btn-primary" type="button">Latest</button>
         </div>
 
         <div id="replay-bar" class="replay-bar hidden">
-          <button id="btn-replay-play" class="btn-icon" type="button" title="Play / Pause Replay">||</button>
-          <button id="btn-replay-prev" class="btn-icon" type="button" title="Previous Turn">◀</button>
+          <button id="btn-replay-start" class="btn-icon" type="button" title="Jump to First Turn (Home)">⏮</button>
+          <button id="btn-replay-prev-battle" class="btn-icon" type="button" title="Previous Battle Turn ([)">⚔◀</button>
+          <button id="btn-replay-back5" class="btn-icon replay-step5" type="button" title="Back 5 Turns">−5</button>
+          <button id="btn-replay-prev" class="btn-icon" type="button" title="Previous Turn (←)">◀</button>
+          <button id="btn-replay-play" class="btn-icon" type="button" title="Play / Pause Replay (Space)">▶</button>
+          <button id="btn-replay-next" class="btn-icon" type="button" title="Next Turn (→)">▶</button>
+          <button id="btn-replay-fwd5" class="btn-icon replay-step5" type="button" title="Forward 5 Turns">+5</button>
+          <button id="btn-replay-next-battle" class="btn-icon" type="button" title="Next Battle Turn (])">▶⚔</button>
+          <input id="replay-scrubber" class="replay-scrubber" type="range" min="0" max="0" step="1" value="0" aria-label="Replay turn scrubber" />
           <span id="replay-status" class="mono">Yr 2400</span>
-          <button id="btn-replay-next" class="btn-icon" type="button" title="Next Turn">▶</button>
-          <button id="btn-replay-speed" class="btn-icon" type="button" title="Toggle Replay Speed">1x</button>
+          <button id="btn-replay-speed" class="btn-icon" type="button" title="Cycle Replay Speed (1x/2x/4x/8x)">1x</button>
+          <button id="btn-replay-vcr" class="btn-icon hidden" type="button" title="Open Battle VCR for this turn (B)">⚔ VCR</button>
           <button id="btn-replay-stay" class="btn-icon" type="button" title="Stop Replay &amp; Stay at This Year">Stay</button>
           <button id="btn-replay-exit" class="btn-icon" type="button" title="Exit Replay &amp; Return to Active Turn">✕</button>
         </div>
@@ -237,6 +247,10 @@
         <div id="mob-spectator-controls" class="panel-box hidden">
           <h3>Spectator Mode</h3>
           <div style="display:flex;flex-direction:column;gap:8px;">
+            <label id="mob-arena-game-wrap" class="row-between hidden" style="gap:8px;font-size:13px;">
+              <span>Game</span>
+              <select id="mob-arena-game-select" class="input-sm" style="flex:1;max-width:220px;" aria-label="Menu Arena Series Game"></select>
+            </label>
             <label class="row-between" style="gap:8px;font-size:13px;">
               <span>Perspective</span>
               <select id="mob-menu-spectator-pov" class="input-sm" style="flex:1;max-width:220px;" aria-label="Menu Spectator Perspective"></select>
@@ -245,7 +259,8 @@
               <input id="mob-spectator-follow" type="checkbox" />
               Follow Live (auto-advance on new turn)
             </label>
-            <div class="row-actions" style="gap:8px;">
+            <div class="row-actions" style="gap:8px;flex-wrap:wrap;">
+              <button id="btn-mob-spectator-compare" class="btn btn-secondary btn-sm hidden" type="button">Compare</button>
               <button id="btn-mob-spectator-copy-link" class="btn btn-secondary btn-sm" type="button">Copy Spectate Link</button>
               <button id="btn-mob-spectator-exit" class="btn btn-primary btn-sm" type="button">Exit Spectate</button>
             </div>

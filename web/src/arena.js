@@ -1,4 +1,4 @@
-import { api, armTwoClickConfirm, escHtml } from "./api.js";
+import { api, armTwoClickConfirm, escHtml, filterBotSeriesHistory } from "./api.js";
 
 const TIERS = ["all", "platinum", "gold", "silver", "bronze"];
 const DIVISIONS = [
@@ -247,6 +247,11 @@ export class ArenaModalController {
 
     this.tab = "leaderboard";
     this.seriesId = null;
+    this.botProfileId = null;
+    this.botProfileDetail = null;
+    this.botProfileHideEmptyFailed = true;
+    this.botProfileModeFilter = "all";
+    this.seriesReturnBotId = null;
     this.division = "gauntlet";
     this.filterTier = "all";
     this.filterPrt = "all";
@@ -268,18 +273,34 @@ export class ArenaModalController {
     this.reqSeq = 0;
   }
 
-  async open({ tab = null, seriesId = null } = {}) {
+  async open({ tab = null, seriesId = null, botId = null } = {}) {
     this.editingBotId = null;
     this.uploadingVersionBotId = null;
     this.error = "";
+    if (botId != null) {
+      this.botProfileId = Number(botId);
+      this.seriesId = null;
+      this.seriesReturnBotId = null;
+      this.render();
+      await this.loadBotProfile(this.botProfileId);
+      return;
+    }
     if (seriesId != null) {
-      this.seriesId = Number(seriesId);
-      this.tab = "leaderboard";
+      const nextSid = Number(seriesId);
+      const keepReturn = nextSid === this.seriesId;
+      this.seriesId = nextSid;
+      if (!keepReturn) {
+        this.botProfileId = null;
+        this.seriesReturnBotId = null;
+        this.tab = "leaderboard";
+      }
       this.render();
       await this.loadSeries(this.seriesId);
       return;
     }
     this.seriesId = null;
+    this.botProfileId = null;
+    this.seriesReturnBotId = null;
     if (tab === "my_bots" || tab === "leaderboard") {
       this.tab = tab;
     }
@@ -309,6 +330,8 @@ export class ArenaModalController {
   async refreshCurrentTab() {
     if (this.seriesId != null) {
       await this.loadSeries(this.seriesId);
+    } else if (this.botProfileId != null) {
+      await this.loadBotProfile(this.botProfileId);
     } else if (this.tab === "my_bots") {
       await this.loadMyBots();
     } else {
@@ -374,10 +397,33 @@ export class ArenaModalController {
     }
   }
 
+  async loadBotProfile(botId) {
+    const seq = ++this.reqSeq;
+    this.loading = true;
+    this.error = "";
+    this.botProfileDetail = null;
+    this.render();
+    try {
+      const res = await api.arenaGetBot(botId);
+      if (seq !== this.reqSeq) return;
+      this.botProfileDetail = res;
+    } catch (err) {
+      if (seq !== this.reqSeq) return;
+      this.error = err.message || "Failed to load bot profile";
+      this.botProfileDetail = null;
+    } finally {
+      if (seq === this.reqSeq) {
+        this.loading = false;
+        this.render();
+      }
+    }
+  }
+
   async loadSeries(seriesId) {
     const seq = ++this.reqSeq;
     this.loading = true;
     this.error = "";
+    this.seriesDetail = null;
     this.render();
     try {
       const res = await api.arenaGetSeries(seriesId);
@@ -400,6 +446,11 @@ export class ArenaModalController {
     if (this.seriesId != null) {
       this.root.innerHTML = this.renderSeriesDetailHtml();
       this.bindSeriesEvents();
+      return;
+    }
+    if (this.botProfileId != null) {
+      this.root.innerHTML = this.renderBotProfileHtml();
+      this.bindBotProfileEvents();
       return;
     }
 
@@ -471,13 +522,13 @@ export class ArenaModalController {
             : "";
           const inspectBtn = targetSeries
             ? `<button type="button" class="btn btn-secondary btn-sm" data-arena-series="${targetSeries.id}">Inspect</button>`
-            : `<span class="muted small-note">—</span>`;
+            : `<button type="button" class="btn btn-secondary btn-sm" data-arena-bot="${b.id}">History</button>`;
           return `
             <tr>
               <td class="mono">${idx + 1}</td>
               <td>
                 <div class="arena-bot-name-cell">
-                  <strong>${escHtml(b.name)}</strong>
+                  <button type="button" class="arena-bot-link" data-arena-bot="${b.id}">${escHtml(b.name)}</button>
                   <span class="muted small-note mono">v${b.version}</span>
                   ${kindPill}
                   ${provPill}
@@ -650,7 +701,7 @@ export class ArenaModalController {
               <tr>
                 <td>
                   <div class="arena-bot-name-cell">
-                    <strong>${escHtml(b.name)}</strong>
+                    <button type="button" class="arena-bot-link" data-arena-bot="${b.id}">${escHtml(b.name)}</button>
                     <span class="muted small-note mono">#${b.id} v${b.version}</span>
                     ${kindPill}
                     ${provPill}
@@ -822,10 +873,161 @@ export class ArenaModalController {
     `;
   }
 
-  renderSeriesDetailHtml() {
+  renderBotProfileHtml() {
+    const backLabel = this.tab === "my_bots" ? "My Bots" : "Leaderboard";
     const backBar = `
       <div class="row-between arena-top-bar">
-        <button type="button" id="btn-arena-back" class="btn btn-secondary btn-sm">← Back to ${this.tab === "my_bots" ? "My Bots" : "Leaderboard"}</button>
+        <button type="button" id="btn-arena-profile-back" class="btn btn-secondary btn-sm">← Back to ${backLabel}</button>
+        <button type="button" id="btn-arena-refresh" class="btn btn-secondary btn-sm">Refresh</button>
+      </div>
+    `;
+    const errHtml = this.error
+      ? `<div id="arena-error-banner" class="auth-error-banner" role="alert">${escHtml(this.error)}</div>`
+      : "";
+    if (this.loading && !this.botProfileDetail) {
+      return `${backBar}${errHtml}<div class="panel-box muted">Loading bot #${this.botProfileId}…</div>`;
+    }
+    const bot = this.botProfileDetail?.bot;
+    if (!bot) {
+      return `${backBar}${errHtml}<div class="panel-box muted">Bot not found.</div>`;
+    }
+    const lineage = Array.isArray(this.botProfileDetail?.lineage)
+      ? this.botProfileDetail.lineage
+      : [];
+    const recentSeries = Array.isArray(this.botProfileDetail?.recent_series)
+      ? this.botProfileDetail.recent_series
+      : [];
+    const { visible, hiddenEmptyCount } = filterBotSeriesHistory(recentSeries, {
+      hideEmptyFailed: this.botProfileHideEmptyFailed,
+      modeFilter: this.botProfileModeFilter,
+    });
+    const headroom = bot.kind === "wasm_v1" && bot.validation ? formatHeadroomSummary(bot.validation) : "";
+    const kindPill =
+      bot.kind === "house_native"
+        ? `<span class="badge arena-house-pill">House</span>`
+        : bot.kind === "wasm_v1"
+          ? `<span class="badge arena-wasm-pill">WASM</span>`
+          : `<span class="badge arena-remote-pill">Remote</span>`;
+    const provPill = bot.provisional
+      ? `<span class="badge arena-provisional-pill">Prov</span>`
+      : "";
+    const lineageHtml =
+      lineage.length > 1
+        ? `<div class="arena-filter-row" style="margin-top:8px;">
+             <span class="muted small-note">Versions:</span>
+             <div class="quick-list" role="group" aria-label="Bot Lineage Versions">
+               ${lineage
+                 .map(
+                   (e) =>
+                     `<button type="button" class="quick-chip ${Number(e.id) === Number(bot.id) ? "active" : ""}" data-arena-bot="${e.id}">v${e.version} (${escHtml(e.prt)})</button>`
+                 )
+                 .join("")}
+             </div>
+           </div>`
+        : "";
+    const modeChips = [
+      { id: "all", label: "All" },
+      { id: "league_1v1", label: "1v1 League" },
+      { id: "gauntlet", label: "Gauntlet" },
+    ]
+      .map(
+        (m) =>
+          `<button type="button" class="quick-chip ${this.botProfileModeFilter === m.id ? "active" : ""}" data-arena-profile-mode="${m.id}">${m.label}</button>`
+      )
+      .join("");
+
+    let historyHtml = "";
+    if (!visible.length && hiddenEmptyCount > 0) {
+      historyHtml = `<div class="muted small-note" style="padding:10px 4px;">
+        ${hiddenEmptyCount} empty failed/cancelled run${hiddenEmptyCount === 1 ? "" : "s"} hidden —
+        <button type="button" id="btn-arena-profile-show-all" class="btn btn-secondary btn-sm" style="margin-left:6px;">Show all</button>
+      </div>`;
+    } else if (!visible.length) {
+      historyHtml = `<div class="muted small-note" style="padding:10px 4px;">No matching series recorded yet.</div>`;
+    } else {
+      const rows = visible
+        .map((s) => {
+          const norm = normalizeSeriesForBot(s, bot.id);
+          const deltaText = formatRatingDelta(norm.ratingBefore, norm.ratingAfter);
+          const oppText = norm.oppName
+            ? `vs ${escHtml(norm.oppName)}${norm.oppPrt ? ` (${escHtml(norm.oppPrt)})` : ""}`
+            : fmtMode(s.mode);
+          return `
+            <tr>
+              <td class="mono">#${s.id}</td>
+              <td><span class="badge">${escHtml(fmtMode(s.mode))}</span></td>
+              <td>${oppText}</td>
+              <td>${escHtml(fmtStatusLabel(s.status))}</td>
+              <td class="mono">${s.games_completed}/${s.games_total}</td>
+              <td class="mono">${norm.wins}-${norm.losses}-${norm.draws}</td>
+              <td class="mono">${norm.score != null && s.games_completed > 0 ? fmtPct(norm.score) : "—"}</td>
+              <td class="mono">${s.games_completed > 0 ? fmtMargin(norm.meanMargin) : "—"}</td>
+              <td class="mono small-note">${deltaText ? escHtml(deltaText) : "—"}</td>
+              <td class="arena-action-cell">
+                <button type="button" class="btn btn-secondary btn-sm" data-arena-profile-series="${s.id}">Inspect</button>
+              </td>
+            </tr>
+          `;
+        })
+        .join("");
+      historyHtml = `
+        <div class="arena-table-wrap">
+          <table class="report-table arena-table">
+            <thead>
+              <tr><th>ID</th><th>Mode</th><th>Opponent</th><th>Status</th><th>Games</th><th>W-L-D</th><th>Score</th><th>Margin</th><th>Rating Δ</th><th></th></tr>
+            </thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    return `
+      ${backBar}
+      ${errHtml}
+      <div class="panel-box arena-series-header">
+        <div class="row-between" style="gap:10px;flex-wrap:wrap;">
+          <div class="row-actions" style="gap:8px;flex-wrap:wrap;">
+            <h3 style="margin:0;">${escHtml(bot.name)}</h3>
+            <span class="muted small-note mono">v${bot.version}</span>
+            ${kindPill}
+            ${fmtBotStatusBadge(bot)}
+            ${provPill}
+          </div>
+          <span class="muted small-note">Author: ${escHtml(bot.owner_username)} • ${escHtml(bot.prt)} • ${escHtml(fmtCategory(bot.category))}</span>
+        </div>
+        <div class="arena-series-stats mono">
+          <span>Rating: <strong>${Math.round(bot.rating_1v1)} ±${Math.round(bot.rd_1v1)}</strong></span>
+          <span>Tier: <span class="arena-tier-badge arena-tier-${escHtml(String(bot.current_tier || "silver").toLowerCase())}">${escHtml(fmtTier(bot.current_tier))}</span></span>
+          <span>Series: <strong>${bot.series_played}</strong></span>
+          ${bot.series_played > 0 ? `<span>Best: <strong>${fmtPct(bot.best_series_score)}</strong></span>` : ""}
+        </div>
+        ${headroom ? `<div class="muted small-note mono arena-headroom-line">${escHtml(headroom)}</div>` : ""}
+        ${lineageHtml}
+      </div>
+      <div class="panel-box">
+        <div class="row-between" style="gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <div class="quick-list" role="group" aria-label="Filter Match History Mode">${modeChips}</div>
+          <label class="arena-check-label small-note muted">
+            <input id="arena-profile-hide-empty" type="checkbox" ${this.botProfileHideEmptyFailed ? "checked" : ""} />
+            <span>Hide 0-game failed/cancelled (${hiddenEmptyCount})</span>
+          </label>
+        </div>
+        ${historyHtml}
+      </div>
+    `;
+  }
+
+  renderSeriesDetailHtml() {
+    const backLabel =
+      this.seriesReturnBotId != null
+        ? "Bot Profile"
+        : this.tab === "my_bots"
+          ? "My Bots"
+          : "Leaderboard";
+    const backBar = `
+      <div class="row-between arena-top-bar">
+        <button type="button" id="btn-arena-back" class="btn btn-secondary btn-sm">← Back to ${backLabel}</button>
         <button type="button" id="btn-arena-refresh" class="btn btn-secondary btn-sm">Refresh</button>
       </div>
     `;
@@ -842,6 +1044,13 @@ export class ArenaModalController {
     const s = this.seriesDetail.series;
     const games = this.seriesDetail.games || [];
     const isLeague = s.mode === "league_1v1" && s.opponent != null;
+    const botALink = `<button type="button" class="arena-bot-link" data-arena-bot="${s.bot_id}">${escHtml(s.bot_name)}</button>`;
+    const botBLink =
+      isLeague && s.opponent?.bot_id != null
+        ? `<button type="button" class="arena-bot-link" data-arena-bot="${s.opponent.bot_id}">${escHtml(s.opponent.bot_name)}</button>`
+        : isLeague
+          ? `<strong>${escHtml(s.opponent.bot_name)}</strong>`
+          : "";
     const pairs = new Map();
     for (const g of games) {
       if (!pairs.has(g.pair_index)) pairs.set(g.pair_index, []);
@@ -862,12 +1071,12 @@ export class ArenaModalController {
     const oppHeader = isLeague
       ? `<div class="arena-vs-banner">
            <div>
-             <strong>${escHtml(s.bot_name)}</strong> <span class="muted small-note mono">(${escHtml(s.bot_prt)})</span>
+             ${botALink} <span class="muted small-note mono">(${escHtml(s.bot_prt)})</span>
              ${ratingADelta ? `<span class="badge mono">${escHtml(ratingADelta)}</span>` : ""}
            </div>
            <span class="muted small-note">vs</span>
            <div>
-             <strong>${escHtml(s.opponent.bot_name)}</strong> <span class="muted small-note mono">(${escHtml(s.opponent.prt)})</span>
+             ${botBLink} <span class="muted small-note mono">(${escHtml(s.opponent.prt)})</span>
              <span class="badge">${escHtml(fmtKind(s.opponent.kind))}</span>
              ${ratingBDelta ? `<span class="badge mono">${escHtml(ratingBDelta)}</span>` : ""}
            </div>
@@ -946,7 +1155,7 @@ export class ArenaModalController {
       <div class="panel-box arena-series-header">
         <div class="row-between" style="gap:10px;flex-wrap:wrap;">
           <div class="row-actions" style="gap:8px;flex-wrap:wrap;">
-            <h3 style="margin:0;">Series #${s.id}: ${escHtml(s.bot_name)}${isLeague ? ` vs ${escHtml(s.opponent.bot_name)}` : ""}</h3>
+            <h3 style="margin:0;">Series #${s.id}: ${botALink}${isLeague ? ` vs ${botBLink}` : ""}</h3>
             <span class="badge">${escHtml(fmtMode(s.mode))}</span>
             <span class="badge">${escHtml(s.runner === "worker" ? "Worker" : "Remote")}</span>
             <span class="badge ${s.status === "in_progress" ? "arena-live-pill" : s.status === "queued" ? "arena-pending-pill" : ""}">${escHtml(fmtStatusLabel(s.status))}</span>
@@ -983,6 +1192,8 @@ export class ArenaModalController {
         if (next === this.tab) return;
         this.tab = next;
         this.seriesId = null;
+        this.botProfileId = null;
+        this.seriesReturnBotId = null;
         this.editingBotId = null;
         this.uploadingVersionBotId = null;
         this.refreshCurrentTab();
@@ -1032,8 +1243,20 @@ export class ArenaModalController {
       btn.addEventListener("click", () => {
         const sid = Number(btn.dataset.arenaSeries);
         if (!Number.isInteger(sid) || sid <= 0) return;
+        this.seriesReturnBotId = null;
         this.seriesId = sid;
         this.loadSeries(sid);
+      })
+    );
+    this.root.querySelectorAll("[data-arena-bot]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const bid = Number(btn.dataset.arenaBot);
+        if (!Number.isInteger(bid) || bid <= 0) return;
+        this.seriesId = null;
+        this.seriesDetail = null;
+        this.seriesReturnBotId = null;
+        this.botProfileId = bid;
+        this.loadBotProfile(bid);
       })
     );
     this.root.querySelector("#btn-arena-signin")?.addEventListener("click", () => {
@@ -1223,15 +1446,76 @@ export class ArenaModalController {
     });
   }
 
+  bindBotProfileEvents() {
+    this.root.querySelector("#btn-arena-profile-back")?.addEventListener("click", () => {
+      this.botProfileId = null;
+      this.botProfileDetail = null;
+      this.seriesReturnBotId = null;
+      this.refreshCurrentTab();
+    });
+    this.root.querySelector("#btn-arena-refresh")?.addEventListener("click", () => {
+      if (this.botProfileId != null) this.loadBotProfile(this.botProfileId);
+    });
+    this.root.querySelectorAll("[data-arena-bot]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const bid = Number(btn.dataset.arenaBot);
+        if (!Number.isInteger(bid) || bid <= 0 || bid === this.botProfileId) return;
+        this.botProfileId = bid;
+        this.loadBotProfile(bid);
+      })
+    );
+    this.root.querySelectorAll("[data-arena-profile-mode]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        this.botProfileModeFilter = btn.dataset.arenaProfileMode || "all";
+        this.render();
+      })
+    );
+    this.root.querySelector("#arena-profile-hide-empty")?.addEventListener("change", (e) => {
+      this.botProfileHideEmptyFailed = Boolean(e.target.checked);
+      this.render();
+    });
+    this.root.querySelector("#btn-arena-profile-show-all")?.addEventListener("click", () => {
+      this.botProfileHideEmptyFailed = false;
+      this.render();
+    });
+    this.root.querySelectorAll("[data-arena-profile-series]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const sid = Number(btn.dataset.arenaProfileSeries);
+        if (!Number.isInteger(sid) || sid <= 0) return;
+        this.seriesReturnBotId = this.botProfileId;
+        this.seriesId = sid;
+        this.loadSeries(sid);
+      })
+    );
+  }
+
   bindSeriesEvents() {
     this.root.querySelector("#btn-arena-back")?.addEventListener("click", () => {
+      const retBotId = this.seriesReturnBotId;
       this.seriesId = null;
       this.seriesDetail = null;
+      this.seriesReturnBotId = null;
+      if (retBotId != null) {
+        this.botProfileId = retBotId;
+        this.loadBotProfile(retBotId);
+        return;
+      }
       this.refreshCurrentTab();
     });
     this.root.querySelector("#btn-arena-refresh")?.addEventListener("click", () => {
       if (this.seriesId != null) this.loadSeries(this.seriesId);
     });
+    this.root.querySelectorAll("[data-arena-bot]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const bid = Number(btn.dataset.arenaBot);
+        if (!Number.isInteger(bid) || bid <= 0) return;
+        this.seriesId = null;
+        this.seriesDetail = null;
+        this.seriesReturnBotId = null;
+        this.botProfileId = bid;
+        this.loadBotProfile(bid);
+      })
+    );
     this.root.querySelectorAll("[data-arena-watch]").forEach((btn) =>
       btn.addEventListener("click", () => {
         const gameIdx = Number(btn.dataset.arenaWatch);

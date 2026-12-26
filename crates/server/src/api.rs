@@ -332,6 +332,7 @@ pub struct SpectatorEmpireSummary {
     pub population: u64,
     pub fleet_kt: u32,
     pub score: u32,
+    pub annual_resources: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -968,6 +969,14 @@ fn build_spectator_empires_summary(stored: &StoredGame) -> Vec<SpectatorEmpireSu
         let seat_opt = stored.seats.iter().find(|s| s.empire_id == eid);
         let is_human = seat_opt.is_some_and(|s| s.is_human);
         let st = stats_by_eid.get(&eid);
+        let annual_resources = stored
+            .universe
+            .planets
+            .iter()
+            .filter(|p| p.owner == Some(eid))
+            .fold(0u32, |acc, p| {
+                acc.saturating_add(planet_gross_resources(p, emp))
+            });
         out.push(SpectatorEmpireSummary {
             id: eid,
             name: empire_display_name_for_spectator(emp, seat_opt, is_human),
@@ -978,6 +987,7 @@ fn build_spectator_empires_summary(stored: &StoredGame) -> Vec<SpectatorEmpireSu
             population: st.map(|s| s.population).unwrap_or(0),
             fleet_kt: st.map(|s| s.fleet_kt).unwrap_or(0),
             score: st.map(|s| s.score).unwrap_or(0),
+            annual_resources,
         });
     }
     out

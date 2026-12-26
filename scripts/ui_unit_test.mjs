@@ -75,6 +75,7 @@ async function main() {
   const vcrMod = await import(pathToFileURL(path.join(ROOT, "web", "src", "vcr_viewer.js")).href);
   const arenaMod = await import(pathToFileURL(path.join(ROOT, "web", "src", "arena.js")).href);
   const {
+    ArenaModalController,
     fmtWinnerBadge,
     formatHeadroomSummary,
     formatRatingDelta,
@@ -151,6 +152,10 @@ async function main() {
     listStargatePlanets,
     moveWaypoint,
     arenaShareUrl,
+    computeHeadToHeadSnapshot,
+    filterBotSeriesHistory,
+    findBattleNavigation,
+    findStepTurnId,
     parseArenaParamsFromSearch,
     parseQueueKind,
     parseSpectateGameIdFromSearch,
@@ -2475,15 +2480,34 @@ async function main() {
       arenaShareUrl(7, 0, "https://gaseous-orbs.fly.dev/"),
       "https://gaseous-orbs.fly.dev/?arena_series=7&arena_game=0"
     );
+    assert.equal(
+      arenaShareUrl(7, 2, "https://gaseous-orbs.fly.dev/", 42),
+      "https://gaseous-orbs.fly.dev/?arena_series=7&arena_game=2&turn_id=42"
+    );
+    assert.equal(
+      arenaShareUrl(7, 2, "https://gaseous-orbs.fly.dev/", 0),
+      "https://gaseous-orbs.fly.dev/?arena_series=7&arena_game=2&turn_id=0"
+    );
+    assert.equal(
+      arenaShareUrl(7, 2, "https://gaseous-orbs.fly.dev/", ""),
+      "https://gaseous-orbs.fly.dev/?arena_series=7&arena_game=2"
+    );
     assert.equal(arenaShareUrl(0, 0, "https://example.com"), "");
     assert.equal(arenaShareUrl(7, -1, "https://example.com"), "");
     assert.deepEqual(parseArenaParamsFromSearch("?arena_series=12&arena_game=0"), {
       seriesId: 12,
       gameIndex: 0,
+      turnId: null,
     });
-    assert.deepEqual(parseArenaParamsFromSearch("?foo=1&arena_series=5&arena_game=3"), {
+    assert.deepEqual(parseArenaParamsFromSearch("?foo=1&arena_series=5&arena_game=3&turn_id=19"), {
       seriesId: 5,
       gameIndex: 3,
+      turnId: 19,
+    });
+    assert.deepEqual(parseArenaParamsFromSearch("?arena_series=5&arena_game=3&turn_id=abc"), {
+      seriesId: 5,
+      gameIndex: 3,
+      turnId: null,
     });
     assert.equal(parseArenaParamsFromSearch("?arena_series=0&arena_game=0"), null);
     assert.equal(parseArenaParamsFromSearch("?arena_series=5&arena_game=-1"), null);
@@ -2972,6 +2996,278 @@ async function main() {
       const noOpp = normalizeSeriesForBot({ ...leagueS, opponent: null }, 10);
       assert.equal(noOpp.isFlipped, false);
       assert.equal(noOpp.oppName, null);
+
+      // findBattleNavigation & findStepTurnId
+      const pathNoBattles = [
+        { id: 10, year: 2400, has_battles: false },
+        { id: 11, year: 2401, battle_count: 0 },
+      ];
+      assert.deepEqual(findBattleNavigation(pathNoBattles, 10), {
+        battleCount: 0,
+        firstBattleId: null,
+        firstBattleYear: null,
+        prevBattleId: null,
+        prevBattleYear: null,
+        nextBattleId: null,
+        nextBattleYear: null,
+        currentHasBattles: false,
+      });
+      const pathWithBattles = [
+        { id: 1, year: 2400, has_battles: false },
+        { id: 2, year: 2410, has_battles: true },
+        { id: 3, year: 2411, battle_count: 0 },
+        { id: 4, year: 2420, battle_count: 2 },
+        { id: 5, year: 2421, has_battles: false },
+      ];
+      assert.deepEqual(findBattleNavigation(pathWithBattles, 1), {
+        battleCount: 2,
+        firstBattleId: 2,
+        firstBattleYear: 2410,
+        prevBattleId: null,
+        prevBattleYear: null,
+        nextBattleId: 2,
+        nextBattleYear: 2410,
+        currentHasBattles: false,
+      });
+      assert.deepEqual(findBattleNavigation(pathWithBattles, 4), {
+        battleCount: 2,
+        firstBattleId: 2,
+        firstBattleYear: 2410,
+        prevBattleId: 2,
+        prevBattleYear: 2410,
+        nextBattleId: null,
+        nextBattleYear: null,
+        currentHasBattles: true,
+      });
+      assert.equal(findStepTurnId(pathWithBattles, 1, -1), null);
+      assert.equal(findStepTurnId(pathWithBattles, 5, 1), null);
+      assert.equal(findStepTurnId(pathWithBattles, 1, 5), 5);
+      assert.equal(findStepTurnId(pathWithBattles, 4, -2), 2);
+      assert.equal(findStepTurnId([], 1, 1), null);
+
+      // filterBotSeriesHistory (deterministic empty-failed filtering)
+      const histSample = [
+        { id: 1, mode: "league_1v1", status: "completed", games_completed: 4 },
+        { id: 2, mode: "league_1v1", status: "failed", games_completed: 0 },
+        { id: 3, mode: "gauntlet_silver", status: "cancelled", games_completed: 0 },
+        { id: 4, mode: "calibration", status: "completed", games_completed: 2 },
+        { id: 5, mode: "gauntlet_gold", status: "abandoned", games_completed: 1 },
+      ];
+      const fAllHide = filterBotSeriesHistory(histSample, {
+        hideEmptyFailed: true,
+        modeFilter: "all",
+      });
+      assert.deepEqual(fAllHide.visible.map((s) => s.id), [1, 4, 5]);
+      assert.equal(fAllHide.hiddenEmptyCount, 2);
+      const fAllShow = filterBotSeriesHistory(histSample, {
+        hideEmptyFailed: false,
+        modeFilter: "all",
+      });
+      assert.equal(fAllShow.visible.length, 5);
+      assert.equal(fAllShow.hiddenEmptyCount, 0);
+      const fLeague = filterBotSeriesHistory(histSample, {
+        hideEmptyFailed: true,
+        modeFilter: "league_1v1",
+      });
+      assert.deepEqual(fLeague.visible.map((s) => s.id), [1]);
+      assert.equal(fLeague.hiddenEmptyCount, 1);
+      const fGauntlet = filterBotSeriesHistory(histSample, {
+        hideEmptyFailed: true,
+        modeFilter: "gauntlet",
+      });
+      assert.deepEqual(fGauntlet.visible.map((s) => s.id), [4, 5]);
+      assert.equal(fGauntlet.hiddenEmptyCount, 1);
+
+      // computeHeadToHeadSnapshot (null on single-empire POV, exact stats on omniscient)
+      assert.equal(computeHeadToHeadSnapshot({ spectator_omniscient: false }), null);
+      assert.equal(computeHeadToHeadSnapshot({ spectator_omniscient: true, omniscient: null }), null);
+      const h2h = computeHeadToHeadSnapshot({
+        spectator_omniscient: true,
+        spectator_empires: [
+          { id: 2, name: "Beta", prt_label: "Wm", annual_resources: 410 },
+          { id: 1, name: "Alpha", prt_label: "Joat", annual_resources: 325 },
+        ],
+        omniscient: {
+          empires: {
+            "2": {
+              name: "Beta",
+              race: { prt: "Wm" },
+              tech: { energy: 4, weapons: 10, propulsion: 6, construction: 9, electronics: 3, biotechnology: 1 },
+              designs: [
+                { id: 201, hull: "Destroyer" },
+                { id: 202, hull: "Scout" },
+              ],
+            },
+            "1": {
+              name: "Alpha",
+              race: { prt: "Joat" },
+              tech: { energy: 2, weapons: 5, propulsion: 6, construction: 6, electronics: 4, biotechnology: 2 },
+              designs: [
+                { id: 101, hull: "Scout" },
+                { id: 102, hull: "BattleCruiser" },
+              ],
+            },
+          },
+          design_stats_by_empire: {
+            "1": {
+              "101": { weapons: [], bomb_power: 0, bomb_smart_pop: 0 },
+              "102": { weapons: [{ damage: 20 }], bomb_power: 0, bomb_smart_pop: 0 },
+            },
+            "2": {
+              "201": { weapons: [{ damage: 15 }], bomb_power: 0, bomb_smart_pop: 0 },
+              "202": { weapons: [], bomb_power: 0, bomb_smart_pop: 0 },
+            },
+          },
+          planets: [
+            { owner: 1, population: 120000, factories: 40, mines: 35, starbase: 1 },
+            { owner: 1, population: 80000, factories: 20, mines: 15, starbase: null },
+            { owner: 2, population: 200000, factories: 60, mines: 50, starbase: 2 },
+          ],
+          fleets: [
+            { owner: 1, ships: { "101": 9, "102": 4 } },
+            { owner: 2, ships: { "201": 7, "202": 3 } },
+          ],
+        },
+      });
+      assert.equal(h2h.length, 2);
+      assert.equal(h2h[0].id, 1);
+      assert.equal(h2h[0].resYr, 325);
+      assert.equal(h2h[0].planets, 2);
+      assert.equal(h2h[0].starbases, 1);
+      assert.equal(h2h[0].techSum, 25);
+      assert.equal(h2h[0].techStr, "E2 W5 P6 C6 El4 B2");
+      assert.equal(h2h[0].totalShips, 13);
+      assert.equal(h2h[0].hullSummary, "4 BC • 9 SC");
+      assert.equal(h2h[1].id, 2);
+      assert.equal(h2h[1].resYr, 410);
+      assert.equal(h2h[1].hullSummary, "7 DD • 3 SC");
+
+      // ArenaModalController Bot Profile navigation, stale-detail clearing & null-opponent safety
+      const stubRoot = {
+        innerHTML: "",
+        querySelector: () => null,
+        querySelectorAll: () => [],
+      };
+      const { api } = apiMod;
+      const origGetBot = api.arenaGetBot;
+      const origGetSeries = api.arenaGetSeries;
+      try {
+        let botHtmlDuringFetch = null;
+        let seriesHtmlDuringFetch = null;
+        const ctrl = new ArenaModalController(stubRoot, {
+          getAuthUser: () => null,
+          onWatchGame: () => {},
+          onOpenScoreGraph: () => {},
+          onRequireAuth: () => {},
+          onToast: () => {},
+          onCopyText: () => {},
+        });
+        api.arenaGetBot = async (bid) => {
+          botHtmlDuringFetch = stubRoot.innerHTML;
+          return {
+            bot: {
+              id: bid,
+              name: "BotAlpha",
+              version: 2,
+              kind: "wasm_v1",
+              status: "active",
+              owner_username: "alice",
+              prt: "Wm",
+              category: "algorithmic",
+              rating_1v1: 1520,
+              rd_1v1: 110,
+              current_tier: "silver",
+              series_played: 1,
+              best_series_score: 0.75,
+            },
+            lineage: [
+              { id: bid, version: 2, status: "active", prt: "Wm" },
+              { id: bid - 1, version: 1, status: "retired", prt: "Wm" },
+            ],
+            recent_series: [
+              {
+                id: 50,
+                bot_id: bid,
+                bot_name: "BotAlpha",
+                bot_prt: "Wm",
+                mode: "gauntlet_silver",
+                status: "completed",
+                games_completed: 2,
+                games_total: 2,
+                bot_wins: 2,
+                bot_losses: 0,
+                draws: 0,
+                score_a: 1.0,
+                mean_margin: 0.4,
+                opponent: null,
+              },
+              {
+                id: 51,
+                bot_id: bid,
+                bot_name: "BotAlpha",
+                bot_prt: "Wm",
+                mode: "gauntlet_silver",
+                status: "failed",
+                games_completed: 0,
+                games_total: 2,
+                opponent: null,
+              },
+            ],
+          };
+        };
+        api.arenaGetSeries = async (sid) => {
+          seriesHtmlDuringFetch = stubRoot.innerHTML;
+          return {
+            series: {
+              id: sid,
+              bot_id: 10,
+              bot_name: "BotAlpha",
+              bot_prt: "Wm",
+              bot_category: "algorithmic",
+              owner_username: "alice",
+              mode: "gauntlet_silver",
+              runner: "worker",
+              status: "completed",
+              ranked: true,
+              games_completed: 2,
+              games_total: 2,
+              bot_wins: 2,
+              bot_losses: 0,
+              draws: 0,
+              score_a: 1.0,
+              mean_margin: 0.4,
+              max_turns: 500,
+              opponent: null,
+            },
+            games: [],
+          };
+        };
+
+        // Pre-populate stale details and ensure they clear synchronously before fetch resolves
+        ctrl.botProfileDetail = { bot: { id: 999, name: "STALE_BOT" } };
+        await ctrl.open({ botId: 10 });
+        assert(!botHtmlDuringFetch.includes("STALE_BOT"), "botProfileDetail must clear before fetch");
+        assert(stubRoot.innerHTML.includes("BotAlpha"));
+        assert(stubRoot.innerHTML.includes("Hide 0-game failed/cancelled (1)"));
+        assert(!stubRoot.innerHTML.includes("#51"), "0-game failed series must be hidden by default");
+
+        // Navigate into Gauntlet series (null opponent) from Bot Profile and preserve return pointer
+        ctrl.seriesDetail = { series: { id: 998, bot_name: "STALE_SERIES" } };
+        ctrl.seriesReturnBotId = 10;
+        ctrl.seriesId = 50;
+        await ctrl.open({ seriesId: 50 });
+        assert(!seriesHtmlDuringFetch.includes("STALE_SERIES"), "seriesDetail must clear before fetch");
+        assert(stubRoot.innerHTML.includes("← Back to Bot Profile"));
+        assert(stubRoot.innerHTML.includes('data-arena-bot="10"'));
+
+        // Opening a different series resets seriesReturnBotId
+        await ctrl.open({ seriesId: 60 });
+        assert.equal(ctrl.seriesReturnBotId, null);
+        assert(stubRoot.innerHTML.includes("← Back to Leaderboard"));
+      } finally {
+        api.arenaGetBot = origGetBot;
+        api.arenaGetSeries = origGetSeries;
+      }
     }
   } finally {
     await stopServer(child);

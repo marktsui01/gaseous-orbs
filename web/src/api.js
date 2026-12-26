@@ -292,7 +292,7 @@ export const api = {
     const qs = params.toString();
     return requestJson(qs ? `/api/public/games?${qs}` : "/api/public/games", { auth: false });
   },
-  getPublicGame: (id, { turnId = null, pov = null, empireId = null } = {}) => {
+  getPublicGame: (id, { turnId = null, pov = null, empireId = null, signal = null } = {}) => {
     const params = new URLSearchParams();
     if (turnId != null) params.set("turn_id", String(turnId));
     if (pov) params.set("pov", String(pov));
@@ -300,6 +300,7 @@ export const api = {
     const qs = params.toString();
     return requestJson(qs ? `/api/public/games/${id}?${qs}` : `/api/public/games/${id}`, {
       auth: false,
+      ...(signal ? { signal } : {}),
     });
   },
   getPublicGameStatus: (id) => requestJson(`/api/public/games/${id}/status`, { auth: false }),
@@ -385,25 +386,38 @@ export const api = {
       auth: false,
     });
   },
-  arenaGetSeries: (seriesId) =>
-    requestJson(`/api/arena/v1/series/${seriesId}`, { auth: false }),
+  arenaGetSeries: (seriesId, { signal = null } = {}) =>
+    requestJson(`/api/arena/v1/series/${seriesId}`, {
+      auth: false,
+      ...(signal ? { signal } : {}),
+    }),
   arenaAbandonRun: (seriesId) =>
     requestJson(`/api/arena/v1/runs/${seriesId}/abandon`, { method: "POST" }),
-  arenaGetGame: (seriesId, gameIdx, { turnId = null, pov = null, empireId = null } = {}) => {
+  arenaGetGame: (
+    seriesId,
+    gameIdx,
+    { turnId = null, pov = null, empireId = null, signal = null } = {}
+  ) => {
     const params = new URLSearchParams();
     if (turnId != null) params.set("turn_id", String(turnId));
     if (pov) params.set("pov", String(pov));
     if (empireId != null) params.set("empire_id", String(empireId));
     const qs = params.toString();
     const base = `/api/arena/v1/series/${seriesId}/games/${gameIdx}`;
-    return requestJson(qs ? `${base}?${qs}` : base, { auth: false });
+    return requestJson(qs ? `${base}?${qs}` : base, {
+      auth: false,
+      ...(signal ? { signal } : {}),
+    });
   },
-  arenaGetHistory: (seriesId, gameIdx, { pov = null } = {}) => {
+  arenaGetHistory: (seriesId, gameIdx, { pov = null, signal = null } = {}) => {
     const params = new URLSearchParams();
     if (pov) params.set("pov", String(pov));
     const qs = params.toString();
     const base = `/api/arena/v1/series/${seriesId}/games/${gameIdx}/history`;
-    return requestJson(qs ? `${base}?${qs}` : base, { auth: false });
+    return requestJson(qs ? `${base}?${qs}` : base, {
+      auth: false,
+      ...(signal ? { signal } : {}),
+    });
   },
   arenaGetTurnReplays: (seriesId, gameIdx, turnId, { pov = null } = {}) => {
     const params = new URLSearchParams();
@@ -418,12 +432,24 @@ export const api = {
     }),
 };
 
-export function arenaShareUrl(seriesId, gameIdx, origin = globalThis.location?.origin || "") {
+export function arenaShareUrl(
+  seriesId,
+  gameIdx,
+  origin = globalThis.location?.origin || "",
+  turnId = null
+) {
   const sNum = Number(seriesId);
   const gNum = Number(gameIdx);
   if (!Number.isInteger(sNum) || sNum <= 0 || !Number.isInteger(gNum) || gNum < 0) return "";
   const base = String(origin || "").replace(/\/+$/, "");
-  return `${base}/?arena_series=${sNum}&arena_game=${gNum}`;
+  let url = `${base}/?arena_series=${sNum}&arena_game=${gNum}`;
+  if (turnId !== null && turnId !== undefined && turnId !== "") {
+    const tNum = Number(turnId);
+    if (Number.isSafeInteger(tNum) && tNum >= 0) {
+      url += `&turn_id=${tNum}`;
+    }
+  }
+  return url;
 }
 
 export function parseArenaParamsFromSearch(search = "") {
@@ -436,7 +462,13 @@ export function parseArenaParamsFromSearch(search = "") {
   const gameIndex = Number(rawGame.trim());
   if (!Number.isSafeInteger(seriesId) || seriesId <= 0) return null;
   if (!Number.isSafeInteger(gameIndex) || gameIndex < 0) return null;
-  return { seriesId, gameIndex };
+  let turnId = null;
+  const rawTurn = params.get("turn_id");
+  if (rawTurn != null && /^\d+$/.test(rawTurn.trim())) {
+    const parsed = Number(rawTurn.trim());
+    if (Number.isSafeInteger(parsed) && parsed >= 0) turnId = parsed;
+  }
+  return { seriesId, gameIndex, turnId };
 }
 
 export function spectateShareUrl(gameId, origin = globalThis.location?.origin || "") {
@@ -3120,4 +3152,212 @@ export function computePreTurnAlerts(gameState, catalog = null) {
     else infoCount++;
   }
   return { alerts, dangerCount, warnCount, infoCount };
+}
+
+/** Deterministically filters a bot's match history by mode and optional 0-game failed/cancelled runs. */
+export function filterBotSeriesHistory(
+  seriesList,
+  { hideEmptyFailed = true, modeFilter = "all" } = {}
+) {
+  const rows = Array.isArray(seriesList) ? seriesList : [];
+  const modeMatched = rows.filter((s) => {
+    const mode = String(s?.mode || "");
+    if (modeFilter === "league_1v1") return mode === "league_1v1";
+    if (modeFilter === "gauntlet") {
+      return mode === "calibration" || mode.startsWith("gauntlet_");
+    }
+    return true;
+  });
+  let hiddenEmptyCount = 0;
+  const visible = [];
+  for (const s of modeMatched) {
+    const isEmptyFailed =
+      Number(s?.games_completed || 0) === 0 &&
+      ["failed", "cancelled", "abandoned"].includes(String(s?.status || ""));
+    if (hideEmptyFailed && isEmptyFailed) {
+      hiddenEmptyCount++;
+      continue;
+    }
+    visible.push(s);
+  }
+  return { visible, hiddenEmptyCount };
+}
+
+/** Computes previous/next/first battle turn pointers along a timeline branchPath. */
+export function findBattleNavigation(branchPath, currentTurnId) {
+  const path = Array.isArray(branchPath) ? branchPath : [];
+  const battleIndices = [];
+  for (let i = 0; i < path.length; i++) {
+    const n = path[i];
+    if (Boolean(n?.has_battles || Number(n?.battle_count || 0) > 0)) {
+      battleIndices.push(i);
+    }
+  }
+  const curIdx = path.findIndex((n) => n?.id === currentTurnId);
+  const firstIdx = battleIndices.length ? battleIndices[0] : -1;
+  let prevIdx = -1;
+  let nextIdx = -1;
+  for (const bi of battleIndices) {
+    if (curIdx >= 0 && bi < curIdx) prevIdx = bi;
+    if (curIdx >= 0 && bi > curIdx && nextIdx < 0) nextIdx = bi;
+  }
+  return {
+    battleCount: battleIndices.length,
+    firstBattleId: firstIdx >= 0 ? path[firstIdx].id : null,
+    firstBattleYear: firstIdx >= 0 ? path[firstIdx].year : null,
+    prevBattleId: prevIdx >= 0 ? path[prevIdx].id : null,
+    prevBattleYear: prevIdx >= 0 ? path[prevIdx].year : null,
+    nextBattleId: nextIdx >= 0 ? path[nextIdx].id : null,
+    nextBattleYear: nextIdx >= 0 ? path[nextIdx].year : null,
+    currentHasBattles: curIdx >= 0 && battleIndices.includes(curIdx),
+  };
+}
+
+/** Steps currentTurnId by delta within branchPath, clamping to bounds and returning null if unchanged. */
+export function findStepTurnId(branchPath, currentTurnId, delta) {
+  const path = Array.isArray(branchPath) ? branchPath : [];
+  if (!path.length) return null;
+  const curIdx = path.findIndex((n) => n?.id === currentTurnId);
+  if (curIdx < 0) return null;
+  const nextIdx = Math.max(0, Math.min(path.length - 1, curIdx + Number(delta || 0)));
+  if (nextIdx === curIdx) return null;
+  return path[nextIdx].id;
+}
+
+const HULL_ABBREV = {
+  Dreadnought: "DN",
+  Battleship: "BB",
+  BattleCruiser: "BC",
+  Cruiser: "CA",
+  Destroyer: "DD",
+  Frigate: "FF",
+  Rogue: "RG",
+  Privateer: "PV",
+  Bomber: "BM",
+  B17: "B17",
+  StealthBomber: "SB",
+  B52: "B52",
+  Scout: "SC",
+  ColonyShip: "CS",
+  MiniColonyShip: "MC",
+  SmallFreighter: "SF",
+  MediumFreighter: "MF",
+  LargeFreighter: "LF",
+  SuperFreighter: "XF",
+  FuelTransport: "FT",
+  SuperFuelXport: "XFT",
+  MidgetMiner: "MM",
+  MiniMiner: "mM",
+  Miner: "MN",
+  MaxiMiner: "MX",
+  UltraMiner: "UM",
+  MiniMineLayer: "ML",
+  SuperMineLayer: "SML",
+};
+
+/** Computes omniscient per-empire head-to-head telemetry snapshot (null on single-empire POV). */
+export function computeHeadToHeadSnapshot(gameState, _catalog = null) {
+  if (!gameState?.spectator_omniscient || !gameState?.omniscient) return null;
+  const omni = gameState.omniscient;
+  const empiresMap = omni.empires || {};
+  const planets = Array.isArray(omni.planets) ? omni.planets : [];
+  const fleets = Array.isArray(omni.fleets) ? omni.fleets : [];
+  const statsByEmp = omni.design_stats_by_empire || {};
+  const specMetaById = new Map(
+    (gameState.spectator_empires || []).map((se) => [Number(se.id), se])
+  );
+
+  const empireIds = Object.keys(empiresMap)
+    .map((k) => Number(k))
+    .filter((id) => Number.isFinite(id))
+    .sort((a, b) => a - b);
+
+  return empireIds.map((eid) => {
+    const emp = empiresMap[String(eid)] || empiresMap[eid];
+    const specMeta = specMetaById.get(eid);
+    const designById = new Map((emp?.designs || []).map((d) => [Number(d.id), d]));
+    const empStats = statsByEmp[String(eid)] || statsByEmp[eid] || {};
+
+    let ownedPlanets = 0;
+    let starbases = 0;
+    let pop = 0;
+    let factories = 0;
+    let mines = 0;
+    let fallbackResYr = 0;
+    for (const p of planets) {
+      if (Number(p?.owner) !== eid) continue;
+      ownedPlanets++;
+      if (p?.starbase != null) starbases++;
+      pop += Number(p?.population || 0);
+      factories += Number(p?.factories || 0);
+      mines += Number(p?.mines || 0);
+      const eff = Number(emp?.race?.factory_output ?? 10);
+      fallbackResYr +=
+        Math.floor(Number(p?.population || 0) / 1000) +
+        Math.floor((Number(p?.factories || 0) * eff) / 10);
+    }
+    const resYr = Number.isFinite(Number(specMeta?.annual_resources))
+      ? Number(specMeta.annual_resources)
+      : fallbackResYr;
+
+    const t = emp?.tech || {};
+    const e = Number(t.energy || 0);
+    const w = Number(t.weapons || 0);
+    const pr = Number(t.propulsion || 0);
+    const c = Number(t.construction || 0);
+    const el = Number(t.electronics || 0);
+    const b = Number(t.biotechnology || 0);
+    const techSum = e + w + pr + c + el + b;
+    const techStr = `E${e} W${w} P${pr} C${c} El${el} B${b}`;
+
+    const hullAgg = new Map();
+    let totalShips = 0;
+    for (const fl of fleets) {
+      if (Number(fl?.owner) !== eid) continue;
+      const shipsObj = fl?.ships || {};
+      for (const [didStr, rawCnt] of Object.entries(shipsObj)) {
+        const cnt = Number(rawCnt || 0);
+        if (cnt <= 0) continue;
+        totalShips += cnt;
+        const did = Number(didStr);
+        const design = designById.get(did);
+        const hull = String(design?.hull || "Unknown");
+        const st = empStats[didStr] || empStats[did] || null;
+        const isCombat = Boolean(
+          (Array.isArray(st?.weapons) && st.weapons.length > 0) ||
+            Number(st?.bomb_power || 0) > 0 ||
+            Number(st?.bomb_smart_pop || 0) > 0
+        );
+        const prev = hullAgg.get(hull) || { hull, count: 0, isCombat: false };
+        prev.count += cnt;
+        if (isCombat) prev.isCombat = true;
+        hullAgg.set(hull, prev);
+      }
+    }
+    const sortedHulls = [...hullAgg.values()].sort((a, b) => {
+      if (a.isCombat !== b.isCombat) return a.isCombat ? -1 : 1;
+      if (b.count !== a.count) return b.count - a.count;
+      return a.hull.localeCompare(b.hull);
+    });
+    const hullSummary = sortedHulls
+      .slice(0, 4)
+      .map((h) => `${h.count} ${HULL_ABBREV[h.hull] || h.hull}`)
+      .join(" • ");
+
+    return {
+      id: eid,
+      name: specMeta?.name || emp?.name || `Empire ${eid}`,
+      prt: specMeta?.prt_label || String(emp?.race?.prt || ""),
+      planets: ownedPlanets,
+      starbases,
+      pop,
+      factories,
+      mines,
+      resYr,
+      techSum,
+      techStr,
+      totalShips,
+      hullSummary: hullSummary || "—",
+    };
+  });
 }

@@ -732,7 +732,7 @@ impl ArenaDb {
             Self::SERIES_SELECT
         );
         let sql_latest = format!(
-            "{} WHERE (s.bot_id = ?1 OR s.opp_bot_id = ?1) ORDER BY s.id DESC LIMIT 1",
+            "{} WHERE (s.bot_id = ?1 OR s.opp_bot_id = ?1) ORDER BY CASE WHEN s.games_completed > 0 THEN 0 ELSE 1 END, s.id DESC LIMIT 1",
             Self::SERIES_SELECT
         );
         for bot in bots.iter_mut() {
@@ -1340,7 +1340,7 @@ impl ArenaDb {
         Self::attach_series_to_bots(&conn, std::slice::from_mut(&mut bot))?;
 
         let series_sql = format!(
-            "{} WHERE (s.bot_id = ?1 OR s.opp_bot_id = ?1) ORDER BY s.id DESC LIMIT 20",
+            "{} WHERE (s.bot_id = ?1 OR s.opp_bot_id = ?1) ORDER BY s.id DESC LIMIT 40",
             Self::SERIES_SELECT
         );
         let mut stmt = conn

@@ -686,9 +686,97 @@ body {
 }
 
 .replay-bar {
-  bottom: 14px;
+  left: 168px;
+  right: 12px;
+  width: fit-content;
+  max-width: calc(100% - 180px);
+  margin: 0 auto;
+  transform: none;
+  bottom: calc(var(--map-legend-h, 42px) + 12px);
   border-color: var(--accent);
-  gap: 6px;
+  gap: 5px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.replay-scrubber {
+  width: clamp(90px, 16vw, 220px);
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.replay-bar .btn-icon.hidden,
+#btn-replay-vcr.hidden {
+  display: none;
+}
+
+.spectator-compare-strip {
+  position: absolute;
+  top: calc(var(--map-toolbar-h, 40px) + 16px);
+  left: 10px;
+  z-index: 7;
+  max-height: 42%;
+  max-width: min(560px, calc(100% - 20px));
+  overflow-y: auto;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--overlay-bg-strong);
+  border: 1px solid rgba(167, 139, 250, 0.45);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  font-size: 11.5px;
+}
+
+.spectator-compare-strip.hidden {
+  display: none;
+}
+
+.compare-strip-row {
+  display: grid;
+  grid-template-columns: minmax(90px, 145px) repeat(4, auto) minmax(90px, auto);
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.compare-strip-row:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.compare-strip-row.focused {
+  background: rgba(167, 139, 250, 0.16);
+  border-color: rgba(167, 139, 250, 0.55);
+}
+
+.compare-strip-sub {
+  grid-column: 1 / -1;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+#hud-spectator-pov {
+  max-width: 155px;
+}
+
+#hud-arena-game-select {
+  max-width: 135px;
+}
+
+@media (max-width: 1360px) {
+  body.mobile-spectating .hud-bar,
+  .hud-bar:has(#hud-spectator-box:not(.hidden)) {
+    flex-wrap: wrap;
+    height: auto;
+    row-gap: 4px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
 }
 
 .past-turn-banner.hidden,
@@ -2561,9 +2649,29 @@ html[data-text-scale="130"] .toast-container {
     display: flex !important;
   }
 
-  body.mobile-spectating .replay-bar {
+  body.mobile-spectating .replay-bar,
+  body.mobile-replay-active .replay-bar {
+    left: 8px;
+    right: 8px;
+    width: auto;
+    max-width: none;
+    margin: 0;
+    transform: none;
     bottom: 64px;
     z-index: 15;
+    flex-wrap: wrap;
+    justify-content: center;
+    padding: 5px 7px;
+    gap: 4px;
+  }
+  .spectator-compare-strip {
+    max-width: calc(100% - 16px);
+    left: 8px;
+    max-height: 36%;
+  }
+  .compare-strip-row {
+    grid-template-columns: minmax(76px, 1fr) auto auto auto;
+    gap: 5px;
   }
 
   .mobile-queue-x10 {
@@ -3135,10 +3243,18 @@ html[data-text-scale="130"] .toast-container {
   }
 }
 
+@media (max-width: 640px) {
+  .replay-bar .replay-step5 {
+    display: none;
+  }
+}
+
 @media (max-width: 520px) {
   .replay-bar {
     left: 8px;
     right: 8px;
+    width: auto;
+    margin: 0;
     transform: none;
     max-width: none;
     justify-content: center;
@@ -3148,10 +3264,14 @@ html[data-text-scale="130"] .toast-container {
     border-radius: 12px;
   }
   .replay-bar .btn-icon {
-    min-width: 32px;
-    min-height: 32px;
-    padding: 3px 6px;
-    font-size: 12px;
+    min-width: 30px;
+    min-height: 30px;
+    padding: 3px 5px;
+    font-size: 11.5px;
+  }
+  .replay-scrubber {
+    width: 100%;
+    order: 10;
   }
   #replay-status {
     font-size: 12px;
@@ -4186,7 +4306,7 @@ html[data-text-scale="130"] .toast-container {
   flex-wrap: wrap;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 860px) {
   .spectator-hud {
     display: none;
   }
@@ -4481,6 +4601,23 @@ html[data-text-scale="130"] .toast-container {
   font-size: 12px;
   overflow-x: auto;
   white-space: pre;
+}
+
+.arena-bot-link {
+  background: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.arena-bot-link:hover,
+.arena-bot-link:focus-visible {
+  text-decoration: underline;
 }
 
 .arena-series-header {

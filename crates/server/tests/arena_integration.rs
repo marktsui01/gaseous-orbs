@@ -3253,3 +3253,148 @@ async fn arena_rate_limiter_enforces_burst_cap() {
     }
     assert!(saw_429, "expected RATE_LIMITED (429) once 20-token burst is exhausted");
 }
+
+#[tokio::test]
+async fn arena_bot_detail_series_cap_latest_completed_and_annual_resources() {
+    let (app, arena_db) = test_app(10 * 1024 * 1024, true);
+    let _ = arena_db.upsert_remote_bot(
+        None,
+        77,
+        "tester",
+        "HistoryBot",
+        arena_core::BotCategory::Algorithmic,
+        "Joat",
+    );
+    let bot = arena_db.list_user_bots(77, false).unwrap().pop().unwrap();
+    let mk_games = || {
+        [
+            server::arena_db::NewSeriesGameSeed {
+                game_index: 0,
+                pair_index: 0,
+                seed: 555,
+                bot_empire_id: 1,
+                opp_prt: "Joat".to_string(),
+                opp_label: "Hard (Joat)".to_string(),
+                map_size: "small".to_string(),
+                num_planets: 24,
+                opp_difficulty: Some("Hard".to_string()),
+                opp_cheese: None,
+            },
+            server::arena_db::NewSeriesGameSeed {
+                game_index: 1,
+                pair_index: 0,
+                seed: 555,
+                bot_empire_id: 2,
+                opp_prt: "Joat".to_string(),
+                opp_label: "Hard (Joat)".to_string(),
+                map_size: "small".to_string(),
+                num_planets: 24,
+                opp_difficulty: Some("Hard".to_string()),
+                opp_cheese: None,
+            },
+        ]
+    };
+
+    // First series: completed pair with saved turn chunks so replay & annual_resources work.
+    let completed_sid = arena_db
+        .create_series(&server::arena_db::NewSeriesSpec {
+            bot_id: bot.id,
+            user_id: 77,
+            bot_name: "HistoryBot",
+            bot_prt: "Joat",
+            bot_category: "algorithmic",
+            tier: arena_core::GauntletTier::Silver,
+            ranked: false,
+            max_turns: 10,
+            games: &mk_games(),
+        })
+        .unwrap();
+    let u = sim_core::galaxy::generate_galaxy(555, 24, 2);
+    let rec = arena_core::ArenaTurnRecord {
+        year: 2400,
+        universe: u.clone(),
+        replays: vec![],
+    };
+    let blob = arena_core::compress_turn_chunk(std::slice::from_ref(&rec)).unwrap();
+    arena_db
+        .save_turn_chunk(completed_sid, 0, 0, std::slice::from_ref(&rec), &blob)
+        .unwrap();
+    arena_db
+        .save_turn_chunk(completed_sid, 1, 0, &[rec], &blob)
+        .unwrap();
+    let pts = vec![arena_core::ArenaScorePoint {
+        year: 2400,
+        stats: sim_core::rules::compute_empire_turn_stats(&u),
+    }];
+    for (gi, eid) in [(0usize, 1u32), (1usize, 2u32)] {
+        arena_db
+            .finalize_game_and_update_partial(
+                completed_sid,
+                &arena_core::GameResultSummary {
+                    game_index: gi,
+                    pair_index: 0,
+                    bot_empire_id: eid,
+                    opp_prt: "Joat".to_string(),
+                    opp_label: "Hard (Joat)".to_string(),
+                    map_size: "small".to_string(),
+                    winner_empire: Some(eid),
+                    bot_score: 120,
+                    opp_score: 60,
+                    final_year: 2410,
+                    bot_planets: 4,
+                    opp_planets: 2,
+                    fault_count: 0,
+                    forfeited: false,
+                },
+                &pts,
+                None,
+            )
+            .unwrap();
+    }
+    let _ = arena_db.complete_series(completed_sid).unwrap();
+
+    // Add 44 newer 0-game abandoned series (45 total).
+    for _ in 0..44 {
+        let sid = arena_db
+            .create_series(&server::arena_db::NewSeriesSpec {
+                bot_id: bot.id,
+                user_id: 77,
+                bot_name: "HistoryBot",
+                bot_prt: "Joat",
+                bot_category: "algorithmic",
+                tier: arena_core::GauntletTier::Silver,
+                ranked: false,
+                max_turns: 10,
+                games: &mk_games(),
+            })
+            .unwrap();
+        let _ = arena_db.abandon_series(sid, 77).unwrap();
+    }
+
+    // 1. latest_series must still point at completed_sid (games_completed > 0), not a 0-game run.
+    let detail = arena_db.get_bot_detail(bot.id, Some(77)).unwrap().unwrap();
+    assert_eq!(
+        detail.bot.latest_series.as_ref().map(|s| s.id),
+        Some(completed_sid),
+        "latest_series must prefer newest series with games_completed > 0"
+    );
+    // 2. get_bot_detail returns up to 40 recent series (raised from 20).
+    assert_eq!(detail.recent_series.len(), 40);
+
+    // 3. Omniscient Arena game response populates SpectatorEmpireSummary.annual_resources.
+    let (st_game, body) = send_json(
+        &app,
+        "GET",
+        &format!("/api/arena/v1/series/{}/games/0", completed_sid),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_game, StatusCode::OK, "game fetch failed: {}", body);
+    let emps = body["spectator_empires"].as_array().unwrap();
+    assert_eq!(emps.len(), 2);
+    for emp in emps {
+        let res = emp["annual_resources"].as_u64().unwrap_or(0);
+        assert!(res > 0, "expected positive annual_resources in {}", emp);
+    }
+}
