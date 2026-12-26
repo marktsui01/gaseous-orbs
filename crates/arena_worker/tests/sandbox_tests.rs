@@ -19,8 +19,8 @@ fn sample_request() -> BotTurnRequest {
         total_games: 2,
         turn_index: 0,
         year: 2400,
-        time_budget_ms: 1500,
-        fuel_budget: Some(150_000_000),
+        time_budget_ms: 3000,
+        fuel_budget: Some(1_000_000_000),
         bot_state: None,
         view,
     }

@@ -86,8 +86,8 @@ Response `200` (`run_series`):
   "lease_token": "8e3a91c4f0...",
   "lease_secs": 120,
   "limits": {
-    "fuel_per_turn": 150000000,
-    "wall_ms_per_turn": 1500,
+    "fuel_per_turn": 1000000000,
+    "wall_ms_per_turn": 3000,
     "memory_bytes": 33554432,
     "stack_bytes": 524288,
     "stdout_bytes": 524288,
@@ -230,7 +230,7 @@ Key M4 `arena.db` changes (clean forward schema, no legacy shims):
 | **Web VM ← Upload** | Malformed WASM / parser bug / RAM OOM on 256 MB VM | Web VM never parses or runs WASM (`wasmparser` intentionally excluded). Checks only `<= 4 MiB` size + 8-byte magic, runs Zstd compression on `spawn_blocking` behind a **2-permit upload semaphore**. |
 | **1 GB `/data` volume ← Upload flood** | Filling `/data` shared with live `stars.db` | Per-user cap (`10` uploads / 24 h), global WASM blob cap (`128 MiB` → `507`), `2`-lineage cap counting `active + pending_validation`, immediate purge of `wasm_blob_zst` on `rejected` and on `retired` with no active series. |
 | **`.wasm` vs `.cwasm`** | Precompiled native code injection (`Module::deserialize` is `unsafe`) | Only `.wasm` is ever accepted or stored. `.cwasm` is compiled on the worker for its own CPU arch in a private temp dir (`<= 32 MiB`) and deleted on exit. |
-| **Bot → Worker host** | JIT bug / sandbox escape / DoS / 0-fuel sleep | Current `wasmtime` with timely security updates; fuel (`150M`) + epoch (`1500 ms`) set **before** `linker.instantiate()`; `32 MiB` memory (`max_wasm_memories(1)`), `512 KiB` stack, `1` table / `10k` elems, `512 KiB` stdout; null stderr; zero FS/net/env; `clock_res_get` stubbed and `poll_oneoff` disabled (`ENOSYS`); subprocess compile (`256 MiB` / `20 s`). Worker is a **separate ephemeral Firecracker microVM** with no volume, no public ports, and no user data. |
+| **Bot → Worker host** | JIT bug / sandbox escape / DoS / 0-fuel sleep | Current `wasmtime` with timely security updates; fuel (`1B`) + epoch (`3000 ms`) set **before** `linker.instantiate()`; `32 MiB` memory (`max_wasm_memories(1)`), `512 KiB` stack, `1` table / `10k` elems, `512 KiB` stdout; null stderr; zero FS/net/env; `clock_res_get` stubbed and `poll_oneoff` disabled (`ENOSYS`); subprocess compile (`256 MiB` / `20 s`). Worker is a **separate ephemeral Firecracker microVM** with no volume, no public ports, and no user data. |
 | **Compromised worker → Web VM** | Forged results, decompression bomb on spectator replay, DB/account access | `ARENA_WORKER_SECRET` (`>= 256` bits, constant-time compare) is scoped solely to `/api/arena/internal/v1/*` (zero access to `stars.db` or user accounts); WASM download gated to currently leased `job_id`; strict range checks on chunks/results; **bounded Zstd chunk decoder (`16 MiB` uncompressed cap, NEW M4)** behind the 2-permit decode semaphore; shared order string validation + UI HTML escaping. |
 | **Sybil accounts → Fly billing DoS** | Unauthenticated `/api/auth/register` spamming worker wakes/jobs | Per-user caps (`12` worker Gauntlets/24 h, `10` uploads/24 h) **plus a global daily worker job cap** (configurable `ARENA_MAX_DAILY_WORKER_JOBS`, default e.g. `200`), global `32`-job queue cap, and debounced Fly wake (at most 1 wake / 30 s). |
 | **Internal transport** | Token/seed sniffing in transit | Prefer Fly private WireGuard networking (`http://<web-app>.internal:8080`) between web and worker; require HTTPS if crossing public networks. |

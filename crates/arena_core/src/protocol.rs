@@ -164,8 +164,8 @@ pub struct WorkerLimits {
 impl Default for WorkerLimits {
     fn default() -> Self {
         Self {
-            fuel_per_turn: 150_000_000,
-            wall_ms_per_turn: 1_500,
+            fuel_per_turn: 1_000_000_000,
+            wall_ms_per_turn: 3_000,
             memory_bytes: 32 * 1024 * 1024,
             stack_bytes: 512 * 1024,
             stdout_bytes: 512 * 1024,

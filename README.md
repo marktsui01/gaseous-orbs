@@ -27,11 +27,10 @@ cargo run -p sim_cli -- sweep --turns 30 --seed 42
 
 ### Run Tests, Lint & Live E2E Playtest
 ```bash
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-node scripts/ui_unit_test.mjs
+./scripts/ci_check.sh   # mandatory pre-commit gate (mirrors .github/workflows/ci.yml; defaults to -j 1)
 cargo build --bin server && node scripts/e2e_playtest.mjs
 ```
+See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full pre-commit workflow, parallelism overrides, and security/migration guidelines.
 
 ## Architecture
 - `crates/sim_core`: Pure deterministic simulation (galaxy generator, 9-step simultaneous annual turn resolver, manual & `Auto*` 4-resource economy, 6-field tech + miniaturization, 35 hulls + 153 components, 10 PRTs & 14 LRTs, `10×10` tactical VCR combat, fog-of-war `PlayerView`).

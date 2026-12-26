@@ -13,13 +13,13 @@ Every Arena bot speaks one JSON-lines protocol over `stdin` / `stdout` (one comp
   "total_games": 10,
   "turn_index": 0,
   "year": 2400,
-  "time_budget_ms": 1500,
-  "fuel_budget": 150000000,
+  "time_budget_ms": 3000,
+  "fuel_budget": 1000000000,
   "bot_state": "{\"visited\":[1,2]}",
   "view": { "...": "PlayerView (fog-of-war filtered)" }
 }
 ```
-> No galaxy seed is ever exposed. Persist multi-turn strategy state inside `bot_state` (max **64 KiB** / 65,536 UTF-8 bytes). `fuel_budget` is present only for Stage 2 WASM bots (`time_budget_ms` is `1500` for WASM, `200` for Stage 1 remote bots).
+> No galaxy seed is ever exposed. Persist multi-turn strategy state inside `bot_state` (max **64 KiB** / 65,536 UTF-8 bytes). `fuel_budget` is present only for Stage 2 WASM bots (`time_budget_ms` is `3000` for WASM, `200` for Stage 1 remote bots).
 
 **Output (`BotTurnResponse`)** — reply with one compact JSON line:
 ```json

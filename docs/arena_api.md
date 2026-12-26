@@ -131,7 +131,7 @@ Remote HTTP bots, local stdio bots (`sim_cli arena-local` / `arena-bridge`), and
   "turn_index": 17,
   "year": 2417,
   "time_budget_ms": 200,
-  "fuel_budget": 150000000,
+  "fuel_budget": 1000000000,
   "bot_state": "{\"plan\":\"expand\"}",
   "view": { "...": "PlayerView" }
 }
@@ -143,8 +143,8 @@ Remote HTTP bots, local stdio bots (`sim_cli arena-local` / `arena-bridge`), and
 | `match_id` | string | `arn_<series_id>_<game_index>`, stable for the whole game. |
 | `game_index`, `total_games` | int | 0-based game index and total games in the series. |
 | `turn_index`, `year` | int | `turn_index = year - 2400`. |
-| `time_budget_ms` | int | Advisory (`200`) for remote bots (not enforced by server). For WASM bots (**NEW M4**), equals `wall_ms_per_turn` (`1500`). |
-| `fuel_budget` | int or absent | **NEW (M4), additive.** WASM bots only: per-turn deterministic fuel limit (`150000000`). Absent for remote bots. |
+| `time_budget_ms` | int | Advisory (`200`) for remote bots (not enforced by server). For WASM bots (**NEW M4**), equals `wall_ms_per_turn` (`3000`). |
+| `fuel_budget` | int or absent | **NEW (M4), additive.** WASM bots only: per-turn deterministic fuel limit (`1000000000`). Absent for remote bots. |
 | `bot_state` | string or null | Exact opaque string returned on your previous turn of this game, or `null` on turn 0 of every game (resets between games). |
 | `view` | `PlayerView` | Fog-of-war-filtered view (`year`, `width`, `height`, `empire`, `teams`, `ally_stargates`, `owned_planets`, `planet_reports`, `owned_fleets`, `scanned_fleets`, `visible_minefields`, `visible_packets`, `visible_salvage`, `enable_wormholes`, `visible_wormholes`, `enable_mystery_trader`, `mystery_traders`, `recent_replays`, `turn_log`, `log_history`). Your empire ID is `view.empire.id`. |
 
@@ -230,8 +230,8 @@ Fuel and epoch deadlines are configured on the store **before** module instantia
 
 | Resource | Limit | On violation |
 | :--- | :--- | :--- |
-| Fuel (deterministic WASM instruction budget) | `150,000,000` | `TrapOutOfFuel` |
-| Wall-clock failsafe (epoch interruption) | `1,500 ms` | `Timeout` |
+| Fuel (deterministic WASM instruction budget) | `1,000,000,000` | `TrapOutOfFuel` |
+| Wall-clock failsafe (epoch interruption) | `3,000 ms` | `Timeout` |
 | Linear memory (max 1 memory) | `32 MiB` | `TrapOutOfMemory` |
 | WASM stack | `512 KiB` | `TrapStackOverflow` |
 | Tables | `1` table, `10,000` elements | Rejected at validation |
@@ -557,7 +557,7 @@ Response `200`: `{ "series": ArenaSeries, "games": [ArenaGame] }`.
   "reject_code": null,
   "fault_code": null,
   "turns_run": 4,
-  "max_fuel_used": 18234567, "fuel_limit": 150000000,
+  "max_fuel_used": 18234567, "fuel_limit": 1000000000,
   "peak_memory_bytes": 4194304, "memory_limit_bytes": 33554432,
   "max_stdout_bytes": 2048, "stdout_limit_bytes": 524288,
   "compiled_size_bytes": 2311040,
