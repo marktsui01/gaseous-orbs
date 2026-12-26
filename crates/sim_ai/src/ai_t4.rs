@@ -8,11 +8,13 @@ use sim_core::rules::{compute_design_stats_for_race, hull_spec};
 use sim_core::spatial::SpatialGrid;
 use sim_core::state::{
     AiDifficulty, BattleEvent, BattlePlan, BattleTactic, BuildQueueItem, Empire, EmpireOrders,
-    Fleet, FleetId, FleetOp, Minefield, Planet, PlanetId, PlanetReportView, PlayerView, Prt,
-    QueueItemKind, RaceConfig, ScannedFleet, ShipDesign, TargetPriority, Waypoint, WaypointTask,
+    Fleet, FleetId, FleetOp, HullId, Minefield, Planet, PlanetId, PlanetReportView, PlayerView,
+    Prt, QueueItemKind, RaceConfig, ScannedFleet, ShipDesign, TargetPriority, Waypoint,
+    WaypointTask,
 };
 use sim_core::turn::{
-    fleet_cargo_capacity, fleet_fuel_capacity, fleet_has_ramscoop, fleet_leg_fuel, fleet_used_cargo,
+    fleet_cargo_capacity, fleet_free_warp, fleet_fuel_capacity, fleet_has_ramscoop, fleet_leg_fuel,
+    fleet_used_cargo,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -316,6 +318,94 @@ pub fn mine_aware_leg_waypoints_spatial(
     ai_t1::mine_aware_leg_waypoints(f, emp, &nearby, dest, dest_planet, task, desired_warp)
 }
 
+/// Splits long legs for free-warp-6 Ramscoop fleets (e.g. RadiatingHydroRam) so they burn up to
+/// ~88% of onboard fuel at Warp 7 (49 ly/yr) before dropping to free Warp 6 (36 ly/yr).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn append_ramscoop_overdrive_leg(
+    f: &Fleet,
+    emp: &Empire,
+    hostile_mfs: &[&Minefield],
+    mine_grid: &SpatialGrid<usize>,
+    gated_planets: &[GatedPlanet],
+    dest: (f32, f32),
+    dest_planet: Option<PlanetId>,
+    task: WaypointTask,
+) -> Vec<Waypoint> {
+    if try_stargate_shortcut_t3(f, emp, dest, gated_planets).is_some() {
+        let w = ai_t1::safe_fuel_warp_t1(
+            f,
+            emp,
+            &[],
+            dest,
+            ai_t1::fleet_ideal_warp(f, emp).max(7),
+        );
+        return append_stargate_and_leg(
+            f,
+            emp,
+            hostile_mfs,
+            mine_grid,
+            gated_planets,
+            dest,
+            dest_planet,
+            task,
+            w,
+        );
+    }
+    let desired_w = ai_t1::fleet_ideal_warp(f, emp).max(7);
+    let w_full = ai_t1::safe_fuel_warp_t1(f, emp, &[], dest, desired_w);
+    let dist = (dest.0 - f.x).hypot(dest.1 - f.y);
+    if w_full >= 7 || !hostile_mfs.is_empty() || f.fuel < 85 || dist < 300.0 {
+        return append_stargate_and_leg(
+            f,
+            emp,
+            hostile_mfs,
+            mine_grid,
+            gated_planets,
+            dest,
+            dest_planet,
+            task,
+            w_full,
+        );
+    }
+    let leg1_fuel_cap = (f.fuel.saturating_mul(88)) / 100;
+    let fuel_for_full_w7 = fleet_leg_fuel(f, emp, 7, dist).max(1);
+    let frac = (leg1_fuel_cap as f32 / fuel_for_full_w7 as f32).clamp(0.25, 0.85);
+    let mid = (f.x + (dest.0 - f.x) * frac, f.y + (dest.1 - f.y) * frac);
+    let w1 = ai_t1::safe_fuel_warp_t1(f, emp, &[], mid, 7);
+    if w1 >= 7 {
+        vec![
+            Waypoint {
+                x: mid.0,
+                y: mid.1,
+                planet_id: None,
+                target_fleet_id: None,
+                warp: 7,
+                task: WaypointTask::None,
+            },
+            Waypoint {
+                x: dest.0,
+                y: dest.1,
+                planet_id: dest_planet,
+                target_fleet_id: None,
+                warp: 6,
+                task,
+            },
+        ]
+    } else {
+        append_stargate_and_leg(
+            f,
+            emp,
+            hostile_mfs,
+            mine_grid,
+            gated_planets,
+            dest,
+            dest_planet,
+            task,
+            w_full,
+        )
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn append_stargate_and_leg(
     f: &Fleet,
@@ -379,72 +469,313 @@ pub fn apply_cheese_orders_t4(
     match profile.archetype {
         AiArchetype::FrigateRushCheese => {
             let can_surge =
-                (view.owned_planets.len() >= 3 || view.year >= 2409) && view.year <= 2436;
+                (view.owned_planets.len() >= 2 || view.year >= 2416) && view.year <= 2455;
             if !can_surge {
                 return;
             }
+            let enemy_nearby = view.scanned_fleets.iter().any(|sf| {
+                is_hostile_empire(view, sf.owner)
+                    && sf.total_ships > 0
+                    && estimate_scanned_fleet_power(sf, emp) > 0
+                    && view
+                        .owned_planets
+                        .iter()
+                        .any(|p| (sf.x - p.x).hypot(sf.y - p.y) <= 220.0)
+            });
             let fast_hull = emp
                 .designs
                 .iter()
-                .filter(|d| {
+                .filter_map(|d| {
+                    if d.hull != HullId::Frigate {
+                        return None;
+                    }
                     let st = compute_design_stats_for_race(d, &emp.tech, &emp.race);
-                    let hs = hull_spec(d.hull);
-                    st.is_armed()
-                        && !hs.is_starbase
-                        && hs.req_construction <= 4
-                        && st.mine_layers.is_empty()
+                    if st.is_armed() && st.mine_layers.is_empty() {
+                        Some((st.is_ramscoop, st.warp_speed, d.id, d, st))
+                    } else {
+                        None
+                    }
                 })
-                .max_by_key(|d| hull_spec(d.hull).req_construction);
-            let bomber = emp.designs.iter().find(|d| {
-                let st = compute_design_stats_for_race(d, &emp.tech, &emp.race);
-                st.bomb_power > 0 || st.bomb_smart_pop > 0
-            });
-            let (mut warships_owned, mut bombers_owned) = (0u32, 0u32);
+                .max_by_key(|(ram, w, id, _, _)| (*ram, *w, *id))
+                .map(|(_, _, _, d, st)| (d, st))
+                .or_else(|| {
+                    if !enemy_nearby {
+                        return None;
+                    }
+                    emp.designs
+                        .iter()
+                        .filter_map(|d| {
+                            if d.hull != HullId::Destroyer {
+                                return None;
+                            }
+                            let st = compute_design_stats_for_race(d, &emp.tech, &emp.race);
+                            if st.is_armed() && st.mine_layers.is_empty() {
+                                Some((st.is_ramscoop, st.warp_speed, d.id, d, st))
+                            } else {
+                                None
+                            }
+                        })
+                        .max_by_key(|(ram, w, id, _, _)| (*ram, *w, *id))
+                        .map(|(_, _, _, d, st)| (d, st))
+                });
+            let Some((frig, f_stats)) = fast_hull else {
+                return;
+            };
+
+            let mut warships_total = 0u32;
+            let mut bombers_total = 0u32;
+            let mut colonizers_total = 0u32;
+            let mut freighters_total = 0u32;
+            let mut scouts_total = 0u32;
+            let mut lr_scouts_total = 0u32;
+            let count_design = |did: u32,
+                                cnt: u32,
+                                warships: &mut u32,
+                                bombers: &mut u32,
+                                colonizers: &mut u32,
+                                freighters: &mut u32,
+                                scouts: &mut u32,
+                                lr_scouts: &mut u32| {
+                if let Some(d) = emp.designs.iter().find(|d| d.id == did) {
+                    let st = compute_design_stats_for_race(d, &emp.tech, &emp.race);
+                    if hull_spec(d.hull).is_starbase {
+                        return;
+                    }
+                    if st.bomb_power > 0 || st.bomb_smart_pop > 0 {
+                        *bombers += cnt;
+                    } else if st.can_colonize {
+                        *colonizers += cnt;
+                    } else if st.is_armed() && st.mine_layers.is_empty() {
+                        *warships += cnt;
+                    } else if st.cargo_capacity > 0 && st.mining_rate == 0 {
+                        *freighters += cnt;
+                    } else if st.scanner_range > 0.0 || st.pen_scanner_range > 0.0 || d.hull == HullId::Scout {
+                        *scouts += cnt;
+                        if st.is_ramscoop {
+                            *lr_scouts += cnt;
+                        }
+                    }
+                }
+            };
             for f in &view.owned_fleets {
                 for (&did, &cnt) in &f.ships {
-                    if let Some(d) = emp.designs.iter().find(|d| d.id == did) {
-                        let st = compute_design_stats_for_race(d, &emp.tech, &emp.race);
-                        if st.bomb_power > 0 || st.bomb_smart_pop > 0 {
-                            bombers_owned += cnt;
-                        } else if st.is_armed() && !hull_spec(d.hull).is_starbase {
-                            warships_owned += cnt;
-                        }
+                    count_design(
+                        did,
+                        cnt,
+                        &mut warships_total,
+                        &mut bombers_total,
+                        &mut colonizers_total,
+                        &mut freighters_total,
+                        &mut scouts_total,
+                        &mut lr_scouts_total,
+                    );
+                }
+            }
+            for p in &view.owned_planets {
+                let eff_q = orders.planet_queues.get(&p.id).unwrap_or(&p.queue);
+                for qi in eff_q {
+                    if let QueueItemKind::Ship(did) = qi.kind {
+                        count_design(
+                            did,
+                            qi.count,
+                            &mut warships_total,
+                            &mut bombers_total,
+                            &mut colonizers_total,
+                            &mut freighters_total,
+                            &mut scouts_total,
+                            &mut lr_scouts_total,
+                        );
                     }
                 }
             }
-            if let Some(frig) = fast_hull {
-                let f_cost = compute_design_stats_for_race(frig, &emp.tech, &emp.race).cost;
-                for p in &view.owned_planets {
-                    if *micro_left == 0
-                        || p.starbase.is_none()
-                        || p.factories < 14
-                        || has_manual_order(p, orders)
-                        || p.surface.ironium < f_cost.minerals.ironium
-                        || p.surface.boranium < f_cost.minerals.boranium
-                    {
+
+            let frigate_cap = if !emp.race.has_lrt(sim_core::state::Lrt::Nrse)
+                && !f_stats.is_ramscoop
+            {
+                if enemy_nearby {
+                    16
+                } else {
+                    8
+                }
+            } else {
+                48
+            };
+            if warships_total >= frigate_cap || (emp.tech.construction >= 9 && warships_total >= 20)
+            {
+                return;
+            }
+
+            let bomber_designs: Vec<_> = emp
+                .designs
+                .iter()
+                .filter_map(|d| {
+                    let st = compute_design_stats_for_race(d, &emp.tech, &emp.race);
+                    let bpow = st.bomb_power.saturating_add(st.bomb_smart_pop);
+                    if !hull_spec(d.hull).is_starbase && bpow > 0 {
+                        Some((d, st, bpow))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+
+            for p in &view.owned_planets {
+                if *micro_left == 0 {
+                    break;
+                }
+                if warships_total >= frigate_cap
+                    || (emp.tech.construction >= 9 && warships_total >= 20)
+                {
+                    break;
+                }
+                let yard_ready = p.factories >= 12
+                    || (emp.race.prt == Prt::Ar && p.is_orbital_colony && p.population >= 40_000);
+                if !yard_ready {
+                    continue;
+                }
+                let Some(sb_id) = p.starbase else {
+                    continue;
+                };
+                let Some(sb_dock) = emp
+                    .designs
+                    .iter()
+                    .find(|d| d.id == sb_id)
+                    .map(|d| hull_spec(d.hull).dock_capacity)
+                else {
+                    continue;
+                };
+                let fits_dock = |mass: u32| sb_dock.is_none_or(|lim| lim >= mass);
+                let has_paid_manual = p.queue.iter().any(|it| {
+                    !it.kind.is_auto()
+                        && (it.partial_paid.resources > 0 || it.partial_paid.minerals.total() > 0)
+                });
+                if has_paid_manual {
+                    continue;
+                }
+
+                let eff_q = orders.planet_queues.get(&p.id).unwrap_or(&p.queue);
+                let mut skip_manual = false;
+                for qi in eff_q {
+                    if qi.kind.is_auto() {
                         continue;
                     }
-                    let ship_item = if warships_owned >= 6 && bombers_owned < 2 {
-                        if let Some(bm) = bomber {
-                            bombers_owned += 2;
-                            BuildQueueItem::new(QueueItemKind::Ship(bm.id), 2)
-                        } else {
-                            BuildQueueItem::new(QueueItemKind::Ship(frig.id), 3)
+                    match qi.kind {
+                        QueueItemKind::Starbase(_) | QueueItemKind::Scanner => {
+                            skip_manual = true;
                         }
-                    } else {
-                        warships_owned += 3;
-                        BuildQueueItem::new(QueueItemKind::Ship(frig.id), 3)
-                    };
-                    orders.planet_queues.insert(
-                        p.id,
-                        vec![
-                            ship_item,
-                            BuildQueueItem::new(QueueItemKind::AutoFactory, 40),
-                            BuildQueueItem::new(QueueItemKind::AutoMine, 40),
-                        ],
-                    );
-                    *micro_left = micro_left.saturating_sub(1);
+                        QueueItemKind::Ship(did) => {
+                            if let Some(d) = emp.designs.iter().find(|d| d.id == did) {
+                                let st = compute_design_stats_for_race(d, &emp.tech, &emp.race);
+                                let is_bomber = st.bomb_power > 0 || st.bomb_smart_pop > 0;
+                                let is_frigate = d.hull == HullId::Frigate && st.is_armed();
+                                let is_needed_fr = st.cargo_capacity > 0
+                                    && st.mining_rate == 0
+                                    && !st.can_colonize
+                                    && freighters_total < 1;
+                                let is_needed_col = st.can_colonize
+                                    && view.owned_planets.len() < 3
+                                    && colonizers_total < 2;
+                                let is_needed_scout = !st.is_armed()
+                                    && !is_bomber
+                                    && !st.can_colonize
+                                    && st.cargo_capacity == 0
+                                    && ((enemy_worlds.is_empty() && scouts_total < 4)
+                                        || (st.is_ramscoop
+                                            && lr_scouts_total
+                                                < if enemy_worlds.is_empty() { 3 } else { 2 }));
+                                if is_bomber
+                                    || is_frigate
+                                    || is_needed_fr
+                                    || is_needed_col
+                                    || is_needed_scout
+                                {
+                                    skip_manual = true;
+                                }
+                            } else {
+                                skip_manual = true;
+                            }
+                        }
+                        _ => {}
+                    }
                 }
+                if skip_manual {
+                    continue;
+                }
+
+                let can_override_existing = view.owned_planets.len() >= 3
+                    || colonizers_total >= 2
+                    || !eff_q.iter().any(|it| !it.kind.is_auto());
+                if !can_override_existing {
+                    continue;
+                }
+
+                let bomber_cap = if warships_total >= 16 {
+                    4
+                } else if warships_total >= 8 {
+                    2
+                } else {
+                    0
+                };
+                let ship_item = if warships_total >= 8 && bombers_total < bomber_cap {
+                    let chosen_bomber = bomber_designs
+                        .iter()
+                        .filter(|(_, st, _)| {
+                            fits_dock(st.mass)
+                                && p.surface.ironium >= st.cost.minerals.ironium
+                                && p.surface.boranium >= st.cost.minerals.boranium
+                                && p.surface.germanium >= st.cost.minerals.germanium
+                        })
+                        .max_by_key(|(d, st, bpow)| (st.is_ramscoop, *bpow, d.id));
+                    if let Some((bm, b_st, _)) = chosen_bomber {
+                        let afford_b = (bomber_cap - bombers_total)
+                            .min(2)
+                            .min(p.surface.ironium / b_st.cost.minerals.ironium.max(1))
+                            .min(p.surface.boranium / b_st.cost.minerals.boranium.max(1))
+                            .min(p.surface.germanium / b_st.cost.minerals.germanium.max(1))
+                            .max(1);
+                        bombers_total += afford_b;
+                        Some(BuildQueueItem::new(QueueItemKind::Ship(bm.id), afford_b))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+                let chosen_item = ship_item.or_else(|| {
+                    if !fits_dock(f_stats.mass)
+                        || p.surface.ironium < f_stats.cost.minerals.ironium
+                        || p.surface.boranium < f_stats.cost.minerals.boranium
+                        || p.surface.germanium < f_stats.cost.minerals.germanium
+                    {
+                        return None;
+                    }
+                    let batch = 4
+                        .min(p.surface.ironium / f_stats.cost.minerals.ironium.max(1))
+                        .min(p.surface.boranium / f_stats.cost.minerals.boranium.max(1))
+                        .min(p.surface.germanium / f_stats.cost.minerals.germanium.max(1))
+                        .clamp(1, 4);
+                    warships_total += batch;
+                    Some(BuildQueueItem::new(QueueItemKind::Ship(frig.id), batch))
+                });
+                let Some(item) = chosen_item else {
+                    continue;
+                };
+
+                let mut next_q = vec![item];
+                let existing_autos: Vec<BuildQueueItem> = eff_q
+                    .iter()
+                    .filter(|it| it.kind.is_auto())
+                    .cloned()
+                    .collect();
+                if !existing_autos.is_empty() {
+                    next_q.extend(existing_autos);
+                } else if emp.race.prt != Prt::Ar {
+                    next_q.push(BuildQueueItem::new(QueueItemKind::AutoFactory, 40));
+                    next_q.push(BuildQueueItem::new(QueueItemKind::AutoMine, 40));
+                }
+                orders.planet_queues.insert(p.id, next_q);
+                *micro_left = micro_left.saturating_sub(1);
             }
         }
         AiArchetype::PureEcoTurtle => {
@@ -929,7 +1260,7 @@ fn try_defensive_scramble_t4(
         || !args.is_armed
         || args.has_bombs
         || f.total_ships() == 0
-        || profile.archetype == AiArchetype::FrigateRushCheese
+        || (profile.archetype == AiArchetype::FrigateRushCheese && view.year <= 2450)
     {
         return false;
     }
@@ -1207,6 +1538,96 @@ pub fn dispatch_combat_fleet_t4_with_index(
         return true;
     }
 
+    // 1b. Opportunistic Frigate Raider Intercept: hunt exposed enemy scouts, colonizers, freighters,
+    //     or outgunned patrols within 120 ly even before discovering an enemy colony.
+    if profile.archetype == AiArchetype::FrigateRushCheese
+        && is_armed
+        && !has_bombs
+        && f.total_ships() >= profile.min_warship_stack_size
+        && ai_t1::fleet_ideal_warp(f, emp) >= 5
+        && (fleet_has_ramscoop(f, emp) || f.fuel >= 40)
+    {
+        let raider_own_pwr = estimate_owned_fleet_power_with_index(f, didx);
+        let prey = view
+            .scanned_fleets
+            .iter()
+            .filter_map(|sf| {
+                if !is_hostile_empire(view, sf.owner) || sf.total_ships == 0 {
+                    return None;
+                }
+                let dist = (sf.x - f.x).hypot(sf.y - f.y);
+                if dist > 120.0 {
+                    return None;
+                }
+                let already_claimed = view.owned_fleets.iter().any(|of| {
+                    of.id != f.id
+                        && !merged_away.contains(&of.id)
+                        && orders
+                            .fleet_waypoints
+                            .get(&of.id)
+                            .unwrap_or(&of.waypoints)
+                            .iter()
+                            .any(|w| w.target_fleet_id == Some(sf.id))
+                });
+                if already_claimed {
+                    return None;
+                }
+                let near_enemy_sb = f.total_ships() < 16
+                    && enemy_worlds.iter().any(|ew| {
+                        ew.intel.as_ref().is_some_and(|i| i.has_starbase)
+                            && (ew.x - sf.x).hypot(ew.y - sf.y) <= 8.0
+                    });
+                if near_enemy_sb {
+                    return None;
+                }
+                let sf_pwr = estimate_scanned_fleet_power(sf, emp);
+                if raider_own_pwr < sf_pwr.saturating_mul(11) / 10 {
+                    return None;
+                }
+                Some((sf, sf_pwr, dist as i32))
+            })
+            .min_by_key(|&(_, sf_pwr, dist)| (sf_pwr > 0, dist));
+        if let Some((sf, _, _)) = prey {
+            let desired_w = if fleet_free_warp(f, emp) >= 6 {
+                ai_t1::fleet_ideal_warp(f, emp).max(7)
+            } else {
+                ai_t1::fleet_ideal_warp(f, emp)
+            };
+            let w = safe_fuel_warp_spatial(
+                f,
+                emp,
+                hostile_mfs,
+                &ctx.mine_grid,
+                (sf.x, sf.y),
+                desired_w,
+            );
+            let mut wps = Vec::new();
+            if let Some(gwp) = try_stargate_shortcut_t3(f, emp, (sf.x, sf.y), gated_planets) {
+                wps.push(gwp);
+            }
+            wps.push(Waypoint {
+                x: sf.x,
+                y: sf.y,
+                planet_id: None,
+                target_fleet_id: Some(sf.id),
+                warp: w,
+                task: WaypointTask::None,
+            });
+            orders.fleet_waypoints.insert(f.id, wps);
+            orders.fleet_battle_plans.insert(
+                f.id,
+                BattlePlan {
+                    primary: TargetPriority::Any,
+                    secondary: TargetPriority::ArmedShips,
+                    tactic: BattleTactic::MaximizeDamage,
+                    disengage_round: 6,
+                    allow_mine_sweep: true,
+                },
+            );
+            return true;
+        }
+    }
+
     if enemy_worlds.is_empty() {
         return false;
     }
@@ -1308,7 +1729,16 @@ pub fn dispatch_combat_fleet_t4_with_index(
             && has_sb
             && own_power >= raw_threat.saturating_mul(12) / 10;
         let sb_pen = if has_sb {
-            let base = if stealth_raider {
+            let base = if profile.archetype == AiArchetype::FrigateRushCheese
+                && is_armed
+                && !has_bombs
+            {
+                if f.total_ships() >= 16 {
+                    -300
+                } else {
+                    1200 + if stealth_raider { 920 } else { 480 }
+                }
+            } else if stealth_raider {
                 920
             } else if siege_ready_sb {
                 if is_armed && !has_bombs {
@@ -1354,7 +1784,10 @@ pub fn dispatch_combat_fleet_t4_with_index(
             } else {
                 raw_threat.saturating_mul(15) / 10 + 180
             };
-            let min_overkill_ships = if emp.race.prt == Prt::Ar {
+            let min_overkill_ships = if profile.archetype == AiArchetype::FrigateRushCheese && !has_sb
+            {
+                8
+            } else if emp.race.prt == Prt::Ar {
                 if has_sb {
                     48
                 } else {
@@ -1472,8 +1905,21 @@ pub fn dispatch_combat_fleet_t4_with_index(
         for other in &view.owned_fleets {
             let cur_ships = f.total_ships().saturating_add(co_ships);
             let cur_power = own_power.saturating_add(co_power);
-            if cur_ships >= crate::ai_t1::MAX_WARSHIP_MERGE_STACK && cur_power >= needed_siege_power
+            let merge_limit = if profile.archetype == AiArchetype::FrigateRushCheese
+                && !target_has_sb
+                && enemy_worlds
+                    .iter()
+                    .filter(|ew| !ew.intel.as_ref().is_some_and(|i| i.has_starbase))
+                    .count()
+                    >= 2
             {
+                12
+            } else if profile.archetype == AiArchetype::FrigateRushCheese {
+                24
+            } else {
+                crate::ai_t1::MAX_WARSHIP_MERGE_STACK
+            };
+            if cur_ships >= merge_limit && cur_power >= needed_siege_power {
                 break;
             }
             let already_merged_into_f = orders.fleet_ops.iter().any(|op| {
@@ -1720,19 +2166,21 @@ pub fn dispatch_combat_fleet_t4_with_index(
         }
     }
 
-    let has_min_stack = profile.archetype == AiArchetype::FrigateRushCheese
-        || !is_armed
-        || stack_ships >= min_strike_ships;
+    let has_min_stack = !is_armed || stack_ships >= min_strike_ships;
     let power_ok = (stack_power as f32) >= (eff_target_threat as f32) * req_ratio;
     let soft_mass_ok = !target_has_sb && space_threat <= 150 && stack_ships >= mass_break;
     let hard_mass_ok = stack_ships >= 48
         || (stack_ships >= if target_has_sb { 28 } else { 14 }
             && (stack_power as f32) >= (eff_target_threat as f32) * 0.72);
-    let mut ready_to_strike = is_armed
-        && ((profile.archetype == AiArchetype::FrigateRushCheese
-            && (!target_has_sb && f.total_ships() >= profile.min_warship_stack_size
-                || f.total_ships() >= 10))
-            || (has_min_stack && (power_ok || soft_mass_ok || hard_mass_ok)));
+    let mut ready_to_strike = if profile.archetype == AiArchetype::FrigateRushCheese {
+        is_armed
+            && ((!target_has_sb
+                && stack_ships >= profile.min_warship_stack_size
+                && (space_threat == 0 || power_ok || stack_ships >= 14))
+                || (target_has_sb && ((stack_ships >= 16 && power_ok) || stack_ships >= 24)))
+    } else {
+        is_armed && has_min_stack && (power_ok || soft_mass_ok || hard_mass_ok)
+    };
 
     if is_ar_armed && (target_has_sb || !opp_mobile.is_empty()) {
         let mut my_mobile: Vec<(ShipDesign, u32, u32)> = Vec::new();
@@ -2114,21 +2562,38 @@ pub fn dispatch_combat_fleet_t4_with_index(
         }
     }
 
-    let wps = append_stargate_and_leg(
-        f,
-        emp,
-        hostile_mfs,
-        &ctx.mine_grid,
-        gated_planets,
-        (target.x, target.y),
-        Some(target.id),
-        if has_bombs {
-            WaypointTask::Bombard
-        } else {
-            WaypointTask::None
-        },
-        w,
-    );
+    let launch_task = if has_bombs {
+        WaypointTask::Bombard
+    } else {
+        WaypointTask::None
+    };
+    let wps = if profile.archetype == AiArchetype::FrigateRushCheese
+        && co_launched.is_empty()
+        && fleet_free_warp(f, emp) >= 6
+    {
+        append_ramscoop_overdrive_leg(
+            f,
+            emp,
+            hostile_mfs,
+            &ctx.mine_grid,
+            gated_planets,
+            (target.x, target.y),
+            Some(target.id),
+            launch_task,
+        )
+    } else {
+        append_stargate_and_leg(
+            f,
+            emp,
+            hostile_mfs,
+            &ctx.mine_grid,
+            gated_planets,
+            (target.x, target.y),
+            Some(target.id),
+            launch_task,
+            w,
+        )
+    };
     orders.fleet_waypoints.insert(f.id, wps);
     let bp = BattlePlan {
         primary: if profile.enable_siege_escort && has_bombs && !is_armed {

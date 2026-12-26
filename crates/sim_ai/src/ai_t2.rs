@@ -1337,7 +1337,8 @@ fn build_warship_design_t2_inner(
         && hs.req_construction >= 9
         && emp.tech.propulsion >= 4
         && (threats.enemy_shields > threats.enemy_armor || threats.enemy_torps > 0);
-    let prefer_beam = (emp.race.prt == Prt::Wm && !wm_torp_counter)
+    let prefer_beam = hull == HullId::Frigate
+        || (emp.race.prt == Prt::Wm && !wm_torp_counter)
         || (!expert_mode && emp.tech.weapons >= 6 && threats.enemy_torps > threats.enemy_beams);
     // Match Electrical/General synergy (Capacitors vs Computers) to the weapon type actually picked
     // for this hull rather than only `prefer_beam` so pure-beam Battleships mount Capacitors, not BattleNexus.
@@ -1818,6 +1819,7 @@ fn build_utility_design_t2(
                 _ => best_miner_part(emp, def.allowed_types),
             },
             SlotType::General => match role {
+                "scout" => best_fuel_part(emp, def.allowed_types),
                 "raider" => {
                     if !has_steal_scanner {
                         let sc = best_steal_scanner(emp, def.allowed_types);
@@ -2291,12 +2293,22 @@ pub fn ensure_modern_designs_for_view_t2(
         .filter(|sf| is_hostile_empire(view, sf.owner))
         .cloned()
         .collect();
+    let emergency_defense = crate::ai_t1::early_rush_alarm_radius(view, 220.0)
+        || hostile_scanned.iter().any(|sf| {
+            sf.total_ships > 0
+                && crate::ai_t4::estimate_scanned_fleet_power(sf, &view.empire) > 0
+                && view
+                    .owned_planets
+                    .iter()
+                    .any(|p| (sf.x - p.x).hypot(sf.y - p.y) <= 220.0)
+        });
     ensure_modern_designs_inner(
         &view.empire,
         profile,
         view.year,
         view.width,
         starved_yards,
+        emergency_defense,
         &threats,
         &hostile_scanned,
         new_designs,
@@ -2312,7 +2324,17 @@ pub fn ensure_modern_designs_t2(
     new_designs: &mut Vec<ShipDesign>,
 ) {
     let threats = analyze_seen_threats(emp, profile.enable_counter_design);
-    ensure_modern_designs_inner(emp, profile, year, map_width, 0, &threats, &[], new_designs);
+    ensure_modern_designs_inner(
+        emp,
+        profile,
+        year,
+        map_width,
+        0,
+        false,
+        &threats,
+        &[],
+        new_designs,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2322,6 +2344,7 @@ fn ensure_modern_designs_inner(
     year: u32,
     map_width: f32,
     starved_yards: usize,
+    emergency_defense: bool,
     threats: &SeenThreatProfile,
     scanned_fleets: &[sim_core::state::ScannedFleet],
     new_designs: &mut Vec<ShipDesign>,
@@ -2463,40 +2486,67 @@ fn ensure_modern_designs_inner(
     }
 
     // 1. Primary Warship hull across all unlocked eras (avoid churning ship slots for minor armor tweaks)
-    let warship_candidates: &[HullId] = match emp.race.prt {
-        Prt::Ss => &[
+    let is_frigate_rush =
+        profile.archetype == crate::ai_profile::AiArchetype::FrigateRushCheese;
+    let warship_candidates: &[HullId] = if is_frigate_rush {
+        &[
             HullId::Dreadnought,
             HullId::Battleship,
             HullId::BattleCruiser,
             HullId::Cruiser,
-            HullId::Rogue,
-            HullId::Destroyer,
             HullId::Frigate,
-        ],
-        Prt::He => &[
-            HullId::Dreadnought,
-            HullId::Battleship,
-            HullId::Cruiser,
             HullId::Destroyer,
-            HullId::Frigate,
-        ],
-        _ => &[
-            HullId::Dreadnought,
-            HullId::Battleship,
-            HullId::BattleCruiser,
-            HullId::Cruiser,
-            HullId::Destroyer,
-            HullId::Frigate,
-        ],
+        ]
+    } else {
+        match emp.race.prt {
+            Prt::Ss => &[
+                HullId::Dreadnought,
+                HullId::Battleship,
+                HullId::BattleCruiser,
+                HullId::Cruiser,
+                HullId::Rogue,
+                HullId::Destroyer,
+                HullId::Frigate,
+            ],
+            Prt::He => &[
+                HullId::Dreadnought,
+                HullId::Battleship,
+                HullId::Cruiser,
+                HullId::Destroyer,
+                HullId::Frigate,
+            ],
+            _ => &[
+                HullId::Dreadnought,
+                HullId::Battleship,
+                HullId::BattleCruiser,
+                HullId::Cruiser,
+                HullId::Destroyer,
+                HullId::Frigate,
+            ],
+        }
     };
     if let Some(&best_war_hull) = warship_candidates.iter().find(|&&h| hull_unlocked(emp, h)) {
+        let skip_early_dd_for_rush = is_frigate_rush
+            && emp.tech.construction < 6
+            && best_war_hull == HullId::Destroyer
+            && !emergency_defense;
+        let skip_throwaway_dll7_frigate = is_frigate_rush
+            && !emp.race.has_lrt(Lrt::Nrse)
+            && best_war_hull == HullId::Frigate
+            && emp.tech.propulsion == 5
+            && emp.designs.iter().any(|d| {
+                d.hull == HullId::Frigate
+                    && compute_design_stats_for_race(d, &emp.tech, &emp.race).is_armed()
+            });
         let is_capital_hull = hull_spec(best_war_hull).req_construction >= 13;
         let is_expert = profile.difficulty == AiDifficulty::Expert;
         let war_slot_cap = if is_expert { 22 } else { 20 };
         // Reserve final ship design slots for late-game Capitals/Bombers while letting Expert upgrade midgame hulls.
-        let headroom_ok = profile.difficulty < AiDifficulty::Standard
-            || ship_slots_used < war_slot_cap
-            || is_capital_hull;
+        let headroom_ok = !skip_early_dd_for_rush
+            && !skip_throwaway_dll7_frigate
+            && (profile.difficulty < AiDifficulty::Standard
+                || ship_slots_used < war_slot_cap
+                || is_capital_hull);
         let allow_wm_torp_counter =
             profile.difficulty >= AiDifficulty::Hard && profile.enable_counter_design;
         if headroom_ok {
@@ -2578,6 +2628,7 @@ fn ensure_modern_designs_inner(
                     .iter()
                     .map(|w| w.damage_per_shot * w.count)
                     .sum();
+                let cand_max_range: u8 = cand_st.weapons.iter().map(|w| w.range).max().unwrap_or(0);
                 let already_equivalent = emp.designs.iter().any(|ex| {
                     if ex.hull != best_war_hull {
                         return false;
@@ -2590,6 +2641,8 @@ fn ensure_modern_designs_inner(
                         .iter()
                         .map(|w| w.damage_per_shot * w.count)
                         .sum();
+                    let ex_max_range: u8 =
+                        ex_st.weapons.iter().map(|w| w.range).max().unwrap_or(0);
                     let comp_same =
                         !is_expert || (cand_st.computer_bonus - ex_st.computer_bonus).abs() < 0.01;
                     let def_balance_ok =
@@ -2599,7 +2652,8 @@ fn ensure_modern_designs_inner(
                             && ex_st.is_ramscoop
                             && cand_st.is_ramscoop
                             && cand_st.warp_speed <= ex_st.warp_speed.saturating_add(2));
-                    let wpn_ok = ex_w == cand_w || (cand_dps * 10 < ex_dps.max(1) * 12);
+                    let wpn_ok = ex_w == cand_w
+                        || (cand_dps * 10 < ex_dps.max(1) * 12 && cand_max_range <= ex_max_range);
                     wpn_ok
                         && engine_ok
                         && comp_same
@@ -3252,6 +3306,31 @@ fn ensure_modern_designs_inner(
                 "scout",
                 map_width,
                 format!("LR Scout {}", year),
+            );
+            push_if_missing(
+                cand,
+                new_designs,
+                &mut budget,
+                &mut ship_slots_used,
+                &mut sb_slots_used,
+            );
+        } else if is_frigate_rush
+            && emp.tech.electronics >= 1
+            && !best_is_long
+            && ship_slots_used < 18
+            && !emp.designs.iter().any(|d| {
+                d.hull == HullId::Scout && {
+                    let st = compute_design_stats_for_race(d, &emp.tech, &emp.race);
+                    !st.is_armed() && st.scanner_range >= 40.0 && st.fuel_capacity >= 200
+                }
+            })
+        {
+            let cand = build_utility_design_t2(
+                emp,
+                HullId::Scout,
+                "scout",
+                map_width,
+                format!("Recon Scout {}", year),
             );
             push_if_missing(
                 cand,

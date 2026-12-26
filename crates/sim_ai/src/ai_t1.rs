@@ -305,7 +305,7 @@ pub fn plan_research_t1(
     let enemy_has_cloak =
         crate::ai_t2::analyze_seen_threats_from_view(view, profile.enable_counter_design)
             .enemy_has_cloak;
-    let desired_field = crate::ai_t2::choose_research_field_t2_full(
+    let mut desired_field = crate::ai_t2::choose_research_field_t2_full(
         emp,
         view.year,
         profile.difficulty,
@@ -313,6 +313,51 @@ pub fn plan_research_t1(
         enemy_has_cloak,
         &profile.tuning,
     );
+
+    if profile.archetype == crate::ai_profile::AiArchetype::FrigateRushCheese {
+        let has_nrse = emp.race.has_lrt(Lrt::Nrse);
+        let core_tech_done = emp.tech.weapons >= 3
+            && emp.tech.electronics >= 1
+            && emp.tech.construction >= 6
+            && if has_nrse {
+                emp.tech.propulsion >= 5
+            } else {
+                emp.tech.energy >= 2 && emp.tech.propulsion >= 6
+            };
+        if !core_tech_done {
+            desired_field = if emp.tech.electronics < 1 {
+                sim_core::state::TechField::Electronics
+            } else if emp.tech.propulsion < 3 {
+                sim_core::state::TechField::Propulsion
+            } else if !has_nrse {
+                if emp.tech.energy < 2 {
+                    sim_core::state::TechField::Energy
+                } else if emp.tech.propulsion < 6 {
+                    sim_core::state::TechField::Propulsion
+                } else if emp.tech.weapons < 3 {
+                    sim_core::state::TechField::Weapons
+                } else {
+                    sim_core::state::TechField::Construction
+                }
+            } else if emp.tech.weapons < 3 {
+                sim_core::state::TechField::Weapons
+            } else if emp.tech.construction < 6 {
+                sim_core::state::TechField::Construction
+            } else {
+                sim_core::state::TechField::Propulsion
+            };
+            if !is_ar && elapsed >= profile.research_boom_years {
+                pct = 42;
+            }
+        } else if !is_ar && view.year <= 2450 && emp.tech.construction < 9 {
+            pct = 18;
+            if emp.tech.energy < 3 {
+                desired_field = sim_core::state::TechField::Energy;
+            } else if emp.tech.weapons < 8 {
+                desired_field = sim_core::state::TechField::Weapons;
+            }
+        }
+    }
 
     orders.research_field = Some(desired_field);
     orders.research_pct = Some(pct);
@@ -1790,6 +1835,54 @@ pub fn plan_colonies_t1_with_index(
             let early_ar_freighters =
                 ((view.owned_planets.len() as u32) / 3).clamp(2, ar_early_fr_cap.max(2));
             let qj5_scout_ok = has_lr_scout_design || inv.raw_scouts + queued_scouts < 5;
+            let has_recon_scout_design = didx.iter().any(|c| {
+                c.design.hull == HullId::Scout
+                    && !c.stats.is_armed()
+                    && c.stats.scanner_range >= 40.0
+                    && c.stats.fuel_capacity >= 200
+            });
+            let mut recon_scouts_owned: u32 = view
+                .owned_fleets
+                .iter()
+                .flat_map(|f| f.ships.iter())
+                .filter(|(&did, &cnt)| {
+                    cnt > 0
+                        && didx.get(did).is_some_and(|c| {
+                            c.design.hull == HullId::Scout
+                                && !c.stats.is_armed()
+                                && c.stats.scanner_range >= 40.0
+                                && c.stats.fuel_capacity >= 200
+                        })
+                })
+                .map(|(_, &cnt)| cnt)
+                .sum();
+            for op in &view.owned_planets {
+                for it in &op.queue {
+                    if let QueueItemKind::Ship(did) = it.kind {
+                        if didx.get(did).is_some_and(|c| {
+                            c.design.hull == HullId::Scout
+                                && !c.stats.is_armed()
+                                && c.stats.scanner_range >= 40.0
+                                && c.stats.fuel_capacity >= 200
+                        }) {
+                            recon_scouts_owned += it.count;
+                        }
+                    }
+                }
+            }
+            let has_hostile_world = view.planet_reports.iter().any(|pr| {
+                pr.intel
+                    .as_ref()
+                    .and_then(|i| i.owner)
+                    .is_some_and(|o| is_hostile_empire(view, o))
+            });
+            let frigate_needs_lr_scouts = profile.archetype
+                == crate::ai_profile::AiArchetype::FrigateRushCheese
+                && !has_hostile_world
+                && ((has_lr_scout_design && inv.scouts + queued_scouts < 2)
+                    || (!has_lr_scout_design
+                        && has_recon_scout_design
+                        && recon_scouts_owned == 0));
             if skip_for_mines {
                 // Keep manual empty so zero-mineral AutoMine breaks mineral starvation first.
             } else if is_ar_col
@@ -1823,6 +1916,13 @@ pub fn plan_colonies_t1_with_index(
                 {
                     manual.push(BuildQueueItem::new(QueueItemKind::Ship(wid), 2));
                     queued_warships += 2;
+                }
+            } else if frigate_needs_lr_scouts && p.factories >= 8 {
+                if let Some(sid) =
+                    scout_design_id.filter(|&id| fits_dock(id) && ar_or_any_minerals_ok(id))
+                {
+                    manual.push(BuildQueueItem::new(QueueItemKind::Ship(sid), 1));
+                    queued_scouts += 1;
                 }
             } else if inv.colony_ships + queued_cols < sb_col_cap
                 && (!is_ar_col
@@ -2153,9 +2253,15 @@ pub fn plan_colonies_t1_with_index(
                                             c.hull_spec.req_construction,
                                             Some(c.design.id) == warship_design_id,
                                             c.design.id,
+                                            c.design.id,
                                         )
                                     } else {
-                                        (c.hull_spec.req_construction, true, c.stats.cost.resources)
+                                        (
+                                            c.hull_spec.req_construction,
+                                            c.stats.is_ramscoop,
+                                            c.stats.cost.resources,
+                                            c.design.id,
+                                        )
                                     }
                                 })
                                 .map(|c| c.design.id)
@@ -2455,7 +2561,16 @@ pub fn consolidate_idle_fleets_t1_with_index(
         }
     };
 
-    do_merge(warships_by_pos, MAX_WARSHIP_MERGE_STACK, true);
+    let warship_merge_cap = if profile.archetype
+        == crate::ai_profile::AiArchetype::FrigateRushCheese
+        && view.year <= 2465
+        && view.empire.tech.construction < 9
+    {
+        24
+    } else {
+        MAX_WARSHIP_MERGE_STACK
+    };
+    do_merge(warships_by_pos, warship_merge_cap, true);
     do_merge(bombers_by_pos, 16, false);
     if over_cap {
         do_merge(freighters_by_pos, u32::MAX, false);

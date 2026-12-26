@@ -452,7 +452,14 @@ fn prune_unused_ship_designs(
                     && !c.stats.steal_cargo
                     && c.stats.mass <= 200
             })
-            .max_by_key(|c| (c.hull_spec.req_construction, c.stats.cost.resources))
+            .max_by_key(|c| {
+                (
+                    c.hull_spec.req_construction,
+                    c.stats.is_ramscoop,
+                    c.stats.cost.resources,
+                    c.design.id,
+                )
+            })
             .map(|c| c.design.id)
         {
             in_use.insert(escort_id);
@@ -944,6 +951,8 @@ fn dispatch_pure_scout_fleet(
     profile: &AiProfile,
     hostile_mfs: &[&Minefield],
     tac_ctx: &crate::ai_t4::TacticalContext,
+    enemy_worlds_empty: bool,
+    scout_ordinal: usize,
     claimed_targets: &mut BTreeSet<PlanetId>,
     orders: &mut EmpireOrders,
     micro_left: &mut usize,
@@ -977,17 +986,73 @@ fn dispatch_pure_scout_fleet(
             return;
         }
     }
-    let frontier_scout = view.width >= 1200.0
-        && profile.difficulty >= AiDifficulty::Standard
-        && fc.has_free_warp_scout
-        && f.id.is_multiple_of(2);
+    let (hx, hy) = view
+        .owned_planets
+        .iter()
+        .find(|p| p.is_homeworld)
+        .or_else(|| view.owned_planets.first())
+        .map(|p| (p.x, p.y))
+        .unwrap_or((view.width * 0.5, view.height * 0.5));
+    let (mx, my) = (view.width - hx, view.height - hy);
+    let has_long_recon = f.ships.iter().any(|(&did, &c)| {
+        c > 0
+            && emp.designs.iter().find(|d| d.id == did).is_some_and(|d| {
+                let st = sim_core::rules::compute_design_stats_for_race(d, &emp.tech, &emp.race);
+                st.scanner_range >= 40.0 && st.fuel_capacity >= 200
+            })
+    });
+    let frigate_deep_scout = profile.archetype == AiArchetype::FrigateRushCheese
+        && enemy_worlds_empty
+        && (fc.has_free_warp_scout
+            || (has_long_recon && f.fuel >= 180)
+            || (f.fuel >= 35 && scout_ordinal % 2 == 1));
+    let frontier_scout = frigate_deep_scout
+        || (view.width >= 1200.0
+            && profile.difficulty >= AiDifficulty::Standard
+            && fc.has_free_warp_scout
+            && f.id.is_multiple_of(2));
     let chosen_star = if frontier_scout {
+        let mut scout_dests: Vec<(f32, f32)> = view
+            .planet_reports
+            .iter()
+            .filter(|pr| claimed_targets.contains(&pr.id))
+            .map(|pr| (pr.x, pr.y))
+            .collect();
+        for of in &view.owned_fleets {
+            if of.id == f.id {
+                continue;
+            }
+            let is_scout_fleet = !of.ships.is_empty()
+                && of.ships.iter().all(|(&did, &c)| {
+                    c == 0
+                        || emp
+                            .designs
+                            .iter()
+                            .find(|d| d.id == did)
+                            .is_some_and(|d| d.hull == HullId::Scout)
+                });
+            if !is_scout_fleet {
+                continue;
+            }
+            if let Some(lw) = orders
+                .fleet_waypoints
+                .get(&of.id)
+                .unwrap_or(&of.waypoints)
+                .last()
+            {
+                scout_dests.push((lw.x, lw.y));
+            }
+        }
         view.planet_reports
             .iter()
             .filter(|pr| {
                 pr.intel.as_ref().and_then(|i| i.env).is_none()
                     && !claimed_targets.contains(&pr.id)
                     && !crate::ai_t4::area_has_armed_enemy(tac_ctx, pr.x, pr.y, 25.0)
+                    && (!frigate_deep_scout
+                        || fc.has_free_warp_scout
+                        || (has_long_recon && f.fuel >= 180)
+                        || (pr.x - f.x).hypot(pr.y - f.y) <= 320.0)
             })
             .max_by_key(|pr| {
                 let d_owned = view
@@ -997,7 +1062,26 @@ fn dispatch_pure_scout_fleet(
                     .min()
                     .unwrap_or(0);
                 let d_fleet = (pr.x - f.x).hypot(pr.y - f.y) as i32;
-                d_owned * 2 - d_fleet + rng.gen_range(0..180)
+                if frigate_deep_scout {
+                    let d_mirror = (pr.x - mx).hypot(pr.y - my) as i32;
+                    let crowd_pen = scout_dests
+                        .iter()
+                        .filter(|&&(dx, dy)| (pr.x - dx).hypot(pr.y - dy) <= 220.0)
+                        .count() as i32
+                        * 700;
+                    if fc.has_free_warp_scout || (has_long_recon && f.fuel >= 180) {
+                        d_owned * 2 - d_mirror * 2 - crowd_pen
+                    } else {
+                        d_owned - d_mirror * 2 - crowd_pen
+                    }
+                } else {
+                    let crowd_pen = scout_dests
+                        .iter()
+                        .filter(|&&(dx, dy)| (pr.x - dx).hypot(pr.y - dy) <= 180.0)
+                        .count() as i32
+                        * 450;
+                    d_owned * 2 - d_fleet - crowd_pen + rng.gen_range(0..180)
+                }
             })
     } else {
         None
@@ -1059,11 +1143,14 @@ fn dispatch_pure_scout_fleet(
     });
     if let Some(next_star) = chosen_star {
         claimed_targets.insert(next_star.id);
-        let mut desired_w = if fc.has_free_warp_scout {
-            ai_t1::fleet_ideal_warp(f, emp)
-        } else {
-            ai_t1::fleet_ideal_warp(f, emp).min(8)
-        };
+        let mut desired_w =
+            if fc.has_free_warp_scout && fleet_free_warp(f, emp) >= 6 && f.fuel >= 40 {
+                ai_t1::fleet_ideal_warp(f, emp).max(7)
+            } else if fc.has_free_warp_scout {
+                ai_t1::fleet_ideal_warp(f, emp)
+            } else {
+                ai_t1::fleet_ideal_warp(f, emp).min(8)
+            };
         if profile.difficulty >= AiDifficulty::Standard
             && fc.has_free_warp_scout
             && !fleet_has_ramscoop(f, emp)
@@ -1303,42 +1390,175 @@ fn dispatch_combat_or_bomber_fleet(
         && (f.total_ships() >= 2 || fc.has_bombs)
         && (fc.is_armed || fc.has_bombs)
     {
-        if let Some(target) = view
-            .planet_reports
-            .iter()
-            .filter(|pr| {
-                let is_owned_now = view.owned_planets.iter().any(|op| op.id == pr.id);
-                let lost_own =
-                    !is_owned_now && pr.intel.as_ref().and_then(|i| i.owner) == Some(emp.id);
-                (!is_owned_now && (!pr.in_scanner_range || lost_own))
-                    && !claimed_targets.contains(&pr.id)
-            })
-            .min_by_key(|pr| {
-                let is_owned_now = view.owned_planets.iter().any(|op| op.id == pr.id);
-                let lost_own =
-                    !is_owned_now && pr.intel.as_ref().and_then(|i| i.owner) == Some(emp.id);
-                let seen = pr.intel.as_ref().map(|i| i.last_seen_year).unwrap_or(0);
-                let d = ((pr.x - f.x).powi(2) + (pr.y - f.y).powi(2)) as u32;
-                (!lost_own, seen, d)
-            })
-        {
-            claimed_targets.insert(target.id);
+        let needs_round_trip = fleet_free_warp(f, emp) < 4;
+        let round_trip_ok = |pr: &PlanetReportView| -> Option<(Option<Waypoint>, u8)> {
+            let gwp =
+                crate::ai_t3::try_stargate_shortcut_t3(f, emp, (pr.x, pr.y), gated_planets);
             let desired_w = ai_t1::fleet_ideal_warp(f, emp);
-            let w = ai_t1::safe_fuel_warp_t1(f, emp, hostile_mfs, (target.x, target.y), desired_w);
-            let mut wps = Vec::new();
-            if let Some(gwp) =
-                crate::ai_t3::try_stargate_shortcut_t3(f, emp, (target.x, target.y), gated_planets)
-            {
-                wps.push(gwp);
+            let w_out =
+                ai_t1::safe_fuel_warp_t1(f, emp, hostile_mfs, (pr.x, pr.y), desired_w);
+            if !needs_round_trip {
+                return Some((gwp, w_out));
             }
-            wps.push(Waypoint {
-                x: target.x,
-                y: target.y,
-                planet_id: Some(target.id),
-                target_fleet_id: None,
-                warp: w,
-                task: WaypointTask::None,
-            });
+            if gwp.is_none() && w_out < 4 {
+                return None;
+            }
+            let fuel_out = if gwp.is_some() {
+                0
+            } else {
+                sim_core::turn::fleet_leg_fuel(f, emp, w_out, (pr.x - f.x).hypot(pr.y - f.y))
+            };
+            let sb_p = view
+                .owned_planets
+                .iter()
+                .filter(|op| ai_t1::planet_can_refuel(op, emp))
+                .min_by_key(|op| dist_sq_i32(op.x, op.y, pr.x, pr.y))?;
+            let dist_back = (pr.x - sb_p.x).hypot(pr.y - sb_p.y);
+            let fuel_budget = f.fuel.saturating_mul(85) / 100;
+            let fuel_back_w4 = sim_core::turn::fleet_leg_fuel(f, emp, 4, dist_back);
+            let fuel_back_w3 = sim_core::turn::fleet_leg_fuel(f, emp, 3, dist_back);
+            if fuel_out.saturating_add(fuel_back_w4) <= fuel_budget
+                || fuel_out.saturating_add(fuel_back_w3) <= fuel_budget
+            {
+                Some((gwp, w_out))
+            } else {
+                None
+            }
+        };
+        let frigate_hunter_killer = profile.archetype == AiArchetype::FrigateRushCheese
+            && fc.is_armed
+            && !fc.has_bombs
+            && !needs_round_trip;
+        let best_explore = if frigate_hunter_killer {
+            let (hx, hy) = view
+                .owned_planets
+                .iter()
+                .find(|p| p.is_homeworld)
+                .or_else(|| view.owned_planets.first())
+                .map(|p| (p.x, p.y))
+                .unwrap_or((view.width * 0.5, view.height * 0.5));
+            let (mx, my) = (view.width - hx, view.height - hy);
+            let mut claimed_xy: Vec<(f32, f32)> = view
+                .planet_reports
+                .iter()
+                .filter(|pr| claimed_targets.contains(&pr.id))
+                .map(|pr| (pr.x, pr.y))
+                .collect();
+            for of in &view.owned_fleets {
+                if of.id == f.id || merged_away.contains(&of.id) {
+                    continue;
+                }
+                let is_armed_of = of.ships.iter().any(|(&did, &c)| {
+                    c > 0
+                        && didx
+                            .get(did)
+                            .is_some_and(|cd| cd.stats.is_armed() && cd.stats.mine_layers.is_empty())
+                });
+                if !is_armed_of {
+                    continue;
+                }
+                if let Some(lw) = orders
+                    .fleet_waypoints
+                    .get(&of.id)
+                    .unwrap_or(&of.waypoints)
+                    .last()
+                {
+                    claimed_xy.push((lw.x, lw.y));
+                }
+            }
+            view.planet_reports
+                .iter()
+                .filter(|pr| {
+                    let is_owned_now = view.owned_planets.iter().any(|op| op.id == pr.id);
+                    let lost_own =
+                        !is_owned_now && pr.intel.as_ref().and_then(|i| i.owner) == Some(emp.id);
+                    (!is_owned_now && (!pr.in_scanner_range || lost_own))
+                        && !claimed_targets.contains(&pr.id)
+                })
+                .filter_map(|pr| {
+                    let plan = round_trip_ok(pr)?;
+                    let is_owned_now = view.owned_planets.iter().any(|op| op.id == pr.id);
+                    let lost_own =
+                        !is_owned_now && pr.intel.as_ref().and_then(|i| i.owner) == Some(emp.id);
+                    let seen = pr.intel.as_ref().map(|i| i.last_seen_year).unwrap_or(0);
+                    let d_owned = view
+                        .owned_planets
+                        .iter()
+                        .map(|op| (pr.x - op.x).hypot(pr.y - op.y) as i32)
+                        .min()
+                        .unwrap_or(0);
+                    let d_mirror = (pr.x - mx).hypot(pr.y - my) as i32;
+                    let d_fleet = (pr.x - f.x).hypot(pr.y - f.y) as i32;
+                    let near_claimed_pen = if claimed_xy
+                        .iter()
+                        .any(|&(cx, cy)| (pr.x - cx).hypot(pr.y - cy) <= 220.0)
+                    {
+                        700
+                    } else {
+                        0
+                    };
+                    Some((
+                        (
+                            lost_own,
+                            -(seen as i32 / 10),
+                            d_owned * 2 - d_mirror * 2 - d_fleet / 3 - near_claimed_pen,
+                        ),
+                        pr,
+                        plan,
+                    ))
+                })
+                .max_by_key(|(k, _, _)| *k)
+                .map(|(_, pr, plan)| (pr, plan))
+        } else {
+            view.planet_reports
+                .iter()
+                .filter(|pr| {
+                    let is_owned_now = view.owned_planets.iter().any(|op| op.id == pr.id);
+                    let lost_own =
+                        !is_owned_now && pr.intel.as_ref().and_then(|i| i.owner) == Some(emp.id);
+                    (!is_owned_now && (!pr.in_scanner_range || lost_own))
+                        && !claimed_targets.contains(&pr.id)
+                })
+                .filter_map(|pr| {
+                    let plan = round_trip_ok(pr)?;
+                    let is_owned_now = view.owned_planets.iter().any(|op| op.id == pr.id);
+                    let lost_own =
+                        !is_owned_now && pr.intel.as_ref().and_then(|i| i.owner) == Some(emp.id);
+                    let seen = pr.intel.as_ref().map(|i| i.last_seen_year).unwrap_or(0);
+                    let d = ((pr.x - f.x).powi(2) + (pr.y - f.y).powi(2)) as u32;
+                    Some(((!lost_own, seen, d), pr, plan))
+                })
+                .min_by_key(|(k, _, _)| *k)
+                .map(|(_, pr, plan)| (pr, plan))
+        };
+        if let Some((target, (gwp_opt, w))) = best_explore {
+            claimed_targets.insert(target.id);
+            let wps = if frigate_hunter_killer && fleet_free_warp(f, emp) >= 6 {
+                crate::ai_t4::append_ramscoop_overdrive_leg(
+                    f,
+                    emp,
+                    hostile_mfs,
+                    &tac_ctx.mine_grid,
+                    gated_planets,
+                    (target.x, target.y),
+                    Some(target.id),
+                    WaypointTask::None,
+                )
+            } else {
+                let mut wps = Vec::new();
+                if let Some(gwp) = gwp_opt {
+                    wps.push(gwp);
+                }
+                wps.push(Waypoint {
+                    x: target.x,
+                    y: target.y,
+                    planet_id: Some(target.id),
+                    target_fleet_id: None,
+                    warp: w,
+                    task: WaypointTask::None,
+                });
+                wps
+            };
             orders.fleet_waypoints.insert(f.id, wps);
             let bp = BattlePlan {
                 primary: TargetPriority::ArmedShips,
@@ -1349,6 +1569,37 @@ fn dispatch_combat_or_bomber_fleet(
             };
             orders.fleet_battle_plans.insert(f.id, bp);
             *micro_left = micro_left.saturating_sub(1);
+        } else if needs_round_trip {
+            let at_owned_sb = view
+                .owned_planets
+                .iter()
+                .any(|p| ai_t1::planet_can_refuel(p, emp) && at_same_pos(p.x, p.y, f.x, f.y));
+            if !at_owned_sb {
+                if let Some((sb_id, sb_x, sb_y)) = nearest_friendly_starbase(view, f, true) {
+                    if (sb_x - f.x).hypot(sb_y - f.y) >= 0.5 {
+                        let desired_w = ai_t1::fleet_ideal_warp(f, emp).max(4);
+                        let w = ai_t1::safe_fuel_warp_t1(
+                            f,
+                            emp,
+                            hostile_mfs,
+                            (sb_x, sb_y),
+                            desired_w,
+                        );
+                        orders.fleet_waypoints.insert(
+                            f.id,
+                            vec![Waypoint {
+                                x: sb_x,
+                                y: sb_y,
+                                planet_id: Some(sb_id),
+                                target_fleet_id: None,
+                                warp: w,
+                                task: WaypointTask::None,
+                            }],
+                        );
+                        *micro_left = micro_left.saturating_sub(1);
+                    }
+                }
+            }
         }
     }
 }
@@ -1454,6 +1705,20 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
         &mut orders,
         &mut micro_left,
     );
+    if !orders.delete_designs.is_empty() {
+        let queued_designs: BTreeSet<DesignId> = orders
+            .planet_queues
+            .values()
+            .flatten()
+            .filter_map(|qi| match qi.kind {
+                QueueItemKind::Ship(did) | QueueItemKind::Starbase(did) => Some(did),
+                _ => None,
+            })
+            .collect();
+        if !queued_designs.is_empty() {
+            orders.delete_designs.retain(|id| !queued_designs.contains(id));
+        }
+    }
     let specialist_handled = crate::ai_t3::plan_prt_signatures_t3_with_index(
         view,
         &didx,
@@ -1729,11 +1994,9 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
                 && !enemy_worlds.is_empty()
                 && f.waypoints.last().is_some_and(|w| {
                     w.planet_id.is_some_and(|pid| {
-                        report_by_id
-                            .get(&pid)
-                            .and_then(|pr| pr.intel.as_ref())
-                            .is_some_and(|i| match w.task {
-                                WaypointTask::Bombard => {
+                        !view.owned_planets.iter().any(|op| op.id == pid)
+                            && report_by_id.get(&pid).is_some_and(|pr| match w.task {
+                                WaypointTask::Bombard => pr.intel.as_ref().is_some_and(|i| {
                                     i.owner.is_none()
                                         || i.owner.is_some_and(|o| is_ally_empire(view, o))
                                         || (!fc.is_armed
@@ -1742,12 +2005,58 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
                                                 pid,
                                                 &orders.fleet_waypoints,
                                             ))
+                                }),
+                                WaypointTask::None => {
+                                    pr.intel.as_ref().and_then(|i| i.owner).is_none()
                                 }
-                                WaypointTask::None => i.owner.is_none(),
                                 _ => false,
                             })
                     })
                 });
+            let frigate_opportunistic_prey = profile.archetype == AiArchetype::FrigateRushCheese
+                && fc.is_armed
+                && !fc.has_bombs
+                && f.total_ships() >= profile.min_warship_stack_size
+                && (fleet_has_ramscoop(f, emp) || f.fuel >= 40)
+                && f.waypoints.iter().all(|w| w.target_fleet_id.is_none())
+                && !f.waypoints.last().is_some_and(|w| {
+                    w.planet_id.is_some_and(|pid| {
+                        report_by_id.get(&pid).is_some_and(|pr| {
+                            pr.intel
+                                .as_ref()
+                                .and_then(|i| i.owner)
+                                .is_some_and(|o| is_hostile_empire(view, o))
+                                && (pr.x - f.x).hypot(pr.y - f.y) <= 45.0
+                        })
+                    })
+                })
+                && {
+                    let own_pwr = crate::ai_t4::estimate_owned_fleet_power_with_index(f, &didx);
+                    view.scanned_fleets.iter().any(|sf| {
+                        is_hostile_empire(view, sf.owner)
+                            && sf.total_ships > 0
+                            && (sf.x - f.x).hypot(sf.y - f.y) <= 85.0
+                            && (f.total_ships() >= 16
+                                || !enemy_worlds.iter().any(|ew| {
+                                    ew.intel.as_ref().is_some_and(|i| i.has_starbase)
+                                        && (ew.x - sf.x).hypot(ew.y - sf.y) <= 8.0
+                                }))
+                            && !view.owned_fleets.iter().any(|of| {
+                                of.id != f.id
+                                    && !merged_away.contains(&of.id)
+                                    && orders
+                                        .fleet_waypoints
+                                        .get(&of.id)
+                                        .unwrap_or(&of.waypoints)
+                                        .iter()
+                                        .any(|w| w.target_fleet_id == Some(sf.id))
+                            })
+                            && {
+                                let sf_pwr = crate::ai_t4::estimate_scanned_fleet_power(sf, emp);
+                                own_pwr >= sf_pwr.saturating_mul(11) / 10
+                            }
+                    })
+                };
             let orphaned_intercept = profile.difficulty >= AiDifficulty::Standard
                 && (fc.is_armed || fc.has_bombs)
                 && f.waypoints.len() == 1
@@ -1848,6 +2157,7 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
                 || stale_ally_invasion
                 || empty_unload_freight
                 || stale_combat_target
+                || frigate_opportunistic_prey
                 || ar_damaged_in_transit
                 || ar_trap_abort
             {
@@ -2039,19 +2349,38 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
                     micro_left = micro_left.saturating_sub(1);
                 }
             }
-            FleetRole::PureScout => dispatch_pure_scout_fleet(
-                f,
-                fc,
-                at_owned_sb,
-                view,
-                profile,
-                &hostile_mfs,
-                &tac_ctx,
-                &mut claimed_targets,
-                &mut orders,
-                &mut micro_left,
-                rng,
-            ),
+            FleetRole::PureScout => {
+                let scout_ordinal = if profile.archetype == AiArchetype::FrigateRushCheese
+                    && enemy_worlds.is_empty()
+                {
+                    view.owned_fleets
+                        .iter()
+                        .filter(|other| {
+                            other.id < f.id
+                                && classify_fleet_with_index(other, emp, &didx, modern_warships)
+                                    .role
+                                    == FleetRole::PureScout
+                        })
+                        .count()
+                } else {
+                    0
+                };
+                dispatch_pure_scout_fleet(
+                    f,
+                    fc,
+                    at_owned_sb,
+                    view,
+                    profile,
+                    &hostile_mfs,
+                    &tac_ctx,
+                    enemy_worlds.is_empty(),
+                    scout_ordinal,
+                    &mut claimed_targets,
+                    &mut orders,
+                    &mut micro_left,
+                    rng,
+                );
+            }
             FleetRole::Bomber | FleetRole::CombatWarship => dispatch_combat_or_bomber_fleet(
                 f,
                 fc,

@@ -12034,3 +12034,747 @@ fn ar_vcr_design_tournaments_stagger_primary_and_beam_fallback_across_turns() {
         "Expected AR Expert NOT to run primary Battleship VCR on year 2462 when primary exists"
     );
 }
+
+#[test]
+fn frigate_rush_research_sprints_con6_rhino_and_ramscoop() {
+    use sim_core::galaxy::generate_galaxy_with_races;
+    use sim_core::rules::race_preset;
+    use sim_core::state::{Lrt, Prt, TechField, TechLevels};
+    use sim_core::visibility::build_player_view;
+
+    let mut g = generate_galaxy_with_races(7101, 36, 2, 800.0, 800.0, race_preset(Prt::Wm));
+    g.year = 2405; // past research_boom_years = 3
+    let prof = profile_for(AiArchetype::FrigateRushCheese, Prt::Wm);
+
+    let cases = [
+        (TechLevels::new(1, 6, 1, 0, 0, 0), TechField::Electronics, Some(42)),
+        (TechLevels::new(1, 6, 1, 0, 1, 0), TechField::Propulsion, Some(42)),
+        (TechLevels::new(1, 6, 3, 0, 1, 0), TechField::Energy, Some(42)),
+        (TechLevels::new(2, 6, 3, 0, 1, 0), TechField::Propulsion, Some(42)),
+        (TechLevels::new(2, 6, 6, 0, 1, 0), TechField::Construction, Some(42)),
+        // Once core_tech_done (E2 W6 P6 C6 El1), tax drops to 18% and rushes Energy 3 -> Weapons 8
+        (TechLevels::new(2, 6, 6, 6, 1, 0), TechField::Energy, Some(18)),
+        (TechLevels::new(3, 6, 6, 6, 1, 0), TechField::Weapons, Some(18)),
+        (TechLevels::new(3, 8, 6, 6, 1, 0), TechField::Weapons, Some(18)),
+    ];
+    for (tech, expected_field, expected_pct) in cases {
+        g.empires.get_mut(&1).unwrap().tech = tech;
+        let view = build_player_view(&g, 1).unwrap();
+        let mut ord = EmpireOrders::default();
+        let report_by_id = view.planet_reports.iter().map(|r| (r.id, r)).collect();
+        crate::ai_t1::plan_research_t1(&view, &prof, &report_by_id, &mut ord);
+        assert_eq!(ord.research_pct, expected_pct, "tech={:?}", tech);
+        if tech != TechLevels::new(3, 8, 6, 6, 1, 0) {
+            assert_eq!(ord.research_field, Some(expected_field), "tech={:?}", tech);
+        }
+    }
+
+    // Non-WM race also rushes Weapons >= 3 before Construction 6 (after El 1, E2, P6)
+    let mut g_joat = generate_galaxy_with_races(7102, 36, 2, 800.0, 800.0, race_preset(Prt::He));
+    g_joat.year = 2405;
+    g_joat.empires.get_mut(&1).unwrap().tech = TechLevels::new(2, 0, 6, 0, 1, 0);
+    let view_he = build_player_view(&g_joat, 1).unwrap();
+    let mut ord_he = EmpireOrders::default();
+    let rep_he = view_he.planet_reports.iter().map(|r| (r.id, r)).collect();
+    let prof_he = profile_for(AiArchetype::FrigateRushCheese, Prt::He);
+    crate::ai_t1::plan_research_t1(&view_he, &prof_he, &rep_he, &mut ord_he);
+    assert_eq!(ord_he.research_field, Some(TechField::Weapons));
+    assert_eq!(ord_he.research_pct, Some(42));
+
+    // Nrse race stops at Prop 5 instead of chasing unavailable RadiatingHydroRam
+    let mut wm_nrse = race_preset(Prt::Wm);
+    wm_nrse.lrts.insert(Lrt::Nrse);
+    let mut g_nrse = generate_galaxy_with_races(7103, 36, 2, 800.0, 800.0, wm_nrse);
+    g_nrse.year = 2405;
+    g_nrse.empires.get_mut(&1).unwrap().tech = TechLevels::new(1, 6, 5, 6, 1, 0);
+    let view_nrse = build_player_view(&g_nrse, 1).unwrap();
+    let mut ord_nrse = EmpireOrders::default();
+    let rep_nrse = view_nrse.planet_reports.iter().map(|r| (r.id, r)).collect();
+    crate::ai_t1::plan_research_t1(&view_nrse, &prof, &rep_nrse, &mut ord_nrse);
+    assert_eq!(
+        ord_nrse.research_pct,
+        Some(18),
+        "Nrse FrigateRush should finish core_tech_done at Prop 5"
+    );
+}
+
+#[test]
+fn frigate_rush_prefers_ramscoop_frigate_over_dll7_and_rallies_sub_stacks() {
+    use sim_core::galaxy::generate_galaxy_with_races;
+    use sim_core::rules::race_preset;
+    use sim_core::state::{
+        BattlePlan, ComponentId, Fleet, HullId, Minerals, PlanetIntel, Prt, ShipDesign,
+        SlotAssignment, TechLevels,
+    };
+    use sim_core::visibility::build_player_view;
+    use std::collections::BTreeMap;
+
+    let mut g = generate_galaxy_with_races(7104, 24, 2, 800.0, 800.0, race_preset(Prt::Wm));
+    g.year = 2428;
+    let prof = profile_for(AiArchetype::FrigateRushCheese, Prt::Wm);
+    let dll7_id = g.next_design_id;
+    g.next_design_id += 1;
+    let rhr_id = g.next_design_id;
+    g.next_design_id += 1;
+
+    let emp = g.empires.get_mut(&1).unwrap();
+    emp.tech = TechLevels::new(2, 6, 6, 6, 1, 0);
+    let mk_frig = |id: u32, name: &str, eng: ComponentId| ShipDesign {
+        id,
+        name: name.to_string(),
+        hull: HullId::Frigate,
+        slots: vec![
+            SlotAssignment { slot_index: 0, component: eng, count: 1 },
+            SlotAssignment { slot_index: 1, component: ComponentId::RhinoScanner, count: 2 },
+            SlotAssignment { slot_index: 2, component: ComponentId::YakimoraLightPhaser, count: 3 },
+            SlotAssignment { slot_index: 3, component: ComponentId::MoleSkinShield, count: 2 },
+        ],
+    };
+    emp.designs.push(mk_frig(dll7_id, "Frigate DLL7", ComponentId::DaddyLongLegs7));
+    emp.designs.push(mk_frig(rhr_id, "Frigate RHR", ComponentId::RadiatingHydroRam));
+
+    // Pad to >= 10 ship designs so prune_unused_ship_designs is active
+    for i in 0..8 {
+        let mut d = mk_frig(g.next_design_id, &format!("Old Frig {}", i), ComponentId::QuickJump5);
+        d.id = g.next_design_id;
+        g.next_design_id += 1;
+        emp.designs.push(d);
+    }
+    let didx = crate::ai_common::DesignIndex::new(emp);
+    assert_eq!(
+        didx.best_warship_id(),
+        Some(rhr_id),
+        "best_warship_id must pick cheaper Ramscoop RHR Frigate over DLL7 Frigate"
+    );
+
+    // Ensure a 4-Frigate fleet at a secondary yard rallies to the frontier hub instead of freezing
+    let hw_id = g.planets.iter().find(|p| p.owner == Some(1)).unwrap().id;
+    let hw_pos = {
+        let p = g.planets.iter().find(|p| p.id == hw_id).unwrap();
+        (p.x, p.y)
+    };
+    let sec_idx = g.planets.iter().position(|p| p.owner.is_none()).unwrap();
+    let enemy_idx = g.planets.iter().position(|p| p.owner == Some(2)).unwrap();
+    let sec_id = g.planets[sec_idx].id;
+    let (en_x, en_y) = (g.planets[enemy_idx].x, g.planets[enemy_idx].y);
+    let dx = hw_pos.0 - en_x;
+    let dy = hw_pos.1 - en_y;
+    let dlen = dx.hypot(dy).max(1.0);
+    // Place sec_xy explicitly farther from enemy than hw_pos so hw_id is the frontier_starbase_hub.
+    let sec_xy = (
+        (hw_pos.0 + (dx / dlen) * 90.0).clamp(20.0, 780.0),
+        (hw_pos.1 + (dy / dlen) * 90.0).clamp(20.0, 780.0),
+    );
+    g.planets[sec_idx].x = sec_xy.0;
+    g.planets[sec_idx].y = sec_xy.1;
+    g.planets[sec_idx].owner = Some(1);
+    g.planets[sec_idx].population = 120_000;
+    g.planets[sec_idx].factories = 20;
+    g.planets[sec_idx].mines = 20;
+    g.planets[sec_idx].surface = Minerals::new(200, 200, 200);
+    let sb_id = g.empires[&1]
+        .designs
+        .iter()
+        .find(|d| hull_spec(d.hull).is_starbase)
+        .unwrap()
+        .id;
+    g.planets[sec_idx].starbase = Some(sb_id);
+    let hw_p = g.planets.iter_mut().find(|p| p.id == hw_id).unwrap();
+    hw_p.population = 250_000;
+    hw_p.factories = 40;
+    hw_p.surface = Minerals::new(300, 300, 300);
+
+    // Give empire 1 a big stationed fleet at HW so HW is the clear rally hub
+    let mut hw_ships = BTreeMap::new();
+    hw_ships.insert(rhr_id, 5);
+    g.fleets.insert(
+        9001,
+        Fleet {
+            id: 9001,
+            name: "HW Rally".into(),
+            owner: 1,
+            x: hw_pos.0,
+            y: hw_pos.1,
+            ships: hw_ships,
+            armor_damage: BTreeMap::new(),
+            cargo_colonists: 0,
+            cargo_minerals: Minerals::new(0, 0, 0),
+            fuel: 400,
+            repeat_orders: false,
+            battle_plan: BattlePlan::default(),
+            waypoints: Vec::new(),
+        },
+    );
+    let mut sub_ships = BTreeMap::new();
+    sub_ships.insert(rhr_id, 4);
+    g.fleets.insert(
+        9002,
+        Fleet {
+            id: 9002,
+            name: "Sec Substack".into(),
+            owner: 1,
+            x: sec_xy.0,
+            y: sec_xy.1,
+            ships: sub_ships,
+            armor_damage: BTreeMap::new(),
+            cargo_colonists: 0,
+            cargo_minerals: Minerals::new(0, 0, 0),
+            fuel: 400,
+            repeat_orders: false,
+            battle_plan: BattlePlan::default(),
+            waypoints: Vec::new(),
+        },
+    );
+
+    // Know of an undefended enemy colony (so old buggy has_min_stack=true froze sub-stacks!)
+    let enemy_p = &mut g.planets[enemy_idx];
+    enemy_p.starbase = None;
+    let enemy_pid = enemy_p.id;
+    let enemy_intel = PlanetIntel {
+        planet_id: enemy_pid,
+        last_seen_year: g.year,
+        owner: Some(2),
+        env: Some(enemy_p.env),
+        original_env: Some(enemy_p.original_env),
+        concentrations: Some(enemy_p.concentrations),
+        surface: Some(enemy_p.surface),
+        estimated_pop: Some(50_000),
+        has_starbase: false,
+        is_orbital_colony: false,
+        defenses: Some(0),
+    };
+    g.empires.get_mut(&1).unwrap().planet_intel.insert(enemy_pid, enemy_intel);
+    let _ = sec_id;
+
+    let view = build_player_view(&g, 1).unwrap();
+    let ord = plan_turn_with_profile(&view, &prof, &mut ChaCha8Rng::seed_from_u64(77));
+    assert!(
+        !ord.delete_designs.contains(&rhr_id),
+        "RHR Frigate must never be deleted by prune_unused_ship_designs"
+    );
+    let sub_wps = ord
+        .fleet_waypoints
+        .get(&9002)
+        .expect("4-Frigate sub-stack must receive rally waypoint instead of sitting idle");
+    assert_eq!(
+        sub_wps.first().and_then(|w| w.planet_id),
+        Some(hw_id),
+        "4-Frigate sub-stack should rally to HW hub, got {:?}",
+        sub_wps
+    );
+}
+
+#[test]
+fn non_ramscoop_warship_exploration_respects_round_trip_fuel_and_refuels() {
+    use sim_core::galaxy::generate_galaxy_with_races;
+    use sim_core::rules::race_preset;
+    use sim_core::state::{
+        BattlePlan, ComponentId, Fleet, HullId, Minerals, Prt, ShipDesign, SlotAssignment,
+        TechLevels,
+    };
+    use sim_core::visibility::build_player_view;
+    use std::collections::BTreeMap;
+
+    let mut g = generate_galaxy_with_races(7105, 16, 2, 800.0, 800.0, race_preset(Prt::Wm));
+    g.year = 2435;
+    for p in &mut g.planets {
+        p.owner = None;
+        p.is_homeworld = false;
+        p.starbase = None;
+        p.population = 0;
+        p.has_scanner = false;
+    }
+    g.fleets.clear();
+
+    let hw_id = g.planets[0].id;
+    g.planets[0].owner = Some(1);
+    g.planets[0].is_homeworld = true;
+    g.planets[0].x = 100.0;
+    g.planets[0].y = 100.0;
+    g.planets[0].population = 200_000;
+    g.planets[0].factories = 30;
+    g.planets[0].has_scanner = true;
+    let sb_id = g.empires[&1]
+        .designs
+        .iter()
+        .find(|d| hull_spec(d.hull).is_starbase)
+        .unwrap()
+        .id;
+    g.planets[0].starbase = Some(sb_id);
+
+    // Every unscanned star is far away (380+ ly)
+    for (i, p) in g.planets.iter_mut().enumerate().skip(1) {
+        p.x = 480.0 + (i as f32) * 15.0;
+        p.y = 480.0;
+    }
+    g.planets[1].owner = Some(2);
+    g.planets[1].population = 50_000;
+
+    let lh6_id = g.next_design_id;
+    g.next_design_id += 1;
+    let rhr_id = g.next_design_id;
+    g.next_design_id += 1;
+    let emp = g.empires.get_mut(&1).unwrap();
+    emp.tech = TechLevels::new(2, 6, 6, 6, 1, 0);
+    emp.planet_intel.clear();
+    emp.designs.push(ShipDesign {
+        id: lh6_id,
+        name: "DD LH6".into(),
+        hull: HullId::Destroyer,
+        slots: vec![
+            SlotAssignment { slot_index: 0, component: ComponentId::LongHump6, count: 1 },
+            SlotAssignment { slot_index: 1, component: ComponentId::YakimoraLightPhaser, count: 1 },
+        ],
+    });
+    emp.designs.push(ShipDesign {
+        id: rhr_id,
+        name: "Frigate RHR".into(),
+        hull: HullId::Frigate,
+        slots: vec![
+            SlotAssignment { slot_index: 0, component: ComponentId::RadiatingHydroRam, count: 1 },
+            SlotAssignment { slot_index: 2, component: ComponentId::YakimoraLightPhaser, count: 3 },
+        ],
+    });
+
+    // Mixed fleet (LH6 + RHR) in deep space at 65% fuel: fleet_free_warp == 1 despite fleet_has_ramscoop == true!
+    let mut mixed_ships = BTreeMap::new();
+    mixed_ships.insert(lh6_id, 2);
+    mixed_ships.insert(rhr_id, 2);
+    let mix_cap = sim_core::turn::fleet_fuel_capacity(
+        &Fleet {
+            id: 9500,
+            name: "Mixed".into(),
+            owner: 1,
+            x: 260.0,
+            y: 260.0,
+            ships: mixed_ships.clone(),
+            armor_damage: BTreeMap::new(),
+            cargo_colonists: 0,
+            cargo_minerals: Minerals::new(0, 0, 0),
+            fuel: 0,
+            repeat_orders: false,
+            battle_plan: BattlePlan::default(),
+            waypoints: Vec::new(),
+        },
+        emp,
+    );
+    // Use tiny fuel so 380-ly one-way exceeds round-trip while staying above low_combat_fuel (65%!)
+    let mut dd_only = BTreeMap::new();
+    dd_only.insert(lh6_id, 4);
+    let mut f_mix = Fleet {
+        id: 9501,
+        name: "Mixed Explore".into(),
+        owner: 1,
+        x: 240.0,
+        y: 240.0,
+        ships: mixed_ships,
+        armor_damage: BTreeMap::new(),
+        cargo_colonists: 0,
+        cargo_minerals: Minerals::new(0, 0, 0),
+        fuel: (mix_cap * 65) / 100,
+        repeat_orders: false,
+        battle_plan: BattlePlan::default(),
+        waypoints: Vec::new(),
+    };
+    // Make sure round-trip fails by placing an extreme corner star distance
+    g.planets.iter_mut().skip(1).for_each(|p| {
+        p.x = 790.0;
+        p.y = 790.0;
+    });
+    // Place fleet at a distance where 65% fuel can't round-trip 790,790 -> 100,100
+    f_mix.x = 240.0;
+    f_mix.y = 240.0;
+    f_mix.fuel = 140; // still > 0, check leg_fuel is smaller than capacity; test with huge distance
+    g.fleets.insert(9501, f_mix);
+
+    let view = build_player_view(&g, 1).unwrap();
+    let prof = profile_for(AiArchetype::Standard(AiDifficulty::Standard), Prt::Wm);
+    let ord = plan_turn_with_profile(&view, &prof, &mut ChaCha8Rng::seed_from_u64(88));
+    let wps = ord
+        .fleet_waypoints
+        .get(&9501)
+        .expect("Mixed LH6+RHR fleet must get a refuel waypoint instead of flying 1-way or freezing");
+    assert_eq!(
+        wps.first().and_then(|w| w.planet_id),
+        Some(hw_id),
+        "Mixed fleet unable to round-trip should return to HW Starbase, got {:?}",
+        wps
+    );
+    let _ = dd_only;
+}
+
+#[test]
+fn frigate_rush_designs_and_builds_frigates_without_deadlock() {
+    use sim_core::galaxy::generate_galaxy_with_custom_races;
+    use sim_core::rules::{hull_spec, race_preset};
+    use sim_core::state::{AiCheeseStrategy, BattleEvent, HullId, Prt, QueueItemKind};
+    use sim_core::turn::resolve_turn;
+    use sim_core::visibility::build_player_view;
+
+    let mut races_map = std::collections::BTreeMap::new();
+    races_map.insert(1, race_preset(Prt::Wm));
+    races_map.insert(2, race_preset(Prt::Joat));
+    let mut names_map = std::collections::BTreeMap::new();
+    names_map.insert(1, "FrigateRush".to_string());
+    names_map.insert(2, "Standard".to_string());
+    let mut g = generate_galaxy_with_custom_races(
+        7106,
+        96,
+        2,
+        800.0,
+        800.0,
+        &races_map,
+        &names_map,
+        sim_core::planet_names::PlanetNameTheme::default(),
+    );
+    g.empires.get_mut(&1).unwrap().ai_difficulty = AiDifficulty::Standard;
+    g.empires.get_mut(&1).unwrap().ai_cheese = Some(AiCheeseStrategy::FrigateRush);
+    g.empires.get_mut(&2).unwrap().ai_difficulty = AiDifficulty::Standard;
+
+    let prof1 = profile_for(AiArchetype::FrigateRushCheese, Prt::Wm);
+    let prof2 = profile_for(AiArchetype::Standard(AiDifficulty::Standard), Prt::Joat);
+
+    let mut first_frigate_designed: Option<u32> = None;
+    let mut first_frigate_built: Option<u32> = None;
+    let mut first_enemy_seen: Option<u32> = None;
+    let mut first_frigate_battle: Option<u32> = None;
+    let mut peak_frigates = 0u32;
+    let mut frigate_enemy_kills = 0u32;
+
+    for _ in 0..55 {
+        let v1 = build_player_view(&g, 1).unwrap();
+        let v2 = build_player_view(&g, 2).unwrap();
+        let mut r1 = ChaCha8Rng::seed_from_u64(7106u64.wrapping_add(g.year as u64 * 17));
+        let mut r2 = ChaCha8Rng::seed_from_u64(9901u64.wrapping_add(g.year as u64 * 31));
+        let o1 = plan_turn_with_profile(&v1, &prof1, &mut r1);
+        let o2 = plan_turn_with_profile(&v2, &prof2, &mut r2);
+
+        // Verify OrbitalFort never receives ship queues
+        for p in g.planets.iter().filter(|p| p.owner == Some(1)) {
+            if let Some(sbid) = p.starbase {
+                let sb_d = g.empires[&1].designs.iter().find(|d| d.id == sbid).unwrap();
+                if hull_spec(sb_d.hull).dock_capacity == Some(0) {
+                    if let Some(q) = o1.planet_queues.get(&p.id) {
+                        assert!(
+                            !q.iter().any(|it| matches!(it.kind, QueueItemKind::Ship(_))),
+                            "Yr {}: OrbitalFort planet {} must never have ship queues",
+                            g.year,
+                            p.id
+                        );
+                    }
+                }
+            }
+        }
+
+        let mut orders_map = std::collections::BTreeMap::new();
+        orders_map.insert(1, o1);
+        orders_map.insert(2, o2);
+        resolve_turn(&mut g, &orders_map);
+
+        let emp1 = &g.empires[&1];
+        if first_frigate_designed.is_none()
+            && emp1.designs.iter().any(|d| d.hull == HullId::Frigate)
+        {
+            first_frigate_designed = Some(g.year);
+        }
+        let frig_cnt: u32 = g
+            .fleets
+            .values()
+            .filter(|f| f.owner == 1)
+            .map(|f| {
+                f.ships
+                    .iter()
+                    .filter(|(did, _)| {
+                        emp1.designs
+                            .iter()
+                            .find(|d| d.id == **did)
+                            .is_some_and(|d| d.hull == HullId::Frigate)
+                    })
+                    .map(|(_, c)| *c)
+                    .sum::<u32>()
+            })
+            .sum();
+        if first_frigate_built.is_none() && frig_cnt > 0 {
+            first_frigate_built = Some(g.year);
+        }
+        peak_frigates = peak_frigates.max(frig_cnt);
+        if first_enemy_seen.is_none()
+            && emp1.planet_intel.values().any(|i| i.owner == Some(2))
+        {
+            first_enemy_seen = Some(g.year);
+        }
+        for rep in &g.replays {
+            let ff_stacks: std::collections::BTreeSet<u32> = rep
+                .initial_stacks
+                .iter()
+                .filter(|s| s.empire_id == 1 && s.design.hull == HullId::Frigate)
+                .map(|s| s.stack_id)
+                .collect();
+            if !ff_stacks.is_empty() {
+                if first_frigate_battle.is_none() {
+                    first_frigate_battle = Some(rep.year);
+                }
+                let enemy_stacks: std::collections::BTreeSet<u32> = rep
+                    .initial_stacks
+                    .iter()
+                    .filter(|s| s.empire_id == 2)
+                    .map(|s| s.stack_id)
+                    .collect();
+                for ev in &rep.events {
+                    if let BattleEvent::FireBeam {
+                        attacker,
+                        target,
+                        kills,
+                        ..
+                    }
+                    | BattleEvent::FireTorpedo {
+                        attacker,
+                        target,
+                        kills,
+                        ..
+                    } = ev
+                    {
+                        if ff_stacks.contains(attacker) && enemy_stacks.contains(target) {
+                            frigate_enemy_kills += *kills;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    assert!(
+        first_frigate_designed.is_some_and(|y| y <= 2430),
+        "Expected Frigate designed by Yr 2430, got {:?} (peak={})",
+        first_frigate_designed,
+        peak_frigates
+    );
+    assert!(
+        peak_frigates >= 8,
+        "Expected >= 8 Frigates built by Yr 2455, got {} (built={:?})",
+        peak_frigates,
+        first_frigate_built
+    );
+    assert!(
+        first_enemy_seen.is_some_and(|y| y <= 2445),
+        "Expected enemy discovered by Yr 2445, got {:?}",
+        first_enemy_seen
+    );
+    assert!(
+        first_frigate_battle.is_some_and(|y| y <= 2455) && frigate_enemy_kills > 0,
+        "Expected Frigate battle with kills by Yr 2455, got battle={:?} kills={}",
+        first_frigate_battle,
+        frigate_enemy_kills
+    );
+}
+
+#[test]
+#[ignore]
+fn frigate_rush_damage_telemetry() {
+    use sim_core::galaxy::generate_galaxy_with_custom_races;
+    use sim_core::rules::{compute_empire_turn_stats, race_preset};
+    use sim_core::state::{AiCheeseStrategy, BattleEvent, HullId, Prt};
+    use sim_core::turn::resolve_turn;
+    use sim_core::visibility::build_player_view;
+    use std::collections::BTreeMap;
+
+    let matchups = [
+        ("Small vs Standard(Joat)", 800.0, 96, Prt::Joat, AiArchetype::Standard(AiDifficulty::Standard), None, AiDifficulty::Standard),
+        ("Small vs Hard(Joat)", 800.0, 96, Prt::Joat, AiArchetype::Standard(AiDifficulty::Hard), None, AiDifficulty::Hard),
+        ("Small vs EcoTurtle(Ca)", 800.0, 96, Prt::Ca, AiArchetype::PureEcoTurtle, Some(AiCheeseStrategy::EcoTurtle), AiDifficulty::Expert),
+        ("Small vs Expert(Wm)", 800.0, 96, Prt::Wm, AiArchetype::Standard(AiDifficulty::Expert), None, AiDifficulty::Expert),
+        ("Med vs Standard(Joat)", 1200.0, 160, Prt::Joat, AiArchetype::Standard(AiDifficulty::Standard), None, AiDifficulty::Standard),
+        ("Med vs Hard(Joat)", 1200.0, 160, Prt::Joat, AiArchetype::Standard(AiDifficulty::Hard), None, AiDifficulty::Hard),
+        ("Med vs Expert(Wm)", 1200.0, 160, Prt::Wm, AiArchetype::Standard(AiDifficulty::Expert), None, AiDifficulty::Expert),
+    ];
+
+    println!(
+        "{:<26} {:<6} {:>5} {:>4} {:>4} {:>4} {:>4} {:>4} {:>4} {:>4} {:>4} {:>4} {:>4} {:>4} {:>5} {:>5}",
+        "Matchup", "Res", "WinYr", "Des", "Bld", "See", "Btl", "PkFF", "Dep", "kCol", "kSct", "kFrt", "kWar", "kSB", "ePl", "EndYr"
+    );
+    for (label, dim, stars, opp_prt, opp_arch, opp_cheese, opp_diff) in matchups {
+        for swap in [false, true] {
+            let seed = if swap { 202_602_u64 } else { 202_601_u64 };
+            let mut races_map = BTreeMap::new();
+            let mut names_map = BTreeMap::new();
+            if swap {
+                races_map.insert(1, race_preset(opp_prt));
+                races_map.insert(2, race_preset(Prt::Wm));
+                names_map.insert(1, label.to_string());
+                names_map.insert(2, "FrigateRush".to_string());
+            } else {
+                races_map.insert(1, race_preset(Prt::Wm));
+                races_map.insert(2, race_preset(opp_prt));
+                names_map.insert(1, "FrigateRush".to_string());
+                names_map.insert(2, label.to_string());
+            }
+            let mut g = generate_galaxy_with_custom_races(
+                seed,
+                stars,
+                2,
+                dim,
+                dim,
+                &races_map,
+                &names_map,
+                sim_core::planet_names::PlanetNameTheme::default(),
+            );
+            let (fr_eid, opp_eid) = if swap { (2, 1) } else { (1, 2) };
+            g.empires.get_mut(&fr_eid).unwrap().ai_difficulty = AiDifficulty::Standard;
+            g.empires.get_mut(&fr_eid).unwrap().ai_cheese = Some(AiCheeseStrategy::FrigateRush);
+            g.empires.get_mut(&opp_eid).unwrap().ai_difficulty = opp_diff;
+            g.empires.get_mut(&opp_eid).unwrap().ai_cheese = opp_cheese;
+
+            let p_fr = profile_for(AiArchetype::FrigateRushCheese, Prt::Wm);
+            let p_opp = profile_for(opp_arch, opp_prt);
+
+            let mut yr_des = 0u32;
+            let mut yr_bld = 0u32;
+            let mut yr_see = 0u32;
+            let mut yr_btl = 0u32;
+            let mut peak_ff = 0u32;
+            let mut dep_ff = 0u32;
+            let mut k_col = 0u32;
+            let mut k_sct = 0u32;
+            let mut k_frt = 0u32;
+            let mut k_war = 0u32;
+            let mut k_sb = 0u32;
+            let mut opp_pl_2460 = 0u32;
+            let mut winner = "DRAW";
+            let mut end_yr = g.year;
+
+            for _ in 0..350 {
+                let vf = build_player_view(&g, fr_eid).unwrap();
+                let vo = build_player_view(&g, opp_eid).unwrap();
+                let mut rf = ChaCha8Rng::seed_from_u64(seed ^ ((g.year as u64) << 12) ^ fr_eid as u64);
+                let mut ro = ChaCha8Rng::seed_from_u64(seed ^ ((g.year as u64) << 12) ^ opp_eid as u64);
+                let mut orders_map = BTreeMap::new();
+                orders_map.insert(fr_eid, plan_turn_with_profile(&vf, &p_fr, &mut rf));
+                orders_map.insert(opp_eid, plan_turn_with_profile(&vo, &p_opp, &mut ro));
+                resolve_turn(&mut g, &orders_map);
+                end_yr = g.year;
+
+                let emp_fr = &g.empires[&fr_eid];
+                if yr_des == 0 && emp_fr.designs.iter().any(|d| d.hull == HullId::Frigate) {
+                    yr_des = g.year;
+                }
+                let window_yr = if dim <= 900.0 { 2460 } else { 2475 };
+                if g.year <= window_yr {
+                    let ff_now: u32 = g
+                        .fleets
+                        .values()
+                        .filter(|f| f.owner == fr_eid)
+                        .map(|f| {
+                            f.ships
+                                .iter()
+                                .filter(|(did, _)| {
+                                    emp_fr
+                                        .designs
+                                        .iter()
+                                        .find(|d| d.id == **did)
+                                        .is_some_and(|d| d.hull == HullId::Frigate)
+                                })
+                                .map(|(_, c)| *c)
+                                .sum::<u32>()
+                        })
+                        .sum();
+                    if yr_bld == 0 && ff_now > 0 {
+                        yr_bld = g.year;
+                    }
+                    peak_ff = peak_ff.max(ff_now);
+                    if yr_see == 0 && emp_fr.planet_intel.values().any(|i| i.owner == Some(opp_eid)) {
+                        yr_see = g.year;
+                    }
+                    for rep in &g.replays {
+                        let ff_stacks: std::collections::BTreeSet<u32> = rep
+                            .initial_stacks
+                            .iter()
+                            .filter(|s| s.empire_id == fr_eid && s.design.hull == HullId::Frigate)
+                            .map(|s| s.stack_id)
+                            .collect();
+                        let ff_in_rep: u32 = rep
+                            .initial_stacks
+                            .iter()
+                            .filter(|s| s.empire_id == fr_eid && s.design.hull == HullId::Frigate)
+                            .map(|s| s.count)
+                            .sum();
+                        if !ff_stacks.is_empty() {
+                            if yr_btl == 0 {
+                                yr_btl = rep.year;
+                            }
+                            dep_ff += ff_in_rep;
+                            let opp_stacks: BTreeMap<u32, HullId> = rep
+                                .initial_stacks
+                                .iter()
+                                .filter(|s| s.empire_id == opp_eid)
+                                .map(|s| (s.stack_id, s.design.hull))
+                                .collect();
+                            for ev in &rep.events {
+                                if let BattleEvent::FireBeam {
+                                    attacker,
+                                    target,
+                                    kills,
+                                    ..
+                                }
+                                | BattleEvent::FireTorpedo {
+                                    attacker,
+                                    target,
+                                    kills,
+                                    ..
+                                } = ev
+                                {
+                                    if !ff_stacks.contains(attacker) {
+                                        continue;
+                                    }
+                                    if let Some(h) = opp_stacks.get(target) {
+                                        match h {
+                                            HullId::ColonyShip | HullId::MiniColonyShip => k_col += *kills,
+                                            HullId::Scout => k_sct += *kills,
+                                            HullId::SmallFreighter
+                                            | HullId::MediumFreighter
+                                            | HullId::LargeFreighter
+                                            | HullId::SuperFreighter
+                                            | HullId::FuelTransport
+                                            | HullId::SuperFuelXport => k_frt += *kills,
+                                            HullId::OrbitalFort
+                                            | HullId::SpaceDock
+                                            | HullId::OrbitalStarbase
+                                            | HullId::UltraStation
+                                            | HullId::DeathStar => k_sb += *kills,
+                                            _ => k_war += *kills,
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    opp_pl_2460 = g.planets.iter().filter(|p| p.owner == Some(opp_eid)).count() as u32;
+                }
+
+                let p_fr_cnt = g.planets.iter().filter(|p| p.owner == Some(fr_eid)).count();
+                let p_op_cnt = g.planets.iter().filter(|p| p.owner == Some(opp_eid)).count();
+                if p_fr_cnt == 0 || p_op_cnt == 0 {
+                    winner = if p_op_cnt == 0 && p_fr_cnt > 0 {
+                        "WIN"
+                    } else if p_fr_cnt == 0 && p_op_cnt > 0 {
+                        "LOSS"
+                    } else {
+                        "DRAW"
+                    };
+                    break;
+                }
+            }
+            if winner == "DRAW" {
+                let stats = compute_empire_turn_stats(&g);
+                let sf = stats.iter().find(|s| s.empire_id == fr_eid).map(|s| s.score).unwrap_or(0);
+                let so = stats.iter().find(|s| s.empire_id == opp_eid).map(|s| s.score).unwrap_or(0);
+                winner = if sf > so { "WIN*" } else if so > sf { "LOSS*" } else { "DRAW" };
+            }
+            let window_yr = if dim <= 900.0 { 2460 } else { 2475 };
+            println!(
+                "{:<26} {:<6} {:>5} {:>4} {:>4} {:>4} {:>4} {:>4} {:>4} {:>4} {:>4} {:>4} {:>4} {:>4} {:>5} {:>5}",
+                format!("{} (E{})", label, fr_eid),
+                winner, window_yr, yr_des, yr_bld, yr_see, yr_btl, peak_ff, dep_ff, k_col, k_sct, k_frt, k_war, k_sb, opp_pl_2460, end_yr
+            );
+        }
+    }
+}

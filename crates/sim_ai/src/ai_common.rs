@@ -213,7 +213,14 @@ impl<'a> DesignIndex<'a> {
     pub fn best_warship_id(&self) -> Option<DesignId> {
         self.iter()
             .filter(|c| c.is_main_warship)
-            .max_by_key(|c| (c.hull_spec.req_construction, c.stats.cost.resources))
+            .max_by_key(|c| {
+                (
+                    c.hull_spec.req_construction,
+                    c.stats.is_ramscoop,
+                    c.stats.cost.resources,
+                    c.design.id,
+                )
+            })
             .map(|c| c.design.id)
     }
 

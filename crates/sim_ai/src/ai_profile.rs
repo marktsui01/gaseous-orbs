@@ -310,17 +310,17 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             min_colonize_hab: 35,
             max_terraform_reach_hab: 15,
             breeder_ferry_threshold_pct: 50,
-            scout_target_ratio: 1.1,
+            scout_target_ratio: 1.25,
             colonizer_target_ratio: 1.1,
             freighter_target_ratio: 0.65,
             max_active_fleets_scale: 3.6,
-            min_warship_stack_size: 4,
+            min_warship_stack_size: 6,
             max_micro_ops_early: 20,
             max_micro_ops_late: 56,
             aggression_power_ratio: 0.95,
             in_character_bias: 0.7,
             enable_counter_design: false,
-            enable_siege_escort: false,
+            enable_siege_escort: true,
             tuning: AiTuningOverrides::default(),
         },
         AiArchetype::PureEcoTurtle => AiProfile {
@@ -408,13 +408,17 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
                     base.aggression_power_ratio = 1.12;
                     base.min_warship_stack_size = 5;
                 } else {
-                    base.research_boom_years = base.research_boom_years.max(8);
+                    if base.archetype != AiArchetype::FrigateRushCheese {
+                        base.research_boom_years = base.research_boom_years.max(8);
+                    }
                     base.colonizer_target_ratio *= 1.35;
                 }
             }
             Prt::Wm => {
                 base.aggression_power_ratio = (base.aggression_power_ratio * 0.85).max(0.8);
-                if base.difficulty < AiDifficulty::Hard {
+                if base.difficulty < AiDifficulty::Hard
+                    && base.archetype != AiArchetype::FrigateRushCheese
+                {
                     base.min_warship_stack_size = base.min_warship_stack_size.min(3);
                 }
             }
@@ -442,7 +446,9 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
                 base.max_terraform_reach_hab = -5;
             }
             Prt::Joat => {
-                base.research_boom_years = base.research_boom_years.max(7);
+                if base.archetype != AiArchetype::FrigateRushCheese {
+                    base.research_boom_years = base.research_boom_years.max(7);
+                }
                 base.max_terraform_reach_hab = base.max_terraform_reach_hab.max(12);
                 base.colonizer_target_ratio *= 1.08;
                 if base.difficulty >= AiDifficulty::Hard {
