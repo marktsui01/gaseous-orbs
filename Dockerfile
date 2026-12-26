@@ -1,6 +1,10 @@
 # --- Stage 1: Build release Rust server ---
 FROM rust:1-bookworm AS builder
 WORKDIR /build
+# Pin the exact Rust version from rust-toolchain.toml in its own cached layer
+# so Fly builds match local dev and CI even before Docker Hub publishes a new tag.
+COPY rust-toolchain.toml ./
+RUN rustc --version
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 RUN cargo build --locked --release --bin server

@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -12,13 +15,20 @@ env:
 jobs:
   check:
     name: Rust & Web UI Checks
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: stable
+          toolchain: "1.101.0"
           components: clippy
+      - name: Verify toolchain matches rust-toolchain.toml
+        run: |
+          EXPECTED=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          ACTUAL=$(rustc --version | awk '{print $2}')
+          echo "Expected: $EXPECTED, Actual: $ACTUAL"
+          test "$EXPECTED" = "$ACTUAL"
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with:
@@ -29,3 +39,16 @@ jobs:
         run: cargo test --workspace
       - name: Web UI unit tests
         run: node scripts/ui_unit_test.mjs
+
+  audit:
+    name: Security Audit (cargo-audit)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}

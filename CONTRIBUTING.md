@@ -10,13 +10,15 @@ Before every commit, run:
 ./scripts/ci_check.sh
 ```
 
-This script mirrors `.github/workflows/ci.yml` on the repository's pinned Rust toolchain (`rust-toolchain.toml`, currently `1.101.0` to match GitHub CI `stable`):
+This script mirrors `.github/workflows/ci.yml` on the repository's pinned Rust toolchain (`1.101.0`, pinned across `rust-toolchain.toml`, `.github/workflows/ci.yml`, `Dockerfile`, and `Dockerfile.worker`):
 
 1. `cargo clippy --workspace --all-targets -- -D warnings`
 2. `cargo test --workspace`
 3. `node scripts/ui_unit_test.mjs`
 
-Always keep `rust-toolchain.toml` and your local toolchain aligned with CI's `stable` release (`rustup update stable`, or `rustup toolchain install <ver> --component clippy --target wasm32-wasip1`) so new Rust/Clippy lints are caught locally before pushing.
+GitHub CI also verifies that `.github/workflows/ci.yml`'s `toolchain:` matches `channel` in `rust-toolchain.toml`, so bump all four files together when upgrading Rust (`rustup toolchain install <ver> --component clippy --target wasm32-wasip1`).
+
+In addition, `.github/workflows/ci.yml` runs a `Security Audit (cargo-audit)` job via `rustsec/audit-check@v2` on pushes, pull requests, manual dispatch, and a weekly Monday schedule to catch RustSec vulnerabilities without installing `cargo-audit` on resource-constrained hosts like the Raspberry Pi.
 
 ## Resource-Constrained Hosts (e.g. Raspberry Pi)
 
