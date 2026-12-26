@@ -214,15 +214,24 @@ function fmtBotStatusBadge(bot) {
   return `<span class="badge badge-ok">Active</span>`;
 }
 
-function fmtWinnerBadge(game) {
+export function resolveRecentSeriesViewBotId(series, userId) {
+  if (Number(series?.user_id) === Number(userId)) return series.bot_id;
+  return series?.opponent?.bot_id ?? series?.bot_id;
+}
+
+export function fmtWinnerBadge(game) {
   if (game.status !== "completed") {
     return `<span class="badge">${escHtml(fmtStatusLabel(game.status))}</span>`;
   }
-  const ff = game.forfeited ? ` <span class="badge badge-danger">Forfeited</span>` : "";
-  if (game.winner_empire == null) return `<span class="badge badge-draw">Draw</span>${ff}`;
+  if (game.winner_empire == null) {
+    const ff = game.forfeited ? ` <span class="badge badge-danger">Double Forfeit</span>` : "";
+    return `<span class="badge badge-draw">Draw</span>${ff}`;
+  }
   if (game.winner_empire === game.bot_empire_id) {
+    const ff = game.forfeited ? ` <span class="badge badge-warn">Opp Forfeit</span>` : "";
     return `<span class="badge badge-ok">Win</span>${ff}`;
   }
+  const ff = game.forfeited ? ` <span class="badge badge-danger">Forfeit</span>` : "";
   return `<span class="badge badge-danger">Loss</span>${ff}`;
 }
 
@@ -603,8 +612,6 @@ export class ArenaModalController {
       `
         : "";
 
-    const ownedBotIds = new Set(this.myBots.map((b) => b.id));
-
     const botRows = this.myBots.length
       ? this.myBots
           .map((b) => {
@@ -612,7 +619,7 @@ export class ArenaModalController {
             const canEdit = b.status === "active" || b.status === "pending_validation";
             const canRetire = b.status === "active" || b.status === "pending_validation";
             const canRunGauntlet = isWasm && b.status === "active";
-            const canNewVersion = isWasm && (b.status === "active" || b.status === "rejected" || b.status === "retired");
+            const canNewVersion = isWasm && Boolean(b.can_upload_version);
             const headroom = isWasm && b.validation ? formatHeadroomSummary(b.validation) : "";
             const headroomHtml = headroom
               ? `<div class="muted small-note mono arena-headroom-line">${escHtml(headroom)}</div>`
@@ -665,11 +672,7 @@ export class ArenaModalController {
     const recentRows = this.myRecentSeries.length
       ? this.myRecentSeries
           .map((s) => {
-            const viewBotId = ownedBotIds.has(s.bot_id)
-              ? s.bot_id
-              : s.opponent && ownedBotIds.has(s.opponent.bot_id)
-                ? s.opponent.bot_id
-                : s.bot_id;
+            const viewBotId = resolveRecentSeriesViewBotId(s, user.id);
             const norm = normalizeSeriesForBot(s, viewBotId);
             const deltaText = formatRatingDelta(norm.ratingBefore, norm.ratingAfter);
             const oppText = norm.oppName ? ` vs ${escHtml(norm.oppName)}` : "";
@@ -1215,8 +1218,7 @@ export class ArenaModalController {
         this.editingBotId = null;
         await this.loadMyBots();
       } catch (err) {
-        this.error = err.message || "Failed to save bot";
-        this.render();
+        this.setErrorInline(err.message || "Failed to save bot");
       }
     });
   }

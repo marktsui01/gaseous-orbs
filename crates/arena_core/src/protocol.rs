@@ -1,6 +1,10 @@
-use crate::chunks::ArenaScorePoint;
+use crate::chunks::{ArenaScorePoint, ArenaTurnBattleSummary};
 use serde::{Deserialize, Serialize};
-use sim_core::state::{EmpireId, EmpireOrders, FleetOp, PlayerView};
+use sim_core::state::{
+    EmpireId, EmpireOrders, FleetOp, PlayerView, MAX_FLEET_WAYPOINTS,
+    MAX_ORDER_DELETE_DESIGNS, MAX_ORDER_DETONATE_MINEFIELDS, MAX_ORDER_FLEET_ENTRIES,
+    MAX_ORDER_FLEET_OPS, MAX_ORDER_NEW_DESIGNS, MAX_ORDER_PLANET_ENTRIES, MAX_PLANET_QUEUE_ITEMS,
+};
 use std::collections::BTreeMap;
 
 pub const ARENA_PROTOCOL_VERSION: u32 = 1;
@@ -265,6 +269,8 @@ pub struct SubmitGameResultRequest {
     pub fault_counts: BTreeMap<String, u32>,
     pub fault_events: Vec<FaultEvent>,
     pub score_curve: Vec<ArenaScorePoint>,
+    #[serde(default)]
+    pub battle_summaries: Vec<ArenaTurnBattleSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -312,6 +318,104 @@ pub fn validate_single_line_str(
 }
 
 pub fn validate_orders_strings(orders: &EmpireOrders) -> Result<(), String> {
+    if orders.planet_queues.len() > MAX_ORDER_PLANET_ENTRIES {
+        return Err(format!(
+            "planet_queues exceeds maximum entries ({} > {})",
+            orders.planet_queues.len(),
+            MAX_ORDER_PLANET_ENTRIES
+        ));
+    }
+    for (&pid, q) in &orders.planet_queues {
+        if q.len() > MAX_PLANET_QUEUE_ITEMS {
+            return Err(format!(
+                "planet_queues[{}] exceeds maximum items ({} > {})",
+                pid,
+                q.len(),
+                MAX_PLANET_QUEUE_ITEMS
+            ));
+        }
+    }
+    if orders.fleet_waypoints.len() > MAX_ORDER_FLEET_ENTRIES {
+        return Err(format!(
+            "fleet_waypoints exceeds maximum entries ({} > {})",
+            orders.fleet_waypoints.len(),
+            MAX_ORDER_FLEET_ENTRIES
+        ));
+    }
+    for (&fid, wps) in &orders.fleet_waypoints {
+        if wps.len() > MAX_FLEET_WAYPOINTS {
+            return Err(format!(
+                "fleet_waypoints[{}] exceeds maximum waypoints ({} > {})",
+                fid,
+                wps.len(),
+                MAX_FLEET_WAYPOINTS
+            ));
+        }
+    }
+    if orders.fleet_ops.len() > MAX_ORDER_FLEET_OPS {
+        return Err(format!(
+            "fleet_ops exceeds maximum items ({} > {})",
+            orders.fleet_ops.len(),
+            MAX_ORDER_FLEET_OPS
+        ));
+    }
+    if orders.new_designs.len() > MAX_ORDER_NEW_DESIGNS {
+        return Err(format!(
+            "new_designs exceeds maximum items ({} > {})",
+            orders.new_designs.len(),
+            MAX_ORDER_NEW_DESIGNS
+        ));
+    }
+    if orders.delete_designs.len() > MAX_ORDER_DELETE_DESIGNS {
+        return Err(format!(
+            "delete_designs exceeds maximum items ({} > {})",
+            orders.delete_designs.len(),
+            MAX_ORDER_DELETE_DESIGNS
+        ));
+    }
+    if orders.fleet_renames.len() > MAX_ORDER_FLEET_ENTRIES {
+        return Err(format!(
+            "fleet_renames exceeds maximum entries ({} > {})",
+            orders.fleet_renames.len(),
+            MAX_ORDER_FLEET_ENTRIES
+        ));
+    }
+    if orders.fleet_battle_plans.len() > MAX_ORDER_FLEET_ENTRIES {
+        return Err(format!(
+            "fleet_battle_plans exceeds maximum entries ({} > {})",
+            orders.fleet_battle_plans.len(),
+            MAX_ORDER_FLEET_ENTRIES
+        ));
+    }
+    if orders.fleet_repeat_orders.len() > MAX_ORDER_FLEET_ENTRIES {
+        return Err(format!(
+            "fleet_repeat_orders exceeds maximum entries ({} > {})",
+            orders.fleet_repeat_orders.len(),
+            MAX_ORDER_FLEET_ENTRIES
+        ));
+    }
+    if orders.planet_routes.len() > MAX_ORDER_PLANET_ENTRIES {
+        return Err(format!(
+            "planet_routes exceeds maximum entries ({} > {})",
+            orders.planet_routes.len(),
+            MAX_ORDER_PLANET_ENTRIES
+        ));
+    }
+    if orders.planet_packet_orders.len() > MAX_ORDER_PLANET_ENTRIES {
+        return Err(format!(
+            "planet_packet_orders exceeds maximum entries ({} > {})",
+            orders.planet_packet_orders.len(),
+            MAX_ORDER_PLANET_ENTRIES
+        ));
+    }
+    if orders.detonate_minefields.len() > MAX_ORDER_DETONATE_MINEFIELDS {
+        return Err(format!(
+            "detonate_minefields exceeds maximum items ({} > {})",
+            orders.detonate_minefields.len(),
+            MAX_ORDER_DETONATE_MINEFIELDS
+        ));
+    }
+
     for name in orders.fleet_renames.values() {
         validate_single_line_str(name, "Fleet name", false, MAX_ORDER_NAME_CHARS)?;
     }
@@ -337,4 +441,109 @@ pub fn validate_orders_strings(orders: &EmpireOrders) -> Result<(), String> {
         validate_single_line_str(&d.name, "Design name", false, MAX_ORDER_NAME_CHARS)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sim_core::state::{
+        BattlePlan, BuildQueueItem, Cost, HullId, QueueItemKind, ShipDesign, Waypoint,
+        WaypointTask,
+    };
+
+    #[test]
+    fn validate_orders_strings_enforces_collection_caps() {
+        let queue_item = BuildQueueItem {
+            kind: QueueItemKind::Factory,
+            count: 1,
+            partial_paid: Cost::zero(),
+        };
+        let wp = Waypoint {
+            x: 1.0,
+            y: 2.0,
+            planet_id: None,
+            target_fleet_id: None,
+            warp: 5,
+            task: WaypointTask::None,
+        };
+        let design = ShipDesign {
+            id: 0,
+            name: "Scout".to_string(),
+            hull: HullId::Scout,
+            slots: vec![],
+        };
+
+        let mut ok = EmpireOrders::default();
+        ok.planet_queues
+            .insert(1, vec![queue_item.clone(); MAX_PLANET_QUEUE_ITEMS]);
+        ok.fleet_waypoints
+            .insert(1, vec![wp.clone(); MAX_FLEET_WAYPOINTS]);
+        ok.fleet_ops = vec![
+            FleetOp::Merge {
+                source_fleet_id: 1,
+                target_fleet_id: 2,
+            };
+            MAX_ORDER_FLEET_OPS
+        ];
+        ok.new_designs = vec![design.clone(); MAX_ORDER_NEW_DESIGNS];
+        ok.delete_designs = vec![1; MAX_ORDER_DELETE_DESIGNS];
+        ok.detonate_minefields = (1..=MAX_ORDER_DETONATE_MINEFIELDS as u32).collect();
+        validate_orders_strings(&ok).expect("exact caps should pass");
+
+        let mut bad_q = EmpireOrders::default();
+        bad_q
+            .planet_queues
+            .insert(1, vec![queue_item; MAX_PLANET_QUEUE_ITEMS + 1]);
+        assert!(validate_orders_strings(&bad_q).is_err());
+
+        let mut bad_wp = EmpireOrders::default();
+        bad_wp
+            .fleet_waypoints
+            .insert(1, vec![wp; MAX_FLEET_WAYPOINTS + 1]);
+        assert!(validate_orders_strings(&bad_wp).is_err());
+
+        let bad_ops = EmpireOrders {
+            fleet_ops: vec![
+                FleetOp::Merge {
+                    source_fleet_id: 1,
+                    target_fleet_id: 2,
+                };
+                MAX_ORDER_FLEET_OPS + 1
+            ],
+            ..Default::default()
+        };
+        assert!(validate_orders_strings(&bad_ops).is_err());
+
+        let bad_nd = EmpireOrders {
+            new_designs: vec![design; MAX_ORDER_NEW_DESIGNS + 1],
+            ..Default::default()
+        };
+        assert!(validate_orders_strings(&bad_nd).is_err());
+
+        let bad_dd = EmpireOrders {
+            delete_designs: vec![1; MAX_ORDER_DELETE_DESIGNS + 1],
+            ..Default::default()
+        };
+        assert!(validate_orders_strings(&bad_dd).is_err());
+
+        let bad_dm = EmpireOrders {
+            detonate_minefields: (1..=(MAX_ORDER_DETONATE_MINEFIELDS + 1) as u32).collect(),
+            ..Default::default()
+        };
+        assert!(validate_orders_strings(&bad_dm).is_err());
+
+        let mut bad_bp = EmpireOrders::default();
+        for fid in 1..=(MAX_ORDER_FLEET_ENTRIES + 1) as u32 {
+            bad_bp
+                .fleet_battle_plans
+                .insert(fid, BattlePlan::default());
+        }
+        assert!(validate_orders_strings(&bad_bp).is_err());
+
+        let mut bad_pr = EmpireOrders::default();
+        for pid in 1..=(MAX_ORDER_PLANET_ENTRIES + 1) as u32 {
+            bad_pr.planet_routes.insert(pid, None);
+        }
+        assert!(validate_orders_strings(&bad_pr).is_err());
+    }
 }

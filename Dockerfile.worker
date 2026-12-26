@@ -1,5 +1,5 @@
 # --- Stage 1: Build release arena_worker (requires rustc >= 1.98 for wasmtime 52) ---
-FROM rust:1.100-bookworm AS builder
+FROM rust:1.101-bookworm AS builder
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
@@ -16,5 +16,5 @@ WORKDIR /app
 COPY --from=builder /build/target/release/arena_worker /app/arena_worker
 
 USER worker
-ENTRYPOINT ["/usr/bin/tini", "--"]
+ENTRYPOINT ["/usr/bin/tini", "-s", "--"]
 CMD ["/app/arena_worker", "run"]

@@ -1,15 +1,19 @@
 //! Validation, local execution, and daemon job runner for `arena_worker`.
 
 use crate::client::{ClientError, WorkerClient};
-use crate::sandbox::{compile_in_subprocess, execute_turn, SandboxEngine, TurnExecError};
+use crate::sandbox::{
+    compile_in_subprocess, compile_in_subprocess_with_exe, execute_turn, SandboxEngine,
+    TurnExecError,
+};
 use arena_core::crypto::sha256_hex;
 use arena_core::{
     collect_full_chunks, compress_turn_chunk, compute_house_ai_orders, count_empire_planets,
     evaluate_arena_game_over, parse_stock_prt, prt_code, spawn_arena_universe,
-    summarize_series_games, tier_pair_specs, ArenaScorePoint, ArenaTurnRecord, BotTurnRequest,
-    ClaimJobResponse, FaultEvent, GameResultSummary, GauntletTier, RejectCode, RunSeriesJobPayload,
-    SeatSpawnSpec, SubmitGameResultRequest, SubmitValidationRequest, ValidateBotJobPayload,
-    ValidationReport, WorkerFailCode, WorkerLimits, ARENA_PROTOCOL_VERSION, TURN_CHUNK_SIZE,
+    summarize_arena_replays, summarize_series_games, tier_pair_specs, ArenaScorePoint,
+    ArenaTurnBattleSummary, ArenaTurnRecord, BotTurnRequest, ClaimJobResponse, FaultEvent,
+    GameResultSummary, GauntletTier, RejectCode, RunSeriesJobPayload, SeatSpawnSpec,
+    SubmitGameResultRequest, SubmitValidationRequest, ValidateBotJobPayload, ValidationReport,
+    WorkerFailCode, WorkerLimits, ARENA_PROTOCOL_VERSION, TURN_CHUNK_SIZE,
 };
 use rand::rngs::OsRng;
 use rand::{Rng, RngCore};
@@ -108,6 +112,32 @@ pub fn validate_wasm_file(
     cancelled: Arc<AtomicBool>,
     stderr_passthrough: bool,
 ) -> Result<SubmitValidationRequest, WorkerFailCode> {
+    let exe = std::env::current_exe().map_err(|_| WorkerFailCode::WorkerInternalError)?;
+    validate_wasm_file_with_exe(
+        &exe,
+        wasm_path,
+        prt_str,
+        smoke_turns,
+        smoke_seed,
+        hmac_secret,
+        limits,
+        cancelled,
+        stderr_passthrough,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn validate_wasm_file_with_exe(
+    exe: &Path,
+    wasm_path: &Path,
+    prt_str: &str,
+    smoke_turns: u32,
+    smoke_seed: u64,
+    hmac_secret: &[u8],
+    limits: &WorkerLimits,
+    cancelled: Arc<AtomicBool>,
+    stderr_passthrough: bool,
+) -> Result<SubmitValidationRequest, WorkerFailCode> {
     let Some(bot_prt) = parse_stock_prt(prt_str) else {
         return Ok(SubmitValidationRequest {
             outcome: "rejected".to_string(),
@@ -118,7 +148,8 @@ pub fn validate_wasm_file(
 
     let tmp = TempDirGuard::create("arena_val").map_err(|_| WorkerFailCode::WorkerInternalError)?;
     let cwasm_path = tmp.path().join("bot.cwasm");
-    let compiled_size = match compile_in_subprocess(wasm_path, &cwasm_path, limits, &cancelled) {
+    let compiled_size =
+        match compile_in_subprocess_with_exe(exe, wasm_path, &cwasm_path, limits, &cancelled) {
         Ok(sz) => sz,
         Err(RejectCode::WorkerError) => return Err(WorkerFailCode::WorkerInternalError),
         Err(rc) => {
@@ -778,6 +809,7 @@ fn execute_series_job(
         let mut consec_a = 0u32;
         let mut consec_b = 0u32;
         let mut fault_events: Vec<FaultEvent> = Vec::new();
+        let mut battle_summaries: Vec<ArenaTurnBattleSummary> = Vec::new();
         let match_id = format!("arn_{}_{}", payload.series_id, game.game_index);
 
         let (winner, forfeited) = loop {
@@ -789,7 +821,10 @@ fn execute_series_job(
             let mut all_orders = BTreeMap::new();
 
             // Seat A turn (always wasm_v1 in worker jobs)
-            let mod_a = &modules[&payload.seat_a.bot_id];
+            let Some(mod_a) = modules.get(&payload.seat_a.bot_id) else {
+                let _ = client.fail_job(job_id, lease_token, WorkerFailCode::WorkerInternalError, false);
+                return;
+            };
             if let Some(view_a) = build_player_view(&u, game.empire_of.a) {
                 let req_a = BotTurnRequest {
                     protocol_version: ARENA_PROTOCOL_VERSION,
@@ -825,7 +860,10 @@ fn execute_series_job(
 
             // Seat B turn (either wasm_v1 or house_native)
             if game.seat_b.kind == "wasm_v1" {
-                let mod_b = &modules[&game.seat_b.bot_id];
+                let Some(mod_b) = modules.get(&game.seat_b.bot_id) else {
+                    let _ = client.fail_job(job_id, lease_token, WorkerFailCode::WorkerInternalError, false);
+                    return;
+                };
                 if let Some(view_b) = build_player_view(&u, game.empire_of.b) {
                     let req_b = BotTurnRequest {
                         protocol_version: ARENA_PROTOCOL_VERSION,
@@ -870,6 +908,12 @@ fn execute_series_job(
             }
 
             let replays = resolve_turn(&mut u, &all_orders);
+            if !replays.is_empty() {
+                battle_summaries.push(ArenaTurnBattleSummary {
+                    year: u.year,
+                    battles: summarize_arena_replays(&replays),
+                });
+            }
             let stats = compute_empire_turn_stats(&u);
             pending.push(ArenaTurnRecord {
                 year: u.year,
@@ -954,6 +998,7 @@ fn execute_series_job(
             fault_counts,
             fault_events,
             score_curve,
+            battle_summaries,
         };
         if let Err(err) = client.submit_game_result(job_id, lease_token, game.game_index, &res_req) {
             if matches!(err, ClientError::LeaseLost) {

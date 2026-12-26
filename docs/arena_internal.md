@@ -1,6 +1,6 @@
 # Gaseous Orbs! AI Arena — Internal Worker API, Security & Operations (v1)
 
-> **Status:** Draft specification for **Stage 2 (M4 / M5)**. Zero secrets live in this file; it documents the internal worker protocol, schema invariants, threat model, and Fly.io operations so the security boundary is transparent and auditable.
+> **Status:** Live specification for **Stage 2 (M4 / M5)**. Zero secrets live in this file; it documents the internal worker protocol, schema invariants, threat model, and Fly.io operations so the security boundary is transparent and auditable.
 >
 > Public bot-author API documentation lives in [arena_api.md](arena_api.md).
 
@@ -148,6 +148,7 @@ Body: `{ "outcome": "accepted" | "rejected", "reject_code": RejectCode | null, "
 - Body: `application/zstd` turn chunk (`<= 8 MiB`), written without decompressing on the web VM.
 - Server validates:
   - Active `X-Arena-Lease-Token`.
+  - 4-byte Zstd frame magic (`28 B5 2F FD`) before storing; spectator/summary decompression enforces `window_log_max = 22` (`4 MiB` window) and `16 MiB` output cap.
   - `gi` belongs to the series and game `gi` is **not** already `completed` (`409` if already completed).
   - Strict chunk alignment: `start_year == 2400 + ci * 10` and `start_year <= end_year <= min(start_year + 9, 2400 + max_turns)`.
   - `battle_years` (optional comma-separated list): `<= 10` unique integers, each inside `[start_year, end_year]`.
@@ -164,7 +165,8 @@ Body:
   "planets": { "1": 31, "2": 12 },
   "fault_counts": { "1": 0, "2": 2 },
   "fault_events": [ { "empire_id": 2, "year": 2455, "code": "TrapOutOfFuel" } ],
-  "score_curve": [ArenaScorePoint]
+  "score_curve": [ArenaScorePoint],
+  "battle_summaries": [ArenaTurnBattleSummary]
 }
 ```
 - Server validates:
@@ -173,6 +175,7 @@ Body:
   - `scores`, `planets`, `fault_counts` contain keys `"1"` and `"2"` only.
   - `fault_events.len() <= 2 * max_turns`, each with `empire_id in {1, 2}`, `year in 2400..=final_year`, valid `BotFaultCode`.
   - `score_curve.len() <= max_turns + 1` with strictly increasing years in `2400..=final_year`.
+  - `battle_summaries.len() <= max_turns + 1` with strictly increasing years in `2400..=final_year`, `<= 64` battles per turn, single-line `location_label` (`<= 96` chars), and `winner_empire in {null, 1, 2}`. Stored in `arena_game_battle_summaries` (and computed on demand from chunks if absent for older games).
 - **Orphaned chunk cleanup:** Atomically deletes any chunks for `(series_id, gi)` with `end_year > final_year` (protects against an earlier crashed attempt leaving future chunks).
 - Marks game `gi` `completed` and updates partial series scores + pair replay unlocks.
 - **Idempotency:** If game `gi` is already `completed`, compares `(winner_empire, final_year, forfeited, scores, planets, fault_counts)`; matching repeat returns `200`, mismatch returns `409`.
@@ -184,7 +187,7 @@ Body:
   - Updates Glicko-2 ratings for Bot A (and Bot B if `league_1v1` and non-anchor), stamping `rating_before` and `rating_after`.
   - Applies Gauntlet tier promotion/demotion if `mode LIKE 'gauntlet_%'` and `ranked`.
   - Increments `series_played` for non-anchor seats.
-  - Runs the event-driven league scheduler (up to `8` new pairings for `RD >= 90` bots, respecting the per-bot cap of `2` pending league series, `0` during calibration, and global queue cap of `32`).
+  - Runs the event-driven league scheduler on `calibration` and `league_1v1` completions only (not `gauntlet_*`): up to `8` new pairings for `RD >= 90` bots, respecting the `5`-series automatic placement cap per bot (`MAX_AUTO_LEAGUE_SERIES_PER_BOT`), at most `1` automatic series per static `house_native` anchor, bidirectional `NO_REPEAT_WINDOW = 3` against `wasm_v1` opponents, per-bot cap of `2` pending league series (`0` during calibration), and global queue cap of `32`.
   - Purges `wasm_blob_zst` for any `retired` participant that now has zero `in_progress` series left.
   - Prunes `arena_turn_chunks` to `STARS_ARENA_REPLAY_BUDGET_MB`.
 - Response `200`: `ArenaSeries`.
@@ -217,9 +220,11 @@ Key M4 `arena.db` changes (clean forward schema, no legacy shims):
   - `ON arena_series(user_id) WHERE runner = 'remote' AND status = 'in_progress'`
   - `ON arena_series(user_id) WHERE runner = 'worker' AND mode LIKE 'gauntlet_%' AND status IN ('queued', 'in_progress')`
 - Add `lineage_id`, `parent_bot_id`, `validation_json` on `arena_bots`, and sibling table `arena_bot_artifacts (bot_id PRIMARY KEY, wasm_sha256, raw_size_bytes, wasm_blob_zst, uploaded_at)` so bot listings never touch multi-MB blobs.
-- Add `arena_jobs (id, kind, priority, status, payload_json, attempt, lease_token, claimed_by, lease_expires_at, created_at, updated_at)`.
-- Add `runner`, `opp_bot_id`, `opp_bot_name`, `opp_bot_prt`, `rating_before`, `rating_after`, `opp_rating_before`, `opp_rating_after` on `arena_series` (plus index on `opp_bot_id` so Bot B queries are fast).
+- Add `arena_jobs (id, kind, priority, status, series_id, bot_id, payload_json, attempt, lease_token, claimed_by, lease_expires_at, fail_code, created_at, updated_at)`.
+- Add `arena_game_battle_summaries (series_id, game_index, battles_json)` as a derived cache of lossless 1v1 battle site/loss summaries powering replay timelines and turning-point highlights even after turn chunks are pruned.
+- Add `runner`, `opp_bot_id`, `opp_bot_name`, `opp_bot_owner_username`, `opp_bot_prt`, `opp_bot_kind`, `rating_before`, `rating_after`, `opp_rating_before`, `opp_rating_after` on `arena_series` (plus index on `opp_bot_id` so Bot B queries are fast).
 - Add `forfeited`, `opp_fault_count`, `fault_events_json` on `arena_series_games`, and make `opp_difficulty` nullable for `wasm_v1` opponents.
+- Expired worker leases are swept (and pending jobs re-wake the Fly worker) at server startup, on a 60 s background timer while awake, and opportunistically (throttled to 30 s) on `GET /api/arena/v1/bots` and `GET /api/arena/v1/series/:id`, in addition to `POST /jobs/claim`.
 
 ---
 
@@ -233,7 +238,7 @@ Key M4 `arena.db` changes (clean forward schema, no legacy shims):
 | **Bot → Worker host** | JIT bug / sandbox escape / DoS / 0-fuel sleep | Current `wasmtime` with timely security updates; fuel (`1B`) + epoch (`3000 ms`) set **before** `linker.instantiate()`; `32 MiB` memory (`max_wasm_memories(1)`), `512 KiB` stack, `1` table / `10k` elems, `512 KiB` stdout; null stderr; zero FS/net/env; `clock_res_get` stubbed and `poll_oneoff` disabled (`ENOSYS`); subprocess compile (`256 MiB` / `20 s`). Worker is a **separate ephemeral Firecracker microVM** with no volume, no public ports, and no user data. |
 | **Compromised worker → Web VM** | Forged results, decompression bomb on spectator replay, DB/account access | `ARENA_WORKER_SECRET` (`>= 256` bits, constant-time compare) is scoped solely to `/api/arena/internal/v1/*` (zero access to `stars.db` or user accounts); WASM download gated to currently leased `job_id`; strict range checks on chunks/results; **bounded Zstd chunk decoder (`16 MiB` uncompressed cap, NEW M4)** behind the 2-permit decode semaphore; shared order string validation + UI HTML escaping. |
 | **Sybil accounts → Fly billing DoS** | Unauthenticated `/api/auth/register` spamming worker wakes/jobs | Per-user caps (`12` worker Gauntlets/24 h, `10` uploads/24 h) **plus a global daily worker job cap** (configurable `ARENA_MAX_DAILY_WORKER_JOBS`, default e.g. `200`), global `32`-job queue cap, and debounced Fly wake (at most 1 wake / 30 s). |
-| **Internal transport** | Token/seed sniffing in transit | Prefer Fly private WireGuard networking (`http://<web-app>.internal:8080`) between web and worker; require HTTPS if crossing public networks. |
+| **Internal transport** | Token/seed sniffing in transit | Use HTTPS (`https://<web-app>.fly.dev`) over the Fly proxy with TLS (`.internal` DNS vanishes when the web machine suspends and is IPv6-only while `Dockerfile` binds `0.0.0.0:8080`; see §5). |
 | **Operator / Raspberry Pi host** | Running untrusted user `.wasm` on developer hardware | **Hard operational rule:** Never download, unpack, compile, or execute public/user-uploaded `.wasm` (including artifacts from production `arena.db` backups) on the Raspberry Pi or developer workstations. Local `arena_worker` is strictly for trusted first-party code and synthetic `.wat` tests. |
 | **Fly API token** | Broad org privileges on web VM | Scoped deploy token restricted strictly to the worker app (`ARENA_FLY_WORKER_APP`). |
 

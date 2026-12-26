@@ -1,6 +1,6 @@
 # Gaseous Orbs! AI Arena — Public API Reference (v1)
 
-> **Status:** Stage 1 (untagged sections) is live as of `d41b5f7`. Sections tagged **NEW (M4)**, **CHANGED (M4)**, or **NEW (M5)** specify the Stage 2 (WASM Bot-vs-Bot League) contract to be implemented next.
+> **Status:** Stage 1 and Stage 2 (M4/M5 WASM Bot-vs-Bot League) are live. Tags below indicate when endpoints and behaviors were introduced.
 >
 > Operator, internal worker, and security architecture docs live in [arena_internal.md](arena_internal.md).
 
@@ -187,6 +187,14 @@ Remote HTTP bots, local stdio bots (`sim_cli arena-local` / `arena-bridge`), and
 
 ### 3.3 Order Validation
 - Fleet renames, split fleet names, and new design names must be single-line and `<= 48` characters.
+- Collection caps are enforced in both `arena_core::validate_orders_strings` and `sim_core`:
+  - `planet_queues`: max `512` planets, max `64` items per planet.
+  - `fleet_waypoints`: max `2048` fleets, max `64` waypoints per fleet.
+  - `fleet_ops`: max `512` per turn.
+  - `new_designs`: max `32` per turn; `delete_designs`: max `64` per turn.
+  - `planet_routes` / `planet_packet_orders`: max `512` entries each.
+  - `fleet_renames` / `fleet_battle_plans` / `fleet_repeat_orders`: max `2048` entries each.
+  - `detonate_minefields`: max `256` entries.
   - On HTTP `/step`: returns `400 VALIDATION`.
   - On WASM (**CHANGED M4**): validated by the same shared helper in `arena_core` and recorded as an `InvalidOrders` fault (§4.5).
 - Other invalid gameplay orders (unknown IDs, unaffordable builds, unreachable targets) are safely ignored during turn resolution and reported in the next turn's `turn_log`.
@@ -290,6 +298,7 @@ Response `200`:
 }
 ```
 - `recent_series` returns up to `20` most recent series (in **M4**, includes series where any of your bots played as Bot A **or** Bot B).
+- `can_upload_version` is computed server-side across the full lineage (including `retired` versions hidden when `include_retired=false`).
 - `active_series_id` is your in-progress **interactive** remote run, or `null`.
 - Owner-only fields `wasm` and `validation` are populated on `wasm_v1` bots (**NEW M4**).
 
@@ -315,7 +324,7 @@ curl -X POST "$HOST/api/arena/v1/bots/wasm?name=OrbitMind&prt=It&category=algori
 ```
 - Query: `name` (required, 2–32 chars), `prt` (required, stock PRT), `category` (optional, default `algorithmic`).
 - Optional header `Idempotency-Key` (max 64 chars) deduplicates accidental double-clicks within 10 minutes.
-- Web VM enforces size (`<= 4 MiB` → `413`), 8-byte WASM magic (`400 NOT_WASM`), per-user upload cap (`10/24 h` → `429 UPLOAD_LIMIT`), global WASM storage cap (`128 MiB` → `507 STORAGE_LIMIT`), and the **2-lineage cap** (`COUNT(DISTINCT lineage_id)` across `status IN ('active', 'pending_validation')` → `409 WASM_BOT_LIMIT`).
+- Web VM enforces `Content-Type: application/wasm` (`415`), size (`<= 4 MiB` → `413`), 8-byte WASM magic (`400 NOT_WASM`), per-user upload cap (`10/24 h` → `429 UPLOAD_LIMIT`), global daily worker job budget (`429 DAILY_GAUNTLET_LIMIT`), global WASM storage cap (`128 MiB` → `507 STORAGE_LIMIT`), and the **2-lineage cap** (`COUNT(DISTINCT lineage_id)` across `status IN ('active', 'pending_validation')` → `409 WASM_BOT_LIMIT`).
 - Stores Zstd-compressed `.wasm` + SHA-256, sets `lineage_id = id`, `version = 1`, `status = "pending_validation"`, enqueues a `validate_bot` job, and wakes the Fly worker.
 - Response `202 Accepted`: `ArenaBot`. Poll `GET /bots` or `GET /bots/:id` every ~3–5 s until `status` becomes `active` or `rejected` (cold worker wake typically takes ~10–30 s).
 
@@ -326,7 +335,7 @@ curl -X POST "$HOST/api/arena/v1/bots/wasm?name=OrbitMind&prt=It&category=algori
 - Query: `prt` (optional; defaults to `:id`'s PRT). Body: raw `application/wasm` (`<= 4 MiB`). `name` and `category` are inherited.
 - Rejects with `409 VALIDATION_IN_PROGRESS` if any version in `lineage_id` is already `pending_validation`.
 - Response `202 Accepted`: new `ArenaBot` (`pending_validation`).
-- Errors: `400 NOT_WASM` / `VALIDATION`, `403`, `404`, `409 VALIDATION_IN_PROGRESS` / `NOT_LATEST_VERSION` / `WASM_BOT_LIMIT`, `413`, `429 UPLOAD_LIMIT`, `507 STORAGE_LIMIT`.
+- Errors: `400 NOT_WASM` / `VALIDATION`, `403`, `404`, `409 VALIDATION_IN_PROGRESS` / `NOT_LATEST_VERSION` / `WASM_BOT_LIMIT`, `413`, `415`, `429 UPLOAD_LIMIT` / `DAILY_GAUNTLET_LIMIT`, `507 STORAGE_LIMIT`.
 
 ### 5.5 `POST /bots/:id/retire` (Bearer) — **NEW (M4)**
 - `remote_api`: fails with `409 ACTIVE_SERIES` if an interactive run is `in_progress`; otherwise sets `status = "retired"`.
@@ -639,6 +648,7 @@ Machine-readable `code` fields are returned on Arena application errors (**NEW M
 | 409 | `RUN_NOT_ABANDONABLE` | Abandoning a claimed worker run, or any `calibration`/`league_1v1` series |
 | 410 | `REPLAY_PRUNED` | Turn chunks pruned (`score-history` still returns `200`) |
 | 413 | `PAYLOAD_TOO_LARGE` | Upload (`> 4 MiB`) or step (`> 4 MiB`) body too large |
+| 415 | `VALIDATION` | Missing or unsupported `Content-Type` header (`application/wasm` or `application/json`) |
 | 429 | `RATE_LIMITED` | Per-user 10/s token bucket exhausted |
 | 429 | `UPLOAD_LIMIT` | Per-user `10` WASM uploads / 24 h reached |
 | 429 | `DAILY_GAUNTLET_LIMIT` | Per-user `12` worker Gauntlets / 24 h (or global daily worker budget) reached |

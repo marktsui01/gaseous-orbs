@@ -344,3 +344,204 @@ fn proc_exit_zero_in_wasm_start_section_succeeds() {
     let ok = run_wat_turn(src, &limits).expect("proc_exit(0) in start should succeed");
     assert_eq!(ok.bot_state.as_deref(), Some("from-start"));
 }
+
+#[test]
+fn random_get_large_buffer_charges_fuel_and_traps_out_of_fuel() {
+    let limits = WorkerLimits {
+        fuel_per_turn: 200_000,
+        ..Default::default()
+    };
+    let src = r#"(module
+      (import "wasi_snapshot_preview1" "random_get" (func $rand (param i32 i32) (result i32)))
+      (memory (export "memory") 2)
+      (func (export "_start")
+        (loop $l
+          (drop (call $rand (i32.const 0) (i32.const 65536)))
+          (br $l)
+        )
+      )
+    )"#;
+    match run_wat_turn(src, &limits) {
+        Err(TurnExecError::Fault { code, .. }) => assert_eq!(code, BotFaultCode::TrapOutOfFuel),
+        other => panic!("expected TrapOutOfFuel from random_get fuel charge, got {:?}", other),
+    }
+}
+
+#[test]
+fn caught_memory_grow_failure_followed_by_out_of_fuel_reports_out_of_fuel() {
+    let limits = WorkerLimits {
+        fuel_per_turn: 100_000,
+        ..Default::default()
+    };
+    let src = r#"(module
+      (memory (export "memory") 1)
+      (func (export "_start")
+        (drop (memory.grow (i32.const 1024)))
+        (loop $l (br $l))
+      )
+    )"#;
+    match run_wat_turn(src, &limits) {
+        Err(TurnExecError::Fault { code, .. }) => assert_eq!(code, BotFaultCode::TrapOutOfFuel),
+        other => panic!("expected TrapOutOfFuel after ignored memory.grow failure, got {:?}", other),
+    }
+}
+
+#[test]
+fn oversized_orders_waypoints_faults_with_invalid_orders() {
+    let limits = WorkerLimits::default();
+    let wps: Vec<String> = (0..65)
+        .map(|i| format!(r#"{{"x":{}.0,"y":0.0,"warp":5,"task":"None"}}"#, i))
+        .collect();
+    let json = format!(r#"{{"orders":{{"fleet_waypoints":{{"1":[{}]}}}}}}"#, wps.join(","));
+    match run_wat_turn(&wat_write_const(&json), &limits) {
+        Err(TurnExecError::Fault { code, .. }) => assert_eq!(code, BotFaultCode::InvalidOrders),
+        other => panic!("expected InvalidOrders for 65 waypoints, got {:?}", other),
+    }
+}
+
+#[test]
+fn compile_in_subprocess_valid_and_custom_limits() {
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_arena_worker"));
+    let dir = std::env::temp_dir().join(format!("arena_sub_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let wasm_path = dir.join("bot.wasm");
+    let cwasm_path = dir.join("bot.cwasm");
+
+    let valid_wasm = wat::parse_str(wat_write_const(r#"{"orders":{}}"#)).unwrap();
+    std::fs::write(&wasm_path, &valid_wasm).unwrap();
+
+    // Custom memory_bytes limit below initial memory pages rejects before compilation.
+    let small_mem_limits = WorkerLimits {
+        memory_bytes: 2 * 65_536, // valid_wasm declares 4 pages
+        ..Default::default()
+    };
+    let cancelled = AtomicBool::new(false);
+    assert_eq!(
+        arena_worker::sandbox::compile_in_subprocess_with_exe(
+            exe,
+            &wasm_path,
+            &cwasm_path,
+            &small_mem_limits,
+            &cancelled,
+        ),
+        Err(RejectCode::WasmInvalid)
+    );
+
+    // Custom cwasm_max_bytes limit rejects oversized compiled artifact.
+    let tiny_cwasm_limits = WorkerLimits {
+        cwasm_max_bytes: 16,
+        ..Default::default()
+    };
+    assert_eq!(
+        arena_worker::sandbox::compile_in_subprocess_with_exe(
+            exe,
+            &wasm_path,
+            &cwasm_path,
+            &tiny_cwasm_limits,
+            &cancelled,
+        ),
+        Err(RejectCode::CompiledTooLarge)
+    );
+
+    // Custom memory_bytes (16 MiB) compiles and loads cleanly in matching parent SandboxEngine.
+    let custom_limits = WorkerLimits {
+        memory_bytes: 16 * 1024 * 1024,
+        ..Default::default()
+    };
+    let sz = arena_worker::sandbox::compile_in_subprocess_with_exe(
+        exe,
+        &wasm_path,
+        &cwasm_path,
+        &custom_limits,
+        &cancelled,
+    )
+    .expect("custom limits compile should succeed");
+    assert!(sz > 0);
+    let sandbox = SandboxEngine::new(&custom_limits, Arc::new(AtomicBool::new(false))).unwrap();
+    let module = sandbox.load_compiled_module(&cwasm_path).expect("load matching cwasm");
+    let ok = execute_turn(&sandbox, &module, &sample_request(), b"sec", 1, &custom_limits, false)
+        .expect("execute custom-limit module");
+    assert!(ok.fuel_used > 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn validate_wasm_file_accepts_valid_and_rejects_bad_import_and_smoke_fault() {
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_arena_worker"));
+    let dir = std::env::temp_dir().join(format!("arena_val_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let limits = WorkerLimits::default();
+
+    let ok_path = dir.join("ok.wasm");
+    std::fs::write(&ok_path, wat::parse_str(wat_write_const(r#"{"orders":{}}"#)).unwrap()).unwrap();
+    let ok_res = arena_worker::runner::validate_wasm_file_with_exe(
+        exe,
+        &ok_path,
+        "Joat",
+        2,
+        42,
+        b"sec",
+        &limits,
+        Arc::new(AtomicBool::new(false)),
+        false,
+    )
+    .expect("validate ok");
+    assert_eq!(ok_res.outcome, "accepted");
+    assert_eq!(ok_res.report.turns_run, 2);
+
+    let bad_imp_path = dir.join("bad_imp.wasm");
+    std::fs::write(
+        &bad_imp_path,
+        wat::parse_str(
+            r#"(module
+              (import "env" "evil" (func $evil))
+              (memory (export "memory") 1)
+              (func (export "_start") (call $evil))
+            )"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let bad_imp_res = arena_worker::runner::validate_wasm_file_with_exe(
+        exe,
+        &bad_imp_path,
+        "Joat",
+        2,
+        42,
+        b"sec",
+        &limits,
+        Arc::new(AtomicBool::new(false)),
+        false,
+    )
+    .expect("validate bad import");
+    assert_eq!(bad_imp_res.outcome, "rejected");
+    assert_eq!(bad_imp_res.reject_code, Some(RejectCode::UnsupportedImport));
+
+    let fault_path = dir.join("fault.wasm");
+    std::fs::write(
+        &fault_path,
+        wat::parse_str(r#"(module (memory (export "memory") 1) (func (export "_start") unreachable))"#)
+            .unwrap(),
+    )
+    .unwrap();
+    let fault_res = arena_worker::runner::validate_wasm_file_with_exe(
+        exe,
+        &fault_path,
+        "Joat",
+        2,
+        42,
+        b"sec",
+        &limits,
+        Arc::new(AtomicBool::new(false)),
+        false,
+    )
+    .expect("validate smoke fault");
+    assert_eq!(fault_res.outcome, "rejected");
+    assert_eq!(fault_res.reject_code, Some(RejectCode::SmokeTestFault));
+    assert_eq!(fault_res.report.fault_code, Some(BotFaultCode::TrapWasmFault));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

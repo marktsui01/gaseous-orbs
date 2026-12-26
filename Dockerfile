@@ -1,5 +1,5 @@
 # --- Stage 1: Build release Rust server ---
-FROM rust:1-bookworm AS builder
+FROM rust:1.101-bookworm AS builder
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
@@ -23,5 +23,5 @@ ENV STARS_WEB_DIR=/app/web
 
 EXPOSE 8080
 # Ensure mounted Fly volume `/data` is writable by non-root `app`, then drop privileges
-ENTRYPOINT ["/usr/bin/tini", "--", "/bin/sh", "-c", "mkdir -p /data && chown -R app:app /data && exec /usr/sbin/runuser -u app -- \"$@\"", "--"]
+ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/bin/sh", "-c", "mkdir -p /data && chown -R app:app /data && exec /usr/sbin/runuser -u app -- \"$@\"", "--"]
 CMD ["/app/server"]

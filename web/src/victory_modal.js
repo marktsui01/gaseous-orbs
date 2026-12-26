@@ -30,6 +30,7 @@ export class VictoryModalController {
     this.hiddenEmpires = new Set();
     this.hoverIndex = null;
     this.isMultiplayer = false;
+    this.arenaContext = null;
   }
 
   setLoading(gameName = "") {
@@ -37,9 +38,10 @@ export class VictoryModalController {
     this.bodyEl.innerHTML = `<div class="panel-box muted">Loading Galactic Score &amp; Power Graphs${gameName ? ` for ${escHtml(gameName)}` : ""}...</div>`;
   }
 
-  open(scoreData, { focusVictoryTab = false, isMultiplayer = false } = {}) {
+  open(scoreData, { focusVictoryTab = false, isMultiplayer = false, arenaContext = null } = {}) {
     this.data = scoreData;
     this.isMultiplayer = Boolean(isMultiplayer);
+    this.arenaContext = arenaContext || null;
     this.hiddenEmpires.clear();
     this.hoverIndex = null;
     if (focusVictoryTab) {
@@ -409,7 +411,9 @@ export class VictoryModalController {
 
     const inspectBattleNote =
       inspectPt && inspectPt.battle_count > 0
-        ? ` • ⚔ ${inspectPt.battle_count} battle${inspectPt.battle_count > 1 ? "s" : ""} (-${formatCompactMass(inspectPt.friendly_kt_lost)} / +${formatCompactMass(inspectPt.enemy_kt_lost)} killed)`
+        ? d.spectator
+          ? ` • ⚔ ${inspectPt.battle_count} battle${inspectPt.battle_count > 1 ? "s" : ""} (${formatCompactMass((inspectPt.friendly_kt_lost || 0) + (inspectPt.enemy_kt_lost || 0))} lost)`
+          : ` • ⚔ ${inspectPt.battle_count} battle${inspectPt.battle_count > 1 ? "s" : ""} (-${formatCompactMass(inspectPt.friendly_kt_lost)} / +${formatCompactMass(inspectPt.enemy_kt_lost)} killed)`
         : "";
 
     this._chartGeom = { pts, series, activeMetric, padL, padT, plotW, plotH };
@@ -745,7 +749,9 @@ export class VictoryModalController {
       if (readout) {
         const bNote =
           pt.battle_count > 0
-            ? ` • ⚔ ${pt.battle_count} battle${pt.battle_count > 1 ? "s" : ""} (-${formatCompactMass(pt.friendly_kt_lost)} / +${formatCompactMass(pt.enemy_kt_lost)} killed)`
+            ? this.data?.spectator
+              ? ` • ⚔ ${pt.battle_count} battle${pt.battle_count > 1 ? "s" : ""} (${formatCompactMass((pt.friendly_kt_lost || 0) + (pt.enemy_kt_lost || 0))} lost)`
+              : ` • ⚔ ${pt.battle_count} battle${pt.battle_count > 1 ? "s" : ""} (-${formatCompactMass(pt.friendly_kt_lost)} / +${formatCompactMass(pt.enemy_kt_lost)} killed)`
             : "";
         readout.textContent = `Yr ${pt.year} — ${g.activeMetric.label}${bNote}`;
       }
@@ -771,7 +777,7 @@ export class VictoryModalController {
         const tid = Number(tidStr);
         const rIdx = Number(rIdxStr) || 0;
         if (Number.isFinite(tid)) {
-          this.callbacks.onWatchHistoricalVcr?.(tid, rIdx);
+          this.callbacks.onWatchHistoricalVcr?.(tid, rIdx, this.arenaContext);
         }
       })
     );

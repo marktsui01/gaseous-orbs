@@ -937,8 +937,8 @@ const reports = new ReportsController(document.getElementById("reports-modal-bod
 });
 
 const victoryModal = new VictoryModalController(document.getElementById("victory-modal-body"), {
-  onWatchHistoricalVcr: (turnId, replayIdx) => {
-    openHistoricalTurnVcr(turnId, replayIdx);
+  onWatchHistoricalVcr: (turnId, replayIdx, arenaCtx = null) => {
+    openHistoricalTurnVcr(turnId, replayIdx, arenaCtx);
   },
   onOpenTimeline: async () => {
     closeModal("modal-victory");
@@ -968,7 +968,11 @@ const arenaModal = new ArenaModalController(
       openModal("modal-victory");
       try {
         const scoreData = await api.arenaGetScoreHistory(seriesId, gameIndex);
-        victoryModal.open(scoreData, { focusVictoryTab: false, isMultiplayer: false });
+        victoryModal.open(scoreData, {
+          focusVictoryTab: false,
+          isMultiplayer: false,
+          arenaContext: { seriesId: Number(seriesId), gameIndex: Number(gameIndex) },
+        });
       } catch (err) {
         toast(`Failed to load Arena score graph: ${err.message}`, true);
         closeModal("modal-victory");
@@ -1014,6 +1018,9 @@ async function openVictoryModal({ focusVictoryTab = false, branch = null, fullBr
     victoryModal.open(scoreData, {
       focusVictoryTab,
       isMultiplayer: !state.spectatorArena && gs.mode === "multi",
+      arenaContext: state.spectatorArena
+        ? { seriesId: state.spectatorArena.seriesId, gameIndex: state.spectatorArena.gameIndex }
+        : null,
     });
   } catch (err) {
     toast(`Failed to load score graphs: ${err.message}`, true);
@@ -1418,6 +1425,7 @@ async function enterSpectatorMode(
     state.spectatorListFilter = "all";
     state.spectatorFollowLive = false;
     state.spectatorPendingLatest = null;
+    state.turnReplaysCache.clear();
     setSpectateUrlParam(gameId);
     closeModal("modal-auth", { force: true });
     closeModal("modal-games", { force: true });
@@ -1489,6 +1497,7 @@ async function enterArenaSpectatorMode(
     state.spectatorListFilter = "all";
     state.spectatorFollowLive = false;
     state.spectatorPendingLatest = null;
+    state.turnReplaysCache.clear();
     setArenaUrlParams(seriesId, gameIndex);
     closeModal("modal-auth", { force: true });
     closeModal("modal-games", { force: true });
@@ -1822,35 +1831,55 @@ async function checkoutTurnId(turnId, { keepReplay = false, keepBranch = null } 
   }
 }
 
-function formatSparkReadout(bar, metric) {
+function formatSparkReadout(bar, metric, sparkLabels = null) {
   if (!bar) return "No turns recorded";
   if (!bar.battleCount) return `Yr ${bar.year} • Quiet turn (0 battles)`;
   const bWord = bar.battleCount === 1 ? "1 battle" : `${bar.battleCount} battles`;
+  if (sparkLabels?.mode === "public_omni") {
+    if (metric === "ships") {
+      return `Yr ${bar.year} • ${bWord} • Total Lost ${bar.friendlyShips + bar.enemyShips} ships`;
+    }
+    return `Yr ${bar.year} • ${bWord} • Total Lost ${formatCompactMass(bar.friendlyKt + bar.enemyKt)}`;
+  }
+  if (sparkLabels?.mode === "arena_omni") {
+    if (metric === "ships") {
+      return `Yr ${bar.year} • ${bWord} • ${sparkLabels.botBName} Lost ${bar.enemyShips} / ${sparkLabels.botAName} Lost ${bar.friendlyShips} ships`;
+    }
+    return `Yr ${bar.year} • ${bWord} • ${sparkLabels.botBName} Lost ${formatCompactMass(bar.enemyKt)} / ${sparkLabels.botAName} Lost ${formatCompactMass(bar.friendlyKt)}`;
+  }
   if (metric === "ships") {
     return `Yr ${bar.year} • ${bWord} • Killed ${bar.enemyShips} / Lost ${bar.friendlyShips} ships`;
   }
   return `Yr ${bar.year} • ${bWord} • Killed ${formatCompactMass(bar.enemyKt)} / Lost ${formatCompactMass(bar.friendlyKt)}`;
 }
 
-async function openHistoricalTurnVcr(turnId, replayIndex = 0) {
+async function openHistoricalTurnVcr(turnId, replayIndex = 0, arenaCtxOverride = null) {
   const gs = state.gameState;
-  if (!gs || turnId == null) return;
-  const cacheKey = `${gs.game_id}:${turnId}`;
+  const arenaCtx = arenaCtxOverride || state.spectatorArena;
+  if ((!gs && !arenaCtx) || turnId == null) return;
+  const povParam = arenaCtxOverride
+    ? null
+    : state.spectatorPov === "omniscient"
+      ? null
+      : state.spectatorPov;
+  const povKey = arenaCtx
+    ? (povParam ?? "omni")
+    : isSpectating()
+      ? (povParam ?? "omni")
+      : "self";
+  const cacheKey = `${arenaCtx ? `arena:${arenaCtx.seriesId}:${arenaCtx.gameIndex}` : gs.game_id}:${turnId}:${povKey}`;
   let replays = state.turnReplaysCache.get(cacheKey);
   if (!replays) {
     if (state.loadingTurnVcrKey === cacheKey) return;
     state.loadingTurnVcrKey = cacheKey;
     try {
-      const res = state.spectatorArena
-        ? await api.arenaGetTurnReplays(
-            state.spectatorArena.seriesId,
-            state.spectatorArena.gameIndex,
-            turnId,
-            { pov: state.spectatorPov === "omniscient" ? null : state.spectatorPov }
-          )
+      const res = arenaCtx
+        ? await api.arenaGetTurnReplays(arenaCtx.seriesId, arenaCtx.gameIndex, turnId, {
+            pov: povParam,
+          })
         : isSpectating()
           ? await api.getPublicTurnReplays(gs.game_id, turnId, {
-              pov: state.spectatorPov === "omniscient" ? null : state.spectatorPov,
+              pov: povParam,
             })
           : await api.getTurnReplays(gs.game_id, turnId);
       replays = res.replays || [];
@@ -1865,6 +1894,11 @@ async function openHistoricalTurnVcr(turnId, replayIndex = 0) {
   if (!replays.length) {
     toast("No player-visible battle replays recorded on that turn.", true);
     return;
+  }
+  if (!state.catalog) {
+    try {
+      state.catalog = await api.getCatalog();
+    } catch {}
   }
   openModal("modal-vcr");
   vcrViewer.open(replays, replayIndex, state.catalog);
@@ -1884,6 +1918,15 @@ function renderTimelineModal() {
   const sliderVal = nav.currentIndexInPath >= 0 ? nav.currentIndexInPath : sliderMax;
   const canLatest = nav.latestTurnId != null && nav.latestTurnId !== curId;
   const metric = state.timelineMetric === "ships" ? "ships" : "kt";
+  const sparkLabels = gs.spectator_omniscient
+    ? state.spectatorArena
+      ? {
+          mode: "arena_omni",
+          botAName: gs.seats?.[0]?.username || "Bot A",
+          botBName: gs.seats?.[1]?.username || "Bot B",
+        }
+      : { mode: "public_omni" }
+    : null;
   const spark = computeTimelineSparklineBars(path, metric);
   const activeSparkBar =
     spark.bars.find((b) => b.id === state.timelineExpandedTurnId) ||
@@ -1919,7 +1962,7 @@ function renderTimelineModal() {
         b.battleCount > 0 && upH === 0 && dnH === 0
           ? `<rect x="${bx.toFixed(2)}" y="21.5" width="${barW.toFixed(2)}" height="3" fill="var(--accent)" opacity="0.65" rx="0.7" />`
           : "";
-      const titleTxt = formatSparkReadout(b, metric);
+      const titleTxt = formatSparkReadout(b, metric, sparkLabels);
       return `<g>
         ${bgHighlight}${upRect}${dnRect}${standoffDot}
         <rect data-spark-idx="${i}" x="${x.toFixed(2)}" y="0" width="${colW.toFixed(2)}" height="46" fill="transparent"><title>${escHtml(titleTxt)}</title></rect>
@@ -1978,9 +2021,13 @@ function renderTimelineModal() {
           const fSh = Number(n.friendly_ships_lost || 0);
           const eSh = Number(n.enemy_ships_lost || 0);
           const pillLoss =
-            metric === "ships"
-              ? `-${fSh}/+${eSh} ships`
-              : `-${formatCompactMass(fKt)} / +${formatCompactMass(eKt)}`;
+            sparkLabels?.mode === "public_omni" || sparkLabels?.mode === "arena_omni"
+              ? metric === "ships"
+                ? `${fSh + eSh} ships lost`
+                : `${formatCompactMass(fKt + eKt)} lost`
+              : metric === "ships"
+                ? `-${fSh}/+${eSh} ships`
+                : `-${formatCompactMass(fKt)} / +${formatCompactMass(eKt)}`;
           const battleBadge =
             bCount > 0
               ? `<button type="button" class="badge badge-warn timeline-battle-pill" data-toggle-turn-battles="${n.id}" title="Preview battles and watch 10×10 VCR without switching turns">⚔ ${bCount} • ${escHtml(pillLoss)} ${isExpanded ? "▴" : "▾"}</button>`
@@ -1989,21 +2036,44 @@ function renderTimelineModal() {
           let drawerHtml = "";
           if (isExpanded) {
             const sites = Array.isArray(n.battles) && n.battles.length > 0 ? n.battles : null;
+            const empNameMap = new Map((gs.spectator_empires || []).map((e) => [e.id, e.name]));
             const sitesRows = sites
               ? sites
                   .map((s) => {
-                    const won = isTeammate(gs, s.winner_empire);
-                    const outcomeBadge = won
-                      ? '<span class="badge badge-ok">Won</span>'
-                      : s.winner_empire == null
-                        ? '<span class="badge">Draw</span>'
-                        : '<span class="badge badge-danger">Lost</span>';
-                    const sbTags = [
-                      s.enemy_starbase_lost ? '<span class="badge badge-ok">+SB Kill</span>' : "",
-                      s.friendly_starbase_lost ? '<span class="badge badge-danger">-SB Lost</span>' : "",
-                    ]
-                      .filter(Boolean)
-                      .join(" ");
+                    let outcomeBadge;
+                    let sbTags;
+                    let detailLine;
+                    if (gs.spectator_omniscient) {
+                      const winnerName =
+                        s.winner_empire != null
+                          ? empNameMap.get(s.winner_empire) || `Empire #${s.winner_empire}`
+                          : null;
+                      outcomeBadge = winnerName
+                        ? `<span class="badge badge-ok">Winner: ${escHtml(winnerName)}</span>`
+                        : '<span class="badge">Draw</span>';
+                      sbTags =
+                        s.enemy_starbase_lost || s.friendly_starbase_lost
+                          ? '<span class="badge badge-warn">Starbase Destroyed</span>'
+                          : "";
+                      detailLine =
+                        sparkLabels?.mode === "arena_omni"
+                          ? `${s.initial_friendly_ships + s.initial_enemy_ships} ships engaged • ${escHtml(sparkLabels.botAName)} Lost <span class="${s.friendly_ships_lost > 0 ? "danger-txt" : "muted"}">${s.friendly_ships_lost} (${escHtml(formatCompactMass(s.friendly_kt_lost))})</span> • ${escHtml(sparkLabels.botBName)} Lost <span class="${s.enemy_ships_lost > 0 ? "accent" : "muted"}">${s.enemy_ships_lost} (${escHtml(formatCompactMass(s.enemy_kt_lost))})</span>`
+                          : `${s.initial_friendly_ships + s.initial_enemy_ships} ships engaged • Total Lost ${s.friendly_ships_lost + s.enemy_ships_lost} (${escHtml(formatCompactMass(s.friendly_kt_lost + s.enemy_kt_lost))})`;
+                    } else {
+                      const won = isTeammate(gs, s.winner_empire);
+                      outcomeBadge = won
+                        ? '<span class="badge badge-ok">Won</span>'
+                        : s.winner_empire == null
+                          ? '<span class="badge">Draw</span>'
+                          : '<span class="badge badge-danger">Lost</span>';
+                      sbTags = [
+                        s.enemy_starbase_lost ? '<span class="badge badge-ok">+SB Kill</span>' : "",
+                        s.friendly_starbase_lost ? '<span class="badge badge-danger">-SB Lost</span>' : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" ");
+                      detailLine = `${s.initial_friendly_ships} vs ${s.initial_enemy_ships} ships • Lost <span class="${s.friendly_ships_lost > 0 ? "danger-txt" : "muted"}">${s.friendly_ships_lost} (${escHtml(formatCompactMass(s.friendly_kt_lost))})</span> • Killed <span class="${s.enemy_ships_lost > 0 ? "accent" : "muted"}">${s.enemy_ships_lost} (${escHtml(formatCompactMass(s.enemy_kt_lost))})</span>`;
+                    }
                     return `<div class="timeline-vcr-site">
                       <div>
                         <div class="row-actions" style="gap:6px;">
@@ -2012,9 +2082,7 @@ function renderTimelineModal() {
                           ${sbTags}
                         </div>
                         <div class="mono small-note muted" style="margin-top:2px;">
-                          ${s.initial_friendly_ships} vs ${s.initial_enemy_ships} ships •
-                          Lost <span class="${s.friendly_ships_lost > 0 ? "danger-txt" : "muted"}">${s.friendly_ships_lost} (${escHtml(formatCompactMass(s.friendly_kt_lost))})</span> •
-                          Killed <span class="${s.enemy_ships_lost > 0 ? "accent" : "muted"}">${s.enemy_ships_lost} (${escHtml(formatCompactMass(s.enemy_kt_lost))})</span>
+                          ${detailLine}
                         </div>
                       </div>
                       <button type="button" class="btn btn-sm btn-primary" data-watch-turn-vcr="${n.id}:${s.replay_index}">Watch VCR</button>
@@ -2068,8 +2136,14 @@ function renderTimelineModal() {
       </div>
       <div class="timeline-sparkline-head">
         <span class="small-note muted">
-          Attrition (<span class="accent">▲ Killed</span> / <span class="danger-txt">▼ Lost</span>):
-          <strong id="timeline-spark-readout" class="mono" style="color:var(--text);">${escHtml(formatSparkReadout(activeSparkBar, metric))}</strong>
+          ${
+            sparkLabels?.mode === "public_omni"
+              ? `Attrition (Total Lost):`
+              : sparkLabels?.mode === "arena_omni"
+                ? `Attrition (<span class="accent">▲ ${escHtml(sparkLabels.botBName)} Lost</span> / <span class="danger-txt">▼ ${escHtml(sparkLabels.botAName)} Lost</span>):`
+                : `Attrition (<span class="accent">▲ Killed</span> / <span class="danger-txt">▼ Lost</span>):`
+          }
+          <strong id="timeline-spark-readout" class="mono" style="color:var(--text);">${escHtml(formatSparkReadout(activeSparkBar, metric, sparkLabels))}</strong>
         </span>
         <div class="quick-list">
           <button type="button" class="quick-chip ${metric === "kt" ? "active" : ""}" data-spark-metric="kt">Tonnage (kT)</button>
@@ -2118,7 +2192,7 @@ function renderTimelineModal() {
     const picked = path[idx];
     if (picked && scrubPreview) scrubPreview.textContent = `Yr ${picked.year}`;
     if (spark.bars[idx] && sparkReadout) {
-      sparkReadout.textContent = formatSparkReadout(spark.bars[idx], metric);
+      sparkReadout.textContent = formatSparkReadout(spark.bars[idx], metric, sparkLabels);
     }
   });
   scrubber?.addEventListener("change", async () => {
@@ -2144,7 +2218,7 @@ function renderTimelineModal() {
     const idx = Number(rect.dataset.sparkIdx);
     const bar = spark.bars[idx];
     rect.addEventListener("mouseenter", () => {
-      if (bar && sparkReadout) sparkReadout.textContent = formatSparkReadout(bar, metric);
+      if (bar && sparkReadout) sparkReadout.textContent = formatSparkReadout(bar, metric, sparkLabels);
     });
     rect.addEventListener("click", () => {
       const node = path[idx];

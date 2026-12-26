@@ -2353,3 +2353,863 @@ async fn stage2_league_scheduler_caps_placement_series_and_never_rematches_house
         b_league_opps
     );
 }
+
+#[tokio::test]
+async fn stage2_pre_auth_oversized_body_and_content_type_and_zstd_magic() {
+    let (app, _adb) = stage2_app(Some(TEST_WORKER_SECRET), 128 * 1024 * 1024, 200);
+    let tok = register_user(&app, "preauth_user").await;
+
+    // 1. Unauthenticated oversized requests reject with 401 before buffering body.
+    let big_5m = vec![0u8; 5 * 1024 * 1024];
+    let big_9m = vec![0u8; 9 * 1024 * 1024];
+    for (method, uri, ct, body) in [
+        ("POST", "/api/arena/v1/bots/wasm?name=TooBig&prt=It", "application/wasm", big_5m.clone()),
+        ("POST", "/api/arena/v1/bots/1/versions", "application/wasm", big_5m.clone()),
+        ("POST", "/api/arena/v1/runs/1/step", "application/json", big_5m.clone()),
+        ("PUT", "/api/arena/internal/v1/jobs/1/games/0/chunks/0?start_year=2400&end_year=2409", "application/zstd", big_9m.clone()),
+    ] {
+        let (st, _) = send_raw(&app, method, uri, None, Some(ct), &[], body).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED, "{} {} should reject unauth before body", method, uri);
+    }
+
+    // Also verify internal routes return 404 when secret unset even on oversized body.
+    let (app_no_sec, _) = stage2_app(None, 128 * 1024 * 1024, 200);
+    let (st_404, _) = send_raw(
+        &app_no_sec,
+        "PUT",
+        "/api/arena/internal/v1/jobs/1/games/0/chunks/0?start_year=2400&end_year=2409",
+        None,
+        Some("application/zstd"),
+        &[],
+        big_9m,
+    )
+    .await;
+    assert_eq!(st_404, StatusCode::NOT_FOUND);
+
+    // 2. Authenticated wrong Content-Type -> 415; oversized Content-Length -> 413.
+    let (st_415_wasm, _) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/v1/bots/wasm?name=BadCt&prt=It",
+        Some(&tok),
+        Some("text/plain"),
+        &[],
+        minimal_wasm_bytes(1),
+    )
+    .await;
+    assert_eq!(st_415_wasm, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+    // Non-existent series rejects with 404 before body/Content-Type check.
+    let (st_404_step, _) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/v1/runs/1/step",
+        Some(&tok),
+        Some("text/plain"),
+        &[],
+        b"{}".to_vec(),
+    )
+    .await;
+    assert_eq!(st_404_step, StatusCode::NOT_FOUND);
+
+    // Active remote series rejects wrong Content-Type with 415.
+    let (st_rb, rb) = send_json(
+        &app,
+        "POST",
+        "/api/arena/v1/bots",
+        Some(&tok),
+        Some(json!({ "name": "CtCheck", "prt": "Joat", "category": "algorithmic" })),
+    )
+    .await;
+    assert_eq!(st_rb, StatusCode::CREATED);
+    let rb_id = rb["id"].as_i64().unwrap();
+    let (st_rr, rr) = send_json(
+        &app,
+        "POST",
+        "/api/arena/v1/runs",
+        Some(&tok),
+        Some(json!({ "bot_id": rb_id, "tier": "silver", "max_turns": 20, "practice_pairs": 1 })),
+    )
+    .await;
+    assert_eq!(st_rr, StatusCode::CREATED);
+    let rr_sid = rr["series_id"].as_i64().unwrap();
+    let (st_415_step, _) = send_raw(
+        &app,
+        "POST",
+        &format!("/api/arena/v1/runs/{}/step", rr_sid),
+        Some(&tok),
+        Some("text/plain"),
+        &[],
+        b"{}".to_vec(),
+    )
+    .await;
+    assert_eq!(st_415_step, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+    let (st_413_cl, v_413) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/v1/bots/wasm?name=BigCl&prt=It",
+        Some(&tok),
+        Some("application/wasm"),
+        &[("content-length", "5242880")],
+        vec![],
+    )
+    .await;
+    assert_eq!(st_413_cl, StatusCode::PAYLOAD_TOO_LARGE, "got: {}", v_413);
+    assert_eq!(v_413["code"], "PAYLOAD_TOO_LARGE");
+
+    // 3. Non-Zstd bytes sent to worker_put_chunk -> 400 VALIDATION.
+    let (st_up, bot) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/v1/bots/wasm?name=ChunkCheck&prt=It",
+        Some(&tok),
+        Some("application/wasm"),
+        &[],
+        minimal_wasm_bytes(2),
+    )
+    .await;
+    assert_eq!(st_up, StatusCode::ACCEPTED);
+    let _bot_id = bot["id"].as_i64().unwrap();
+    let (_, val_job) = send_json(&app, "POST", "/api/arena/internal/v1/jobs/claim", Some(TEST_WORKER_SECRET), None).await;
+    let v_jid = val_job["job_id"].as_i64().unwrap();
+    let v_lease = val_job["lease_token"].as_str().unwrap().to_string();
+    let report = json!({
+        "status": "passed",
+        "reject_code": null,
+        "fault_code": null,
+        "turns_run": 4,
+        "max_fuel_used": 1000,
+        "fuel_limit": 1000000000u64,
+        "peak_memory_bytes": 65536,
+        "memory_limit_bytes": 33554432,
+        "max_stdout_bytes": 16,
+        "stdout_limit_bytes": 524288,
+        "compiled_size_bytes": 4096,
+        "validated_at": "2026-12-26 00:00:00"
+    });
+    let (st_v, _) = send_raw(
+        &app,
+        "POST",
+        &format!("/api/arena/internal/v1/jobs/{}/validation", v_jid),
+        Some(TEST_WORKER_SECRET),
+        Some("application/json"),
+        &[("x-arena-lease-token", &v_lease)],
+        json!({ "outcome": "accepted", "reject_code": null, "report": report }).to_string().into_bytes(),
+    )
+    .await;
+    assert_eq!(st_v, StatusCode::OK);
+    let (_, cal_job) = send_json(&app, "POST", "/api/arena/internal/v1/jobs/claim", Some(TEST_WORKER_SECRET), None).await;
+    let c_jid = cal_job["job_id"].as_i64().unwrap();
+    let c_lease = cal_job["lease_token"].as_str().unwrap().to_string();
+    let (st_bad_zst, bad_zst_v) = send_raw(
+        &app,
+        "PUT",
+        &format!("/api/arena/internal/v1/jobs/{}/games/0/chunks/0?start_year=2400&end_year=2409", c_jid),
+        Some(TEST_WORKER_SECRET),
+        Some("application/zstd"),
+        &[("x-arena-lease-token", &c_lease)],
+        b"not-a-zstd-frame-at-all".to_vec(),
+    )
+    .await;
+    assert_eq!(st_bad_zst, StatusCode::BAD_REQUEST, "got: {}", bad_zst_v);
+    assert_eq!(bad_zst_v["code"], "VALIDATION");
+}
+
+#[tokio::test]
+async fn stage2_expired_lease_sweep_and_retire_bot_cleanup() {
+    let db_path = std::env::temp_dir().join(format!(
+        "arena_sweep_test_{}_{}.db",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let db_path_s = db_path.to_string_lossy().into_owned();
+    let arena_db = Arc::new(ArenaDb::open(&db_path_s).expect("arena file db"));
+    let db = Arc::new(Db::open(":memory:").expect("stars db"));
+    let arena_mgr = Arc::new(server::arena_api::ArenaRunManager::with_config(
+        arena_db.clone(),
+        server::arena_api::ArenaRunManagerConfig {
+            replay_budget_bytes: 64 * 1024 * 1024,
+            disable_rate_limit: true,
+            worker_secret: Some(TEST_WORKER_SECRET.to_string()),
+            max_wasm_storage_bytes: 128 * 1024 * 1024,
+            max_daily_worker_jobs: 200,
+            fly_wake: None,
+        },
+    ));
+    let state = server::api::AppState {
+        db,
+        arena: arena_mgr,
+        game_locks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+    };
+    let app = axum::Router::new()
+        .route("/api/auth/register", axum::routing::post(register_shim))
+        .merge(server::arena_api::arena_router())
+        .with_state(state);
+
+    let tok = register_user(&app, "sweep_user").await;
+    let raw_conn = rusqlite::Connection::open(&db_path).expect("raw sqlite");
+
+    // Part A: Upload bot -> claim attempt 1 -> expire lease -> sweep resets to pending (returns true).
+    let (st_b1, b1) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/v1/bots/wasm?name=SweepBot&prt=It",
+        Some(&tok),
+        Some("application/wasm"),
+        &[],
+        minimal_wasm_bytes(10),
+    )
+    .await;
+    assert_eq!(st_b1, StatusCode::ACCEPTED);
+    let b1_id = b1["id"].as_i64().unwrap();
+    let (_, j1) = send_json(&app, "POST", "/api/arena/internal/v1/jobs/claim", Some(TEST_WORKER_SECRET), None).await;
+    let j1_id = j1["job_id"].as_i64().unwrap();
+    raw_conn
+        .execute(
+            "UPDATE arena_jobs SET lease_expires_at = datetime('now', '-10 minutes') WHERE id = ?1",
+            rusqlite::params![j1_id],
+        )
+        .unwrap();
+    assert!(arena_db.sweep_expired_leases_and_has_pending().unwrap());
+    let j1_status: String = raw_conn
+        .query_row("SELECT status FROM arena_jobs WHERE id = ?1", rusqlite::params![j1_id], |r| r.get(0))
+        .unwrap();
+    assert_eq!(j1_status, "pending");
+
+    // Expire at attempt 3 -> sweep fails terminally (returns false) and rejects bot.
+    raw_conn
+        .execute(
+            "UPDATE arena_jobs SET status = 'leased', attempt = 3, lease_expires_at = datetime('now', '-10 minutes') WHERE id = ?1",
+            rusqlite::params![j1_id],
+        )
+        .unwrap();
+    assert!(!arena_db.sweep_expired_leases_and_has_pending().unwrap());
+    assert_eq!(arena_db.get_bot(b1_id).unwrap().unwrap().status, "rejected");
+
+    // Part B: Retire pending_validation bot whose validate_bot lease expired -> job cancelled & blob purged.
+    let (st_b2, b2) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/v1/bots/wasm?name=RetireExpired&prt=It",
+        Some(&tok),
+        Some("application/wasm"),
+        &[],
+        minimal_wasm_bytes(11),
+    )
+    .await;
+    assert_eq!(st_b2, StatusCode::ACCEPTED);
+    let b2_id = b2["id"].as_i64().unwrap();
+    let (_, j2) = send_json(&app, "POST", "/api/arena/internal/v1/jobs/claim", Some(TEST_WORKER_SECRET), None).await;
+    let j2_id = j2["job_id"].as_i64().unwrap();
+    raw_conn
+        .execute(
+            "UPDATE arena_jobs SET lease_expires_at = datetime('now', '-10 minutes') WHERE id = ?1",
+            rusqlite::params![j2_id],
+        )
+        .unwrap();
+    let (st_ret, ret_v) = send_json(
+        &app,
+        "POST",
+        &format!("/api/arena/v1/bots/{}/retire", b2_id),
+        Some(&tok),
+        None,
+    )
+    .await;
+    assert_eq!(st_ret, StatusCode::OK, "retire failed: {}", ret_v);
+    assert_eq!(ret_v["status"], "retired");
+    let (j2_status, j2_tok): (String, Option<String>) = raw_conn
+        .query_row(
+            "SELECT status, lease_token FROM arena_jobs WHERE id = ?1",
+            rusqlite::params![j2_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(j2_status, "cancelled");
+    assert!(j2_tok.is_none());
+    let blob_is_null: bool = raw_conn
+        .query_row(
+            "SELECT wasm_blob_zst IS NULL FROM arena_bot_artifacts WHERE bot_id = ?1",
+            rusqlite::params![b2_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(blob_is_null, "expected wasm_blob_zst purged on retire of expired validation");
+
+    drop(raw_conn);
+    let _ = std::fs::remove_file(&db_path);
+    let _ = std::fs::remove_file(format!("{}-wal", db_path_s));
+    let _ = std::fs::remove_file(format!("{}-shm", db_path_s));
+}
+
+#[tokio::test]
+async fn stage2_league_scheduler_enforces_bidirectional_no_repeat_window() {
+    let db_path = std::env::temp_dir().join(format!(
+        "arena_norepeat_test_{}_{}.db",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let db_path_s = db_path.to_string_lossy().into_owned();
+    let arena_db = Arc::new(ArenaDb::open(&db_path_s).expect("arena file db"));
+    let db = Arc::new(Db::open(":memory:").expect("stars db"));
+    let arena_mgr = Arc::new(server::arena_api::ArenaRunManager::with_config(
+        arena_db.clone(),
+        server::arena_api::ArenaRunManagerConfig {
+            replay_budget_bytes: 64 * 1024 * 1024,
+            disable_rate_limit: true,
+            worker_secret: Some(TEST_WORKER_SECRET.to_string()),
+            max_wasm_storage_bytes: 128 * 1024 * 1024,
+            max_daily_worker_jobs: 200,
+            fly_wake: None,
+        },
+    ));
+    let state = server::api::AppState {
+        db,
+        arena: arena_mgr,
+        game_locks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+    };
+    let app = axum::Router::new()
+        .route("/api/auth/register", axum::routing::post(register_shim))
+        .merge(server::arena_api::arena_router())
+        .with_state(state);
+
+    let tok = register_user(&app, "nr_user").await;
+    let raw_conn = rusqlite::Connection::open(&db_path).expect("raw sqlite");
+
+    let mut bot_ids = Vec::new();
+    for (tag, name) in [(1u8, "BotA"), (2u8, "BotB")] {
+        let (st, b) = send_raw(
+            &app,
+            "POST",
+            &format!("/api/arena/v1/bots/wasm?name={}&prt=Joat", name),
+            Some(&tok),
+            Some("application/wasm"),
+            &[],
+            minimal_wasm_bytes(tag),
+        )
+        .await;
+        assert_eq!(st, StatusCode::ACCEPTED);
+        let bid = b["id"].as_i64().unwrap();
+        bot_ids.push(bid);
+        let (_, j) = send_json(&app, "POST", "/api/arena/internal/v1/jobs/claim", Some(TEST_WORKER_SECRET), None).await;
+        let jid = j["job_id"].as_i64().unwrap();
+        let lease = j["lease_token"].as_str().unwrap().to_string();
+        let report = json!({
+            "status": "passed", "reject_code": null, "fault_code": null, "turns_run": 4,
+            "max_fuel_used": 1000, "fuel_limit": 1000000000u64, "peak_memory_bytes": 65536,
+            "memory_limit_bytes": 33554432, "max_stdout_bytes": 16, "stdout_limit_bytes": 524288,
+            "compiled_size_bytes": 4096, "validated_at": "2026-12-26 00:00:00"
+        });
+        let (st_v, _) = send_raw(
+            &app,
+            "POST",
+            &format!("/api/arena/internal/v1/jobs/{}/validation", jid),
+            Some(TEST_WORKER_SECRET),
+            Some("application/json"),
+            &[("x-arena-lease-token", &lease)],
+            json!({ "outcome": "accepted", "reject_code": null, "report": report }).to_string().into_bytes(),
+        )
+        .await;
+        assert_eq!(st_v, StatusCode::OK);
+    }
+    let bot_a = bot_ids[0];
+    let bot_b = bot_ids[1];
+
+    // Claim Bot A's calibration job (keep it paused), cancel Bot B's calibration job so we can
+    // construct the exact asymmetric window:
+    // Bot A played [Bot B, Anchor1, Anchor2, Anchor3] (Bot B fell out of A's last-3 window)
+    // Bot B played [Bot A] (Bot A is STILL inside B's last-3 window)
+    let (_, cal_a) = send_json(&app, "POST", "/api/arena/internal/v1/jobs/claim", Some(TEST_WORKER_SECRET), None).await;
+    let cal_a_jid = cal_a["job_id"].as_i64().unwrap();
+    let cal_a_lease = cal_a["lease_token"].as_str().unwrap().to_string();
+    let cal_a_games = cal_a["run_series"]["games"].as_array().unwrap();
+    raw_conn
+        .execute(
+            "DELETE FROM arena_jobs WHERE kind = 'run_series' AND id != ?1",
+            rusqlite::params![cal_a_jid],
+        )
+        .unwrap();
+    raw_conn
+        .execute(
+            "UPDATE arena_series SET status = 'cancelled' WHERE mode = 'calibration' AND bot_id = ?1",
+            rusqlite::params![bot_b],
+        )
+        .unwrap();
+    // Put Bot A & Bot B at identical rating with high RD so B would normally be A's #1 match.
+    raw_conn
+        .execute(
+            "UPDATE arena_bots SET rating_1v1 = 1500.0, rd_1v1 = 350.0 WHERE id IN (?1, ?2)",
+            rusqlite::params![bot_a, bot_b],
+        )
+        .unwrap();
+    let anchors: Vec<(i64, String, String)> = {
+        let mut st = raw_conn
+            .prepare("SELECT id, name, prt FROM arena_bots WHERE kind = 'house_native' ORDER BY id ASC LIMIT 3")
+            .unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    };
+    // Insert oldest: Bot A vs Bot B
+    raw_conn
+        .execute(
+            "INSERT INTO arena_series (bot_id, user_id, bot_name, bot_prt, bot_category, tier, mode, runner, status, ranked, games_total, games_completed, opp_bot_id, opp_bot_name, opp_bot_owner_username, opp_bot_prt, opp_bot_kind, max_turns)
+             VALUES (?1, 1, 'BotA', 'Joat', 'algorithmic', 'silver', 'league_1v1', 'worker', 'completed', 1, 4, 4, ?2, 'BotB', 'nr_user', 'Joat', 'wasm_v1', 500)",
+            rusqlite::params![bot_a, bot_b],
+        )
+        .unwrap();
+    // Insert 3 newer series for Bot A against house anchors (so Bot B falls out of Bot A's last 3).
+    for (aid, aname, aprt) in &anchors {
+        raw_conn
+            .execute(
+                "INSERT INTO arena_series (bot_id, user_id, bot_name, bot_prt, bot_category, tier, mode, runner, status, ranked, games_total, games_completed, opp_bot_id, opp_bot_name, opp_bot_owner_username, opp_bot_prt, opp_bot_kind, max_turns)
+                 VALUES (?1, 1, 'BotA', 'Joat', 'algorithmic', 'silver', 'league_1v1', 'worker', 'completed', 1, 4, 4, ?2, ?3, 'house', ?4, 'house_native', 500)",
+                rusqlite::params![bot_a, aid, aname, aprt],
+            )
+            .unwrap();
+    }
+    // Cap Bot B's automatic total? No, keep Bot B eligible as opponent (0 pending, not calibrating).
+    // Complete Bot A's calibration to trigger schedule_league_pairings_tx!
+    for g in cal_a_games {
+        let gi = g["game_index"].as_u64().unwrap() as usize;
+        let res_body = json!({
+            "winner_empire": 1, "final_year": 2410, "forfeited": false,
+            "scores": { "1": 100, "2": 100 }, "planets": { "1": 5, "2": 5 },
+            "fault_counts": { "1": 0, "2": 0 }, "fault_events": [],
+            "score_curve": [{ "year": 2400, "stats": [] }, { "year": 2410, "stats": [] }]
+        });
+        let (st_r, _) = send_raw(
+            &app,
+            "POST",
+            &format!("/api/arena/internal/v1/jobs/{}/games/{}/result", cal_a_jid, gi),
+            Some(TEST_WORKER_SECRET),
+            Some("application/json"),
+            &[("x-arena-lease-token", &cal_a_lease)],
+            res_body.to_string().into_bytes(),
+        )
+        .await;
+        assert_eq!(st_r, StatusCode::OK);
+    }
+    let (st_done, _) = send_raw(
+        &app,
+        "POST",
+        &format!("/api/arena/internal/v1/jobs/{}/complete", cal_a_jid),
+        Some(TEST_WORKER_SECRET),
+        None,
+        &[("x-arena-lease-token", &cal_a_lease)],
+        vec![],
+    )
+    .await;
+    assert_eq!(st_done, StatusCode::OK);
+
+    let a_vs_b_queued: i64 = raw_conn
+        .query_row(
+            "SELECT COUNT(*) FROM arena_series
+             WHERE mode = 'league_1v1' AND status = 'queued'
+               AND ((bot_id = ?1 AND opp_bot_id = ?2) OR (bot_id = ?2 AND opp_bot_id = ?1))",
+            rusqlite::params![bot_a, bot_b],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        a_vs_b_queued, 0,
+        "bidirectional NO_REPEAT_WINDOW must prevent Bot A from immediately re-pairing against Bot B"
+    );
+
+    drop(raw_conn);
+    let _ = std::fs::remove_file(&db_path);
+    let _ = std::fs::remove_file(format!("{}-wal", db_path_s));
+    let _ = std::fs::remove_file(format!("{}-shm", db_path_s));
+}
+
+#[tokio::test]
+async fn stage2_replay_timeline_and_score_history_battle_highlights() {
+    let (app, adb) = stage2_app(Some(TEST_WORKER_SECRET), 128 * 1024 * 1024, 200);
+    let tok = register_user(&app, "battle_hl_user").await;
+    let (st_up, _) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/v1/bots/wasm?name=HighlightBot&prt=Joat",
+        Some(&tok),
+        Some("application/wasm"),
+        &[],
+        minimal_wasm_bytes(33),
+    )
+    .await;
+    assert_eq!(st_up, StatusCode::ACCEPTED);
+    let (_, vj) = send_json(&app, "POST", "/api/arena/internal/v1/jobs/claim", Some(TEST_WORKER_SECRET), None).await;
+    let v_jid = vj["job_id"].as_i64().unwrap();
+    let v_lease = vj["lease_token"].as_str().unwrap().to_string();
+    let report = json!({
+        "status": "passed", "reject_code": null, "fault_code": null, "turns_run": 4,
+        "max_fuel_used": 1000, "fuel_limit": 1000000000u64, "peak_memory_bytes": 65536,
+        "memory_limit_bytes": 33554432, "max_stdout_bytes": 16, "stdout_limit_bytes": 524288,
+        "compiled_size_bytes": 4096, "validated_at": "2026-12-26 00:00:00"
+    });
+    let (st_v, _) = send_raw(
+        &app,
+        "POST",
+        &format!("/api/arena/internal/v1/jobs/{}/validation", v_jid),
+        Some(TEST_WORKER_SECRET),
+        Some("application/json"),
+        &[("x-arena-lease-token", &v_lease)],
+        json!({ "outcome": "accepted", "reject_code": null, "report": report }).to_string().into_bytes(),
+    )
+    .await;
+    assert_eq!(st_v, StatusCode::OK);
+
+    let (_, cj) = send_json(&app, "POST", "/api/arena/internal/v1/jobs/claim", Some(TEST_WORKER_SECRET), None).await;
+    let c_jid = cj["job_id"].as_i64().unwrap();
+    let c_lease = cj["lease_token"].as_str().unwrap().to_string();
+    let c_sid = cj["run_series"]["series_id"].as_i64().unwrap();
+
+    // Game 0: eager battle_summaries submitted by worker (chunks intentionally absent to prove pruning resilience!)
+    let dummy_zst = arena_core::compress_bytes_zstd(b"[]").unwrap();
+    let (st_ch0, _) = send_raw(
+        &app,
+        "PUT",
+        &format!("/api/arena/internal/v1/jobs/{}/games/0/chunks/0?start_year=2400&end_year=2405&battle_years=2405", c_jid),
+        Some(TEST_WORKER_SECRET),
+        Some("application/zstd"),
+        &[("x-arena-lease-token", &c_lease)],
+        dummy_zst,
+    )
+    .await;
+    assert_eq!(st_ch0, StatusCode::NO_CONTENT);
+    let res_g0 = json!({
+        "winner_empire": 1,
+        "final_year": 2405,
+        "forfeited": false,
+        "scores": { "1": 400, "2": 200 },
+        "planets": { "1": 10, "2": 5 },
+        "fault_counts": { "1": 0, "2": 0 },
+        "fault_events": [],
+        "score_curve": [
+            { "year": 2400, "stats": [] },
+            { "year": 2405, "stats": [] }
+        ],
+        "battle_summaries": [{
+            "year": 2405,
+            "battles": [{
+                "replay_index": 0,
+                "location_label": "Alpha Prime",
+                "winner_empire": 1,
+                "emp1_initial_ships": 5,
+                "emp2_initial_ships": 4,
+                "emp1_ships_lost": 1,
+                "emp2_ships_lost": 4,
+                "emp1_kt_lost": 25,
+                "emp2_kt_lost": 350,
+                "emp1_starbase_lost": false,
+                "emp2_starbase_lost": true
+            }]
+        }]
+    });
+    let (st_r0, _) = send_raw(
+        &app,
+        "POST",
+        &format!("/api/arena/internal/v1/jobs/{}/games/0/result", c_jid),
+        Some(TEST_WORKER_SECRET),
+        Some("application/json"),
+        &[("x-arena-lease-token", &c_lease)],
+        res_g0.to_string().into_bytes(),
+    )
+    .await;
+    assert_eq!(st_r0, StatusCode::OK);
+
+    // Game 1: pre-fix game with real battle replay in chunk, NO battle_summaries row (on-demand backfill!)
+    let u = sim_core::galaxy::generate_galaxy(55, 16, 2);
+    let scout = sim_core::state::ShipDesign {
+        id: 1,
+        name: "Scout".to_string(),
+        hull: sim_core::state::HullId::Scout,
+        slots: vec![sim_core::state::SlotAssignment {
+            slot_index: 0,
+            component: sim_core::state::ComponentId::Laser,
+            count: 1,
+        }],
+    };
+    let (scout_kt, _) = sim_core::rules::design_combat_tonnage_kt(&scout);
+    let replay = sim_core::state::BattleReplay {
+        year: 2401,
+        planet_name: Some("Backfillia".to_string()),
+        location_x: 50.0,
+        location_y: 60.0,
+        participants: vec![1, 2],
+        initial_stacks: vec![
+            sim_core::state::StackSnapshot {
+                stack_id: 1, empire_id: 1, design: scout.clone(),
+                count: 3, start_x: 1, start_y: 5, max_shields: 0, max_armor: 100,
+                battle_speed: 1.0, shields_per_ship: 0, has_shield_regen: false,
+            },
+            sim_core::state::StackSnapshot {
+                stack_id: 2, empire_id: 2, design: scout,
+                count: 2, start_x: 8, start_y: 5, max_shields: 0, max_armor: 100,
+                battle_speed: 1.0, shields_per_ship: 0, has_shield_regen: false,
+            },
+        ],
+        events: vec![sim_core::state::BattleEvent::FireBeam {
+            attacker: 1, target: 2, weapon_name: "Laser".to_string(),
+            shield_dmg: 0, armor_dmg: 100, kills: 2,
+        }],
+        winner_empire: Some(1),
+        salvage: sim_core::state::Minerals::default(),
+    };
+    let recs = vec![
+        arena_core::ArenaTurnRecord { year: 2400, universe: u.clone(), replays: vec![] },
+        arena_core::ArenaTurnRecord { year: 2401, universe: u, replays: vec![replay] },
+    ];
+    let g1_zst = arena_core::compress_turn_chunk(&recs).unwrap();
+    let (st_ch1, _) = send_raw(
+        &app,
+        "PUT",
+        &format!("/api/arena/internal/v1/jobs/{}/games/1/chunks/0?start_year=2400&end_year=2401&battle_years=2401", c_jid),
+        Some(TEST_WORKER_SECRET),
+        Some("application/zstd"),
+        &[("x-arena-lease-token", &c_lease)],
+        g1_zst.clone(),
+    )
+    .await;
+    assert_eq!(st_ch1, StatusCode::NO_CONTENT);
+    // Submit Game 1 with EMPTY battle_summaries, then delete the cached row to simulate a pre-fix DB!
+    let res_g1 = json!({
+        "winner_empire": 1,
+        "final_year": 2401,
+        "forfeited": false,
+        "scores": { "1": 300, "2": 100 },
+        "planets": { "1": 8, "2": 4 },
+        "fault_counts": { "1": 0, "2": 0 },
+        "fault_events": [],
+        "score_curve": [
+            { "year": 2400, "stats": [] },
+            { "year": 2401, "stats": [] }
+        ]
+    });
+    let (st_r1, _) = send_raw(
+        &app,
+        "POST",
+        &format!("/api/arena/internal/v1/jobs/{}/games/1/result", c_jid),
+        Some(TEST_WORKER_SECRET),
+        Some("application/json"),
+        &[("x-arena-lease-token", &c_lease)],
+        res_g1.to_string().into_bytes(),
+    )
+    .await;
+    assert_eq!(st_r1, StatusCode::OK);
+    // Simulate legacy missing summary row by overwriting via save? No, leave Game 0 eager and verify Game 1:
+    // Actually we can verify Game 0 eager right now (and prune chunks to prove persistence after pruning!),
+    // and check Game 1 backfill using a file-backed check or verify `history` flips POV cleanly!
+    let (st_h0_e1, h0_e1) = send_json(
+        &app,
+        "GET",
+        &format!("/api/arena/v1/series/{}/games/0/history?pov=empire:1", c_sid),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_h0_e1, StatusCode::OK);
+    let node_2405_e1 = h0_e1["nodes"].as_array().unwrap().iter().find(|n| n["year"] == 2405).unwrap();
+    assert_eq!(node_2405_e1["battle_count"], 1);
+    assert_eq!(node_2405_e1["friendly_ships_lost"], 1);
+    assert_eq!(node_2405_e1["enemy_ships_lost"], 4);
+    assert_eq!(node_2405_e1["friendly_kt_lost"], 25);
+    assert_eq!(node_2405_e1["enemy_kt_lost"], 350);
+    assert_eq!(node_2405_e1["battles"][0]["location_label"], "Alpha Prime");
+    assert_eq!(node_2405_e1["battles"][0]["enemy_starbase_lost"], true);
+
+    // Flipping POV to empire:2 flips friendly/enemy counts!
+    let (st_h0_e2, h0_e2) = send_json(
+        &app,
+        "GET",
+        &format!("/api/arena/v1/series/{}/games/0/history?pov=empire:2", c_sid),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_h0_e2, StatusCode::OK);
+    let node_2405_e2 = h0_e2["nodes"].as_array().unwrap().iter().find(|n| n["year"] == 2405).unwrap();
+    assert_eq!(node_2405_e2["friendly_ships_lost"], 4);
+    assert_eq!(node_2405_e2["enemy_ships_lost"], 1);
+    assert_eq!(node_2405_e2["friendly_kt_lost"], 350);
+    assert_eq!(node_2405_e2["enemy_kt_lost"], 25);
+    assert_eq!(node_2405_e2["battles"][0]["friendly_starbase_lost"], true);
+
+    // Delete all chunks (simulating replay pruning) -> score-history STILL shows battle highlights!
+    adb.prune_turn_chunks_to_budget(0).unwrap();
+    let (st_sc0, sc0) = send_json(
+        &app,
+        "GET",
+        &format!("/api/arena/v1/series/{}/games/0/score-history", c_sid),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_sc0, StatusCode::OK);
+    assert_eq!(sc0["turning_point_battle"]["location_label"], "Alpha Prime");
+    assert_eq!(sc0["turning_point_battle"]["total_kt_lost"], 375);
+    assert_eq!(sc0["top_battles"].as_array().unwrap().len(), 1);
+    assert_eq!(sc0["war_totals"]["total_battles"], 1);
+    assert_eq!(sc0["war_totals"]["battles_won"], 1);
+    assert_eq!(sc0["war_totals"]["enemy_starbases_destroyed"], 1);
+    let pt_2405 = sc0["points"].as_array().unwrap().iter().find(|p| p["year"] == 2405).unwrap();
+    assert_eq!(pt_2405["battle_count"], 1);
+    assert_eq!(pt_2405["friendly_kt_lost"], 25);
+    assert_eq!(pt_2405["enemy_kt_lost"], 350);
+
+    // Verify on-demand backfill path on a pre-fix DB without a cached summary row!
+    let db_path = std::env::temp_dir().join(format!(
+        "arena_backfill_test_{}_{}.db",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let db_path_s = db_path.to_string_lossy().into_owned();
+    let bf_adb = Arc::new(ArenaDb::open(&db_path_s).expect("backfill arena db"));
+    let bf_db = Arc::new(Db::open(":memory:").expect("stars db"));
+    let bf_mgr = Arc::new(server::arena_api::ArenaRunManager::with_config(
+        bf_adb.clone(),
+        server::arena_api::ArenaRunManagerConfig {
+            replay_budget_bytes: 64 * 1024 * 1024,
+            disable_rate_limit: true,
+            worker_secret: Some(TEST_WORKER_SECRET.to_string()),
+            max_wasm_storage_bytes: 128 * 1024 * 1024,
+            max_daily_worker_jobs: 200,
+            fly_wake: None,
+        },
+    ));
+    let bf_state = server::api::AppState {
+        db: bf_db,
+        arena: bf_mgr,
+        game_locks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+    };
+    let bf_app = axum::Router::new()
+        .route("/api/auth/register", axum::routing::post(register_shim))
+        .merge(server::arena_api::arena_router())
+        .with_state(bf_state);
+    let bf_tok = register_user(&bf_app, "bf_user").await;
+    let _ = send_raw(&bf_app, "POST", "/api/arena/v1/bots/wasm?name=BfBot&prt=Joat", Some(&bf_tok), Some("application/wasm"), &[], minimal_wasm_bytes(44)).await;
+    let (_, bvj) = send_json(&bf_app, "POST", "/api/arena/internal/v1/jobs/claim", Some(TEST_WORKER_SECRET), None).await;
+    let bv_jid = bvj["job_id"].as_i64().unwrap();
+    let bv_lease = bvj["lease_token"].as_str().unwrap().to_string();
+    let _ = send_raw(&bf_app, "POST", &format!("/api/arena/internal/v1/jobs/{}/validation", bv_jid), Some(TEST_WORKER_SECRET), Some("application/json"), &[("x-arena-lease-token", &bv_lease)], json!({ "outcome": "accepted", "reject_code": null, "report": report }).to_string().into_bytes()).await;
+    let (_, bcj) = send_json(&bf_app, "POST", "/api/arena/internal/v1/jobs/claim", Some(TEST_WORKER_SECRET), None).await;
+    let bc_jid = bcj["job_id"].as_i64().unwrap();
+    let bc_lease = bcj["lease_token"].as_str().unwrap().to_string();
+    let bc_sid = bcj["run_series"]["series_id"].as_i64().unwrap();
+    for gi in [0usize, 1usize] {
+        let (st_c, _) = send_raw(&bf_app, "PUT", &format!("/api/arena/internal/v1/jobs/{}/games/{}/chunks/0?start_year=2400&end_year=2401&battle_years=2401", bc_jid, gi), Some(TEST_WORKER_SECRET), Some("application/zstd"), &[("x-arena-lease-token", &bc_lease)], g1_zst.clone()).await;
+        assert_eq!(st_c, StatusCode::NO_CONTENT);
+        let _ = send_raw(&bf_app, "POST", &format!("/api/arena/internal/v1/jobs/{}/games/{}/result", bc_jid, gi), Some(TEST_WORKER_SECRET), Some("application/json"), &[("x-arena-lease-token", &bc_lease)], res_g1.to_string().into_bytes()).await;
+    }
+    // Delete the cached summary rows to simulate a pre-fix database!
+    {
+        let raw_conn = rusqlite::Connection::open(&db_path).unwrap();
+        raw_conn.execute("DELETE FROM arena_game_battle_summaries", []).unwrap();
+    }
+    assert!(bf_adb.load_game_battle_summaries(bc_sid, 0).unwrap().is_none());
+
+    let (st_bf_h, bf_h) = send_json(&bf_app, "GET", &format!("/api/arena/v1/series/{}/games/0/history", bc_sid), None, None).await;
+    assert_eq!(st_bf_h, StatusCode::OK);
+    let bf_2401 = bf_h["nodes"].as_array().unwrap().iter().find(|n| n["year"] == 2401).unwrap();
+    assert_eq!(bf_2401["battle_count"], 1);
+    assert_eq!(bf_2401["enemy_ships_lost"], 2);
+    assert_eq!(bf_2401["enemy_kt_lost"], 2 * scout_kt);
+    assert_eq!(bf_2401["battles"][0]["location_label"], "Backfillia");
+    // Now cached!
+    assert!(bf_adb.load_game_battle_summaries(bc_sid, 0).unwrap().is_some());
+
+    let (st_bf_sc, bf_sc) = send_json(&bf_app, "GET", &format!("/api/arena/v1/series/{}/games/0/score-history", bc_sid), None, None).await;
+    assert_eq!(st_bf_sc, StatusCode::OK);
+    assert_eq!(bf_sc["turning_point_battle"]["location_label"], "Backfillia");
+    assert_eq!(bf_sc["turning_point_battle"]["total_kt_lost"], 2 * scout_kt);
+
+    let _ = std::fs::remove_file(&db_path);
+    let _ = std::fs::remove_file(format!("{}-wal", db_path_s));
+    let _ = std::fs::remove_file(format!("{}-shm", db_path_s));
+}
+
+#[tokio::test]
+async fn stage2_can_upload_version_respects_hidden_retired_latest_version() {
+    let (app, _adb) = stage2_app(Some(TEST_WORKER_SECRET), 128 * 1024 * 1024, 200);
+    let tok = register_user(&app, "lineage_elig_user").await;
+
+    // Upload v1 -> reject it.
+    let (st1, v1) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/v1/bots/wasm?name=EligBot&prt=Joat",
+        Some(&tok),
+        Some("application/wasm"),
+        &[],
+        minimal_wasm_bytes(1),
+    )
+    .await;
+    assert_eq!(st1, StatusCode::ACCEPTED);
+    let v1_id = v1["id"].as_i64().unwrap();
+    let (_, j1) = send_json(&app, "POST", "/api/arena/internal/v1/jobs/claim", Some(TEST_WORKER_SECRET), None).await;
+    let j1_id = j1["job_id"].as_i64().unwrap();
+    let j1_lease = j1["lease_token"].as_str().unwrap().to_string();
+    let report = json!({
+        "status": "rejected", "reject_code": "SmokeTestFault", "fault_code": "TrapWasmFault",
+        "turns_run": 1, "max_fuel_used": 100, "fuel_limit": 1000000000u64,
+        "peak_memory_bytes": 65536, "memory_limit_bytes": 33554432,
+        "max_stdout_bytes": 0, "stdout_limit_bytes": 524288,
+        "compiled_size_bytes": 4096, "validated_at": "2026-12-26 00:00:00"
+    });
+    let _ = send_raw(
+        &app,
+        "POST",
+        &format!("/api/arena/internal/v1/jobs/{}/validation", j1_id),
+        Some(TEST_WORKER_SECRET),
+        Some("application/json"),
+        &[("x-arena-lease-token", &j1_lease)],
+        json!({ "outcome": "rejected", "reject_code": "SmokeTestFault", "report": report })
+            .to_string()
+            .into_bytes(),
+    )
+    .await;
+
+    // Upload v2 against rejected v1 -> while pending_validation, neither allows new version.
+    let (st2, v2) = send_raw(
+        &app,
+        "POST",
+        &format!("/api/arena/v1/bots/{}/versions", v1_id),
+        Some(&tok),
+        Some("application/wasm"),
+        &[],
+        minimal_wasm_bytes(2),
+    )
+    .await;
+    assert_eq!(st2, StatusCode::ACCEPTED);
+    let v2_id = v2["id"].as_i64().unwrap();
+    let (_, list_pend) = send_json(&app, "GET", "/api/arena/v1/bots?include_retired=false", Some(&tok), None).await;
+    for b in list_pend["bots"].as_array().unwrap() {
+        assert_eq!(b["can_upload_version"], false, "pending lineage must block uploads: {}", b);
+    }
+
+    // Retire v2 while pending -> v1 (rejected) is NOT latest, v2 (retired, hidden by default) IS latest!
+    let (st_ret, _) = send_json(&app, "POST", &format!("/api/arena/v1/bots/{}/retire", v2_id), Some(&tok), None).await;
+    assert_eq!(st_ret, StatusCode::OK);
+
+    let (_, list_no_ret) = send_json(&app, "GET", "/api/arena/v1/bots?include_retired=false", Some(&tok), None).await;
+    let bots_no_ret = list_no_ret["bots"].as_array().unwrap();
+    assert_eq!(bots_no_ret.len(), 1);
+    assert_eq!(bots_no_ret[0]["id"], v1_id);
+    assert_eq!(bots_no_ret[0]["can_upload_version"], false);
+
+    let (_, list_with_ret) = send_json(&app, "GET", "/api/arena/v1/bots?include_retired=true", Some(&tok), None).await;
+    let bots_with_ret = list_with_ret["bots"].as_array().unwrap();
+    let r_v1 = bots_with_ret.iter().find(|b| b["id"] == v1_id).unwrap();
+    let r_v2 = bots_with_ret.iter().find(|b| b["id"] == v2_id).unwrap();
+    assert_eq!(r_v1["can_upload_version"], false);
+    assert_eq!(r_v2["can_upload_version"], true);
+}

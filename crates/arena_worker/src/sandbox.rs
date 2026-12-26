@@ -9,6 +9,7 @@ use arena_core::{
     RejectCode, WorkerLimits, MAX_WASM_ARTIFACT_BYTES, WASM_MAGIC_V1,
 };
 use sim_core::state::EmpireOrders;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,9 +19,10 @@ use std::time::{Duration, Instant};
 use wasmtime::{Config, Engine, ExternType, Linker, Module, Store, Trap};
 
 const EPOCH_TICK_MS: u64 = 50;
-const MAX_WASM_MEMORY_PAGES: u64 = 512; // 32 MiB / 64 KiB
+const WASM_PAGE_BYTES: u64 = 65_536;
 const MAX_WASM_TABLES: usize = 1;
 const MAX_WASM_TABLE_ELEMS: u64 = 10_000;
+const MAX_COMPILE_LIMITS_JSON_BYTES: u64 = 16 * 1024;
 const RLIMIT_AS_HEADROOM_BYTES: u64 = 256 * 1024 * 1024;
 
 pub fn build_engine_config(limits: &WorkerLimits) -> Config {
@@ -109,7 +111,17 @@ impl Drop for SandboxEngine {
 }
 
 /// Validates module imports, exports, memory, and table bounds before serialization.
+#[allow(dead_code)]
 pub fn validate_module_contract(module: &Module) -> Result<(), RejectCode> {
+    validate_module_contract_with_memory_bytes(module, WorkerLimits::default().memory_bytes)
+}
+
+/// Validates module imports, exports, memory (against `memory_bytes`), and table bounds.
+pub fn validate_module_contract_with_memory_bytes(
+    module: &Module,
+    memory_bytes: usize,
+) -> Result<(), RejectCode> {
+    let max_pages = (memory_bytes as u64) / WASM_PAGE_BYTES;
     for imp in module.imports() {
         if imp.module() != "wasi_snapshot_preview1" || !ALLOWED_WASI_IMPORTS.contains(&imp.name()) {
             return Err(RejectCode::UnsupportedImport);
@@ -133,7 +145,7 @@ pub fn validate_module_contract(module: &Module) -> Result<(), RejectCode> {
         match exp.ty() {
             ExternType::Memory(mty) => {
                 mem_count += 1;
-                if mem_count > 1 || mty.minimum() > MAX_WASM_MEMORY_PAGES {
+                if mem_count > 1 || mty.minimum() > max_pages {
                     return Err(RejectCode::WasmInvalid);
                 }
             }
@@ -184,10 +196,19 @@ fn read_leb_u32(bytes: &[u8], pos: &mut usize) -> Option<u32> {
     None
 }
 
+#[allow(dead_code)]
 pub fn validate_raw_wasm_limits(bytes: &[u8]) -> Result<(), RejectCode> {
+    validate_raw_wasm_limits_with_memory_bytes(bytes, WorkerLimits::default().memory_bytes)
+}
+
+pub fn validate_raw_wasm_limits_with_memory_bytes(
+    bytes: &[u8],
+    memory_bytes: usize,
+) -> Result<(), RejectCode> {
     if bytes.len() < WASM_MAGIC_V1.len() || bytes[..WASM_MAGIC_V1.len()] != WASM_MAGIC_V1 {
         return Err(RejectCode::WasmInvalid);
     }
+    let max_pages = (memory_bytes as u64) / WASM_PAGE_BYTES;
     let mut pos = WASM_MAGIC_V1.len();
     let mut table_count = 0u64;
     let mut mem_count = 0u64;
@@ -229,13 +250,17 @@ pub fn validate_raw_wasm_limits(bytes: &[u8]) -> Result<(), RejectCode> {
                 let count = read_leb_u32(bytes, &mut p).ok_or(RejectCode::WasmInvalid)?;
                 mem_count = mem_count.saturating_add(u64::from(count));
                 if mem_count > 1 {
-                    return Err(RejectCode::WasmInvalid);
+                    return Err(RejectCode::UnsupportedFeature);
                 }
                 for _ in 0..count {
                     let flags = *bytes.get(p).ok_or(RejectCode::WasmInvalid)?;
                     p += 1;
+                    if (flags & 0x02) != 0 || (flags & 0x04) != 0 {
+                        // shared (threads) or memory64
+                        return Err(RejectCode::UnsupportedFeature);
+                    }
                     let min = read_leb_u32(bytes, &mut p).ok_or(RejectCode::WasmInvalid)?;
-                    if u64::from(min) > MAX_WASM_MEMORY_PAGES {
+                    if u64::from(min) > max_pages {
                         return Err(RejectCode::WasmInvalid);
                     }
                     if (flags & 0x01) != 0 {
@@ -251,9 +276,25 @@ pub fn validate_raw_wasm_limits(bytes: &[u8]) -> Result<(), RejectCode> {
 }
 
 /// Entrypoint for `--compile-only <in.wasm> <out.cwasm>`.
+/// Accepts optional JSON `WorkerLimits` on stdin (bounded to 16 KiB).
 /// Runs inside a resource-limited child process; prints `OK:<compiled_bytes>` or `ERR:<RejectCode>`.
 pub fn run_compile_only_cli(wasm_path: &Path, cwasm_path: &Path) -> i32 {
-    let limits = WorkerLimits::default();
+    let mut stdin_buf = Vec::new();
+    let _ = std::io::stdin()
+        .take(MAX_COMPILE_LIMITS_JSON_BYTES)
+        .read_to_end(&mut stdin_buf);
+    let limits = if stdin_buf.iter().all(|b| b.is_ascii_whitespace()) {
+        WorkerLimits::default()
+    } else {
+        match serde_json::from_slice::<WorkerLimits>(&stdin_buf) {
+            Ok(l) => l,
+            Err(_) => {
+                println!("ERR:WorkerError");
+                return 3;
+            }
+        }
+    };
+
     let rlim = libc::rlimit {
         rlim_cur: limits.compile_memory_bytes.saturating_add(RLIMIT_AS_HEADROOM_BYTES),
         rlim_max: limits.compile_memory_bytes.saturating_add(RLIMIT_AS_HEADROOM_BYTES),
@@ -276,6 +317,10 @@ pub fn run_compile_only_cli(wasm_path: &Path, cwasm_path: &Path) -> i32 {
         println!("ERR:WasmInvalid");
         return 2;
     }
+    if let Err(code) = validate_raw_wasm_limits_with_memory_bytes(&bytes, limits.memory_bytes) {
+        println!("ERR:{:?}", code);
+        return 2;
+    }
 
     let cfg = build_engine_config(&limits);
     let engine = match Engine::new(&cfg) {
@@ -293,11 +338,7 @@ pub fn run_compile_only_cli(wasm_path: &Path, cwasm_path: &Path) -> i32 {
             return 2;
         }
     };
-    if let Err(code) = validate_module_contract(&module) {
-        println!("ERR:{:?}", code);
-        return 2;
-    }
-    if let Err(code) = validate_raw_wasm_limits(&bytes) {
+    if let Err(code) = validate_module_contract_with_memory_bytes(&module, limits.memory_bytes) {
         println!("ERR:{:?}", code);
         return 2;
     }
@@ -345,23 +386,29 @@ fn parse_reject_code(raw: &str) -> RejectCode {
     }
 }
 
-/// Spawns `self --compile-only` under strict wall-clock, cancellation, and RSS monitoring.
-pub fn compile_in_subprocess(
+/// Spawns `exe --compile-only` under strict wall-clock, cancellation, and RSS monitoring,
+/// passing `limits` as JSON on stdin so child compilation matches parent `Engine` configuration.
+pub fn compile_in_subprocess_with_exe(
+    exe: &Path,
     wasm_path: &Path,
     cwasm_path: &Path,
     limits: &WorkerLimits,
     cancelled: &AtomicBool,
 ) -> Result<u64, RejectCode> {
-    let exe = std::env::current_exe().map_err(|_| RejectCode::WorkerError)?;
+    let limits_json = serde_json::to_vec(limits).map_err(|_| RejectCode::WorkerError)?;
     let mut child = Command::new(exe)
         .arg("--compile-only")
         .arg(wasm_path)
         .arg(cwasm_path)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| RejectCode::WorkerError)?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(&limits_json);
+    }
 
     let pid = child.id();
     let deadline = Instant::now() + Duration::from_secs(limits.compile_timeout_secs);
@@ -407,6 +454,17 @@ pub fn compile_in_subprocess(
     Err(RejectCode::CompileOutOfMemory)
 }
 
+/// Spawns `self --compile-only` under strict wall-clock, cancellation, and RSS monitoring.
+pub fn compile_in_subprocess(
+    wasm_path: &Path,
+    cwasm_path: &Path,
+    limits: &WorkerLimits,
+    cancelled: &AtomicBool,
+) -> Result<u64, RejectCode> {
+    let exe = std::env::current_exe().map_err(|_| RejectCode::WorkerError)?;
+    compile_in_subprocess_with_exe(&exe, wasm_path, cwasm_path, limits, cancelled)
+}
+
 #[derive(Debug)]
 pub struct TurnExecOk {
     pub orders: EmpireOrders,
@@ -436,19 +494,22 @@ fn map_wasmtime_error(err: &wasmtime::Error, host: &WasiHostState, cancelled: bo
             return BotFaultCode::ExitNonZero;
         }
     }
+    if let Some(trap) = err.downcast_ref::<Trap>() {
+        match trap {
+            Trap::OutOfFuel => return BotFaultCode::TrapOutOfFuel,
+            Trap::Interrupt => {
+                let _ = cancelled;
+                return BotFaultCode::Timeout;
+            }
+            Trap::StackOverflow => return BotFaultCode::TrapStackOverflow,
+            _ => {}
+        }
+    }
     if host.limits.memory_limit_hit {
         return BotFaultCode::TrapOutOfMemory;
     }
-    if let Some(trap) = err.downcast_ref::<Trap>() {
-        return match trap {
-            Trap::OutOfFuel => BotFaultCode::TrapOutOfFuel,
-            Trap::Interrupt => {
-                let _ = cancelled;
-                BotFaultCode::Timeout
-            }
-            Trap::StackOverflow => BotFaultCode::TrapStackOverflow,
-            _ => BotFaultCode::TrapWasmFault,
-        };
+    if err.downcast_ref::<Trap>().is_some() {
+        return BotFaultCode::TrapWasmFault;
     }
     let msg = err.to_string().to_ascii_lowercase();
     if msg.contains("memory") && (msg.contains("limit") || msg.contains("grow")) {

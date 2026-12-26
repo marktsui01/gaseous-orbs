@@ -24,6 +24,8 @@ const MAX_TABLE_ELEMENTS: usize = 10_000;
 const MAX_INSTANCES: usize = 1;
 const MAX_MEMORIES: usize = 1;
 const CLOCK_RESOLUTION_NS: u64 = 1_000_000;
+pub const MAX_STDERR_BYTES_PER_TURN: usize = 64 * 1024;
+const MIN_HOST_CALL_FUEL: u64 = 16;
 
 /// Strict whitelist of allowed `wasi_snapshot_preview1` imports.
 pub const ALLOWED_WASI_IMPORTS: &[&str] = &[
@@ -159,6 +161,7 @@ pub struct WasiHostState {
     pub stdout_overflow: bool,
     pub exit_code: Option<u32>,
     stderr_passthrough: bool,
+    stderr_bytes_written: usize,
     rng: ChaCha8Rng,
     pub limits: SandboxLimits,
 }
@@ -185,10 +188,22 @@ impl WasiHostState {
             stdout_overflow: false,
             exit_code: None,
             stderr_passthrough,
+            stderr_bytes_written: 0,
             rng: ChaCha8Rng::from_seed(seed),
             limits: SandboxLimits::new(memory_limit),
         }
     }
+}
+
+fn consume_host_fuel(caller: &mut Caller<'_, WasiHostState>, cost: u64) -> WasmResult<()> {
+    if let Ok(rem) = caller.get_fuel() {
+        if rem < cost {
+            let _ = caller.set_fuel(0);
+            return Err(Error::new(wasmtime::Trap::OutOfFuel));
+        }
+        let _ = caller.set_fuel(rem - cost);
+    }
+    Ok(())
 }
 
 fn get_memory(caller: &mut Caller<'_, WasiHostState>) -> Option<Memory> {
@@ -351,24 +366,29 @@ pub fn register_wasi_preview1(linker: &mut Linker<WasiHostState>) -> WasmResult<
     )?;
     linker.func_wrap(m, "sched_yield", || -> i32 { ERRNO_SUCCESS })?;
 
-    // Single per-turn HMAC-seeded ChaCha8Rng stream.
+    // Single per-turn HMAC-seeded ChaCha8Rng stream with proportional fuel accounting.
     linker.func_wrap(
         m,
         "random_get",
-        |mut caller: Caller<'_, WasiHostState>, buf_ptr: u32, buf_len: u32| -> i32 {
+        |mut caller: Caller<'_, WasiHostState>, buf_ptr: u32, buf_len: u32| -> WasmResult<i32> {
             let Some(mem) = get_memory(&mut caller) else {
-                return ERRNO_FAULT;
+                consume_host_fuel(&mut caller, MIN_HOST_CALL_FUEL)?;
+                return Ok(ERRNO_FAULT);
             };
             let start = buf_ptr as usize;
             let Some(end) = start.checked_add(buf_len as usize) else {
-                return ERRNO_FAULT;
+                consume_host_fuel(&mut caller, MIN_HOST_CALL_FUEL)?;
+                return Ok(ERRNO_FAULT);
             };
-            let (data, host) = mem.data_and_store_mut(&mut caller);
-            if end > data.len() {
-                return ERRNO_FAULT;
+            if end > mem.data(&caller).len() {
+                consume_host_fuel(&mut caller, MIN_HOST_CALL_FUEL)?;
+                return Ok(ERRNO_FAULT);
             }
+            let cost = (buf_len as u64).saturating_mul(2).max(MIN_HOST_CALL_FUEL);
+            consume_host_fuel(&mut caller, cost)?;
+            let (data, host) = mem.data_and_store_mut(&mut caller);
             host.rng.fill_bytes(&mut data[start..end]);
-            ERRNO_SUCCESS
+            Ok(ERRNO_SUCCESS)
         },
     )?;
 
@@ -456,10 +476,20 @@ pub fn register_wasi_preview1(linker: &mut Linker<WasiHostState>) -> WasmResult<
                     total += len;
                 }
             } else {
+                let total_len: usize = iovs.iter().fold(0usize, |acc, &(_, len)| acc.saturating_add(len));
+                let cost = (total_len as u64)
+                    .saturating_add(iovs.len() as u64)
+                    .max(MIN_HOST_CALL_FUEL);
+                consume_host_fuel(&mut caller, cost)?;
                 let (data, host) = mem.data_and_store_mut(&mut caller);
                 for (ptr, len) in iovs {
                     if host.stderr_passthrough {
-                        let _ = std::io::stderr().write_all(&data[ptr..ptr + len]);
+                        let rem = MAX_STDERR_BYTES_PER_TURN.saturating_sub(host.stderr_bytes_written);
+                        let take = len.min(rem);
+                        if take > 0 {
+                            let _ = std::io::stderr().write_all(&data[ptr..ptr + take]);
+                            host.stderr_bytes_written = host.stderr_bytes_written.saturating_add(take);
+                        }
                     }
                     total += len;
                 }

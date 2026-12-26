@@ -175,6 +175,9 @@ fn main() {
                     }
                 }
             }
+            if processed >= max_jobs && !once {
+                eprintln!("Batch cap ({}) reached; exiting cleanly.", max_jobs);
+            }
         }
         _ => {
             print_usage();

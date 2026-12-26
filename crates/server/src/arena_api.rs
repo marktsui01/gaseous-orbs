@@ -1,27 +1,29 @@
 use crate::api::{
-    build_spectator_state_response, parse_pov_empire, AppState, HistoryResponse, ScoreEmpireInfo,
-    ScoreHistoryResponse, ScoreTurnPoint, TurnReplaysResponse, VictoryState,
+    build_spectator_state_response, parse_pov_empire, AppState, CampaignWarTotals, HistoryResponse,
+    ScoreEmpireInfo, ScoreHistoryResponse, ScoreTurnPoint, TurnReplaysResponse, TurningPointBattle,
+    VictoryState,
 };
 use crate::arena_db::{
     ArenaBotRow, ArenaCheckpoint, ArenaDb, ArenaGameRow, ArenaLineageEntry, ArenaSeriesSummaryRow,
     NewSeriesGameSeed, NewSeriesSpec, WasmUploadParams, WorkerDbError,
 };
 use crate::auth::{extract_bearer_token, hash_token, UserInfo};
-use crate::db::{SeatInfo, StoredGame, TimelineState, TurnNodeMeta};
+use crate::db::{SeatInfo, StoredGame, TimelineState, TurnBattleSiteMeta, TurnBattleSummary, TurnNodeMeta};
 use arena_core::{
     collect_full_chunks, compress_bytes_zstd, compress_turn_chunk, compress_universe,
     compute_house_ai_orders, constant_time_eq, count_empire_planets,
     decompress_bytes_zstd_bounded, decompress_turn_chunk, decompress_universe,
     evaluate_arena_game_over, parse_stock_prt, prt_code, sha256_hex, spawn_arena_universe,
-    tier_pair_specs, validate_bot_state, validate_orders_strings, validate_single_line_str,
-    ArenaScorePoint, ArenaTurnRecord, BotCategory, BotTurnRequest, FailJobRequest,
-    GameResultSummary, GauntletTier, HeartbeatResponse, SeatSpawnSpec, SubmitGameResultRequest,
-    SubmitValidationRequest, ARENA_PROTOCOL_VERSION, DEFAULT_MAX_ARENA_TURNS,
-    DEFAULT_TIME_BUDGET_MS, MAX_WASM_ARTIFACT_BYTES, WASM_MAGIC_V1,
+    summarize_arena_replays, tier_pair_specs, validate_bot_state, validate_orders_strings,
+    validate_single_line_str, ArenaBattleSiteSummary, ArenaScorePoint, ArenaTurnBattleSummary,
+    ArenaTurnRecord, BotCategory, BotTurnRequest, FailJobRequest, GameResultSummary, GauntletTier,
+    HeartbeatResponse, SeatSpawnSpec, SubmitGameResultRequest, SubmitValidationRequest,
+    ARENA_PROTOCOL_VERSION, DEFAULT_MAX_ARENA_TURNS, DEFAULT_TIME_BUDGET_MS,
+    MAX_WASM_ARTIFACT_BYTES, WASM_MAGIC_V1, ZSTD_FRAME_MAGIC,
 };
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
+use axum::http::header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -54,6 +56,11 @@ const DEFAULT_MAX_WASM_STORAGE_MB: u64 = 128;
 const DEFAULT_MAX_DAILY_WORKER_JOBS: i64 = 200;
 const MAX_ARENA_STEP_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_WORKER_CHUNK_BODY_BYTES: usize = 8 * 1024 * 1024;
+const MAX_WORKER_RESULT_BODY_BYTES: usize = 4 * 1024 * 1024;
+const MAX_WORKER_SMALL_JSON_BYTES: usize = 64 * 1024;
+const LEASE_SWEEP_INTERVAL_SECS: u64 = 60;
+const LEASE_SWEEP_OPPORTUNISTIC_THROTTLE_SECS: u64 = 30;
+const BODY_READ_TIMEOUT_SECS: u64 = 30;
 const FLY_WAKE_FAILURE_BACKOFF_SECS: u64 = 5;
 const FLY_WAKE_TIMEOUT_SECS: u64 = 10;
 
@@ -436,6 +443,7 @@ pub struct ArenaRunManager {
     fly_wake: Option<FlyWakeConfig>,
     fly_agent: Option<ureq::Agent>,
     wake_state: Arc<Mutex<WakeState>>,
+    last_lease_sweep: Mutex<Option<Instant>>,
 }
 
 impl ArenaRunManager {
@@ -541,7 +549,61 @@ impl ArenaRunManager {
             fly_wake,
             fly_agent,
             wake_state: Arc::new(Mutex::new(WakeState::default())),
+            last_lease_sweep: Mutex::new(None),
         }
+    }
+
+    /// Sweeps expired worker leases and wakes the worker if any `pending` jobs exist.
+    pub async fn sweep_expired_leases_and_wake(&self, force: bool) {
+        if self.worker_secret.is_none() {
+            return;
+        }
+        let now = Instant::now();
+        {
+            let mut last = self.last_lease_sweep.lock().unwrap_or_else(|e| e.into_inner());
+            if !force {
+                if let Some(prev) = *last {
+                    if now.duration_since(prev)
+                        < Duration::from_secs(LEASE_SWEEP_OPPORTUNISTIC_THROTTLE_SECS)
+                    {
+                        return;
+                    }
+                }
+            }
+            *last = Some(now);
+        }
+        let db = self.db.clone();
+        match tokio::task::spawn_blocking(move || db.sweep_expired_leases_and_has_pending()).await {
+            Ok(Ok(true)) => self.maybe_wake_worker(),
+            Ok(Ok(false)) => {}
+            Ok(Err(e)) => eprintln!("Arena expired lease sweep failed: {}", e),
+            Err(e) => eprintln!("Arena expired lease sweep join failed: {}", e),
+        }
+    }
+
+    /// Spawns a weak-referenced startup + 60 s background timer sweeping expired worker leases.
+    pub fn start_background_sweeper(self: &Arc<Self>) {
+        if self.worker_secret.is_none() {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let weak = Arc::downgrade(self);
+        handle.spawn(async move {
+            if let Some(mgr) = weak.upgrade() {
+                mgr.sweep_expired_leases_and_wake(true).await;
+            } else {
+                return;
+            }
+            loop {
+                tokio::time::sleep(Duration::from_secs(LEASE_SWEEP_INTERVAL_SECS)).await;
+                let Some(mgr) = weak.upgrade() else {
+                    break;
+                };
+                mgr.sweep_expired_leases_and_wake(true).await;
+            }
+        });
     }
 
     /// Best-effort debounced Fly Machines wake call (30 s after success, 5 s backoff after failure).
@@ -896,6 +958,208 @@ fn flush_chunks_sync(
     Ok(())
 }
 
+fn compute_battle_summaries_from_chunks_sync(
+    db: &ArenaDb,
+    series_id: i64,
+    game_index: usize,
+) -> Result<Vec<ArenaTurnBattleSummary>, String> {
+    let chunk_indices = db.list_battle_chunk_indices(series_id, game_index)?;
+    let mut out = Vec::new();
+    for ci in chunk_indices {
+        let Some(blob) = db.load_turn_chunk_blob_by_index(series_id, game_index, ci)? else {
+            continue;
+        };
+        let chunk = decompress_turn_chunk(&blob)?;
+        for rec in chunk {
+            if !rec.replays.is_empty() {
+                out.push(ArenaTurnBattleSummary {
+                    year: rec.year,
+                    battles: summarize_arena_replays(&rec.replays),
+                });
+            }
+        }
+    }
+    out.sort_by_key(|s| s.year);
+    out.dedup_by_key(|s| s.year);
+    if db.has_any_turn_chunks(series_id, game_index)? {
+        db.save_game_battle_summaries(series_id, game_index, &out)?;
+    }
+    Ok(out)
+}
+
+async fn load_or_compute_arena_battle_summaries(
+    state: &AppState,
+    series_id: i64,
+    game_index: usize,
+) -> Result<Vec<ArenaTurnBattleSummary>, ArenaApiError> {
+    let db = state.arena.db.clone();
+    if let Some(cached) = tokio::task::spawn_blocking(move || db.load_game_battle_summaries(series_id, game_index))
+        .await
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", format!("Worker join: {}", e)))?
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?
+    {
+        return Ok(cached);
+    }
+    let _permit = state
+        .arena
+        .decode_semaphore
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| {
+            ArenaApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL",
+                "Decode semaphore closed",
+            )
+        })?;
+    let db_recheck = state.arena.db.clone();
+    if let Some(cached) = tokio::task::spawn_blocking(move || db_recheck.load_game_battle_summaries(series_id, game_index))
+        .await
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", format!("Worker join: {}", e)))?
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?
+    {
+        return Ok(cached);
+    }
+    let db = state.arena.db.clone();
+    tokio::task::spawn_blocking(move || compute_battle_summaries_from_chunks_sync(&db, series_id, game_index))
+        .await
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", format!("Worker join: {}", e)))?
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))
+}
+
+fn project_arena_turn_battles(
+    sites: &[ArenaBattleSiteSummary],
+    friendly_eid: EmpireId,
+) -> TurnBattleSummary {
+    let f_is_1 = friendly_eid == 1;
+    let mut summary = TurnBattleSummary::default();
+    for s in sites {
+        let (init_f, init_e, loss_f, loss_e, kt_f, kt_e, sb_f, sb_e) = if f_is_1 {
+            (
+                s.emp1_initial_ships,
+                s.emp2_initial_ships,
+                s.emp1_ships_lost,
+                s.emp2_ships_lost,
+                s.emp1_kt_lost,
+                s.emp2_kt_lost,
+                s.emp1_starbase_lost,
+                s.emp2_starbase_lost,
+            )
+        } else {
+            (
+                s.emp2_initial_ships,
+                s.emp1_initial_ships,
+                s.emp2_ships_lost,
+                s.emp1_ships_lost,
+                s.emp2_kt_lost,
+                s.emp1_kt_lost,
+                s.emp2_starbase_lost,
+                s.emp1_starbase_lost,
+            )
+        };
+        summary.battle_count = summary.battle_count.saturating_add(1);
+        summary.friendly_ships_lost = summary.friendly_ships_lost.saturating_add(loss_f);
+        summary.enemy_ships_lost = summary.enemy_ships_lost.saturating_add(loss_e);
+        summary.friendly_kt_lost = summary.friendly_kt_lost.saturating_add(kt_f);
+        summary.enemy_kt_lost = summary.enemy_kt_lost.saturating_add(kt_e);
+        summary.battles.push(TurnBattleSiteMeta {
+            replay_index: s.replay_index,
+            location_label: s.location_label.clone(),
+            winner_empire: s.winner_empire,
+            initial_friendly_ships: init_f,
+            initial_enemy_ships: init_e,
+            friendly_ships_lost: loss_f,
+            enemy_ships_lost: loss_e,
+            friendly_kt_lost: kt_f,
+            enemy_kt_lost: kt_e,
+            friendly_starbase_lost: sb_f,
+            enemy_starbase_lost: sb_e,
+        });
+    }
+    summary
+}
+
+fn require_json_content_type(headers: &HeaderMap) -> Result<(), ArenaApiError> {
+    let ct = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| {
+            ArenaApiError::new(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "VALIDATION",
+                "Content-Type must be application/json",
+            )
+        })?;
+    let base = ct.split(';').next().unwrap_or("").trim();
+    if !base.eq_ignore_ascii_case("application/json") {
+        return Err(ArenaApiError::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "VALIDATION",
+            "Content-Type must be application/json",
+        ));
+    }
+    Ok(())
+}
+
+fn check_content_length_bound(
+    headers: &HeaderMap,
+    max_bytes: usize,
+    label: &str,
+) -> Result<(), ArenaApiError> {
+    if let Some(cl_raw) = headers.get(CONTENT_LENGTH) {
+        if let Ok(cl_str) = cl_raw.to_str() {
+            if let Ok(cl) = cl_str.trim().parse::<u64>() {
+                if cl > max_bytes as u64 {
+                    return Err(ArenaApiError::new(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "PAYLOAD_TOO_LARGE",
+                        format!("{} exceeds {} byte limit", label, max_bytes),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn read_body_bounded(
+    headers: &HeaderMap,
+    body: Body,
+    max_bytes: usize,
+    label: &str,
+) -> Result<Bytes, ArenaApiError> {
+    check_content_length_bound(headers, max_bytes, label)?;
+    let read_res = tokio::time::timeout(
+        Duration::from_secs(BODY_READ_TIMEOUT_SECS),
+        axum::body::to_bytes(body, max_bytes),
+    )
+    .await
+    .map_err(|_| {
+        ArenaApiError::new(
+            StatusCode::REQUEST_TIMEOUT,
+            "REQUEST_TIMEOUT",
+            format!("{} read timed out after {}s", label, BODY_READ_TIMEOUT_SECS),
+        )
+    })?;
+    read_res.map_err(|e| {
+        let msg = e.to_string().to_ascii_lowercase();
+        if msg.contains("length") || msg.contains("limit") {
+            ArenaApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "PAYLOAD_TOO_LARGE",
+                format!("{} exceeds {} byte limit", label, max_bytes),
+            )
+        } else {
+            ArenaApiError::new(
+                StatusCode::BAD_REQUEST,
+                "VALIDATION",
+                format!("Failed to read request body: {}", e),
+            )
+        }
+    })
+}
+
 fn arena_game_to_stored(
     series_id: i64,
     bot_name: &str,
@@ -1036,7 +1300,7 @@ pub fn arena_router() -> Router<AppState> {
         )
         .route(
             "/api/arena/internal/v1/jobs/:job_id/games/:game_index/result",
-            post(worker_submit_game_result),
+            post(worker_submit_game_result).layer(DefaultBodyLimit::max(MAX_WORKER_RESULT_BODY_BYTES)),
         )
         .route(
             "/api/arena/internal/v1/jobs/:job_id/complete",
@@ -1067,6 +1331,7 @@ async fn list_my_bots(
     Query(query): Query<MyBotsQuery>,
 ) -> Result<Json<MyBotsResponse>, ArenaApiError> {
     let user = require_user(&state, &headers)?;
+    state.arena.sweep_expired_leases_and_wake(false).await;
     let bots = state
         .arena
         .db
@@ -1103,7 +1368,7 @@ struct UpsertBotRequest {
 async fn upsert_bot(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(req): Json<UpsertBotRequest>,
+    body: Body,
 ) -> Result<(StatusCode, Json<ArenaBotRow>), ArenaApiError> {
     let user = require_user(&state, &headers)?;
     if !state.arena.check_rate_limit(user.id) {
@@ -1113,6 +1378,16 @@ async fn upsert_bot(
             "Arena rate limit exceeded",
         ));
     }
+    require_json_content_type(&headers)?;
+    let bytes = read_body_bounded(&headers, body, MAX_WORKER_SMALL_JSON_BYTES, "Bot payload").await?;
+    let req: UpsertBotRequest = serde_json::from_slice(&bytes).map_err(|e| {
+        ArenaApiError::new(
+            StatusCode::BAD_REQUEST,
+            "VALIDATION",
+            format!("Invalid bot JSON payload: {}", e),
+        )
+    })?;
+    drop(bytes);
     let clean_name = validate_single_line_str(&req.name, "Bot name", false, MAX_BOT_NAME_CHARS)
         .map_err(|e| ArenaApiError::new(StatusCode::BAD_REQUEST, "VALIDATION", e))?;
     if clean_name.chars().count() < 2 {
@@ -1204,10 +1479,7 @@ async fn upsert_bot(
     ))
 }
 
-fn check_wasm_upload_headers_and_bytes(
-    headers: &HeaderMap,
-    body: &[u8],
-) -> Result<Option<String>, ArenaApiError> {
+fn check_wasm_upload_headers(headers: &HeaderMap) -> Result<Option<String>, ArenaApiError> {
     let ct = headers
         .get(CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -1224,20 +1496,6 @@ fn check_wasm_upload_headers_and_bytes(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "VALIDATION",
             "Content-Type must be application/wasm",
-        ));
-    }
-    if body.len() > MAX_WASM_ARTIFACT_BYTES {
-        return Err(ArenaApiError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "PAYLOAD_TOO_LARGE",
-            "WASM upload exceeds 4 MiB limit",
-        ));
-    }
-    if body.len() < WASM_MAGIC_V1.len() || body[..WASM_MAGIC_V1.len()] != WASM_MAGIC_V1 {
-        return Err(ArenaApiError::new(
-            StatusCode::BAD_REQUEST,
-            "NOT_WASM",
-            "Upload does not start with valid WASM v1 magic bytes",
         ));
     }
     let idem_key = match headers.get("idempotency-key").and_then(|v| v.to_str().ok()) {
@@ -1260,6 +1518,24 @@ fn check_wasm_upload_headers_and_bytes(
         None => None,
     };
     Ok(idem_key)
+}
+
+fn check_wasm_magic(body: &[u8]) -> Result<(), ArenaApiError> {
+    if body.len() > MAX_WASM_ARTIFACT_BYTES {
+        return Err(ArenaApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "PAYLOAD_TOO_LARGE",
+            "WASM upload exceeds 4 MiB limit",
+        ));
+    }
+    if body.len() < WASM_MAGIC_V1.len() || body[..WASM_MAGIC_V1.len()] != WASM_MAGIC_V1 {
+        return Err(ArenaApiError::new(
+            StatusCode::BAD_REQUEST,
+            "NOT_WASM",
+            "Upload does not start with valid WASM v1 magic bytes",
+        ));
+    }
+    Ok(())
 }
 
 fn map_wasm_db_err(e: String) -> ArenaApiError {
@@ -1312,7 +1588,7 @@ async fn upload_wasm_bot(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<UploadWasmQuery>,
-    body: Bytes,
+    body: Body,
 ) -> Result<(StatusCode, Json<ArenaBotRow>), ArenaApiError> {
     let user = require_user(&state, &headers)?;
     if !state.arena.check_rate_limit(user.id) {
@@ -1322,7 +1598,7 @@ async fn upload_wasm_bot(
             "Arena rate limit exceeded",
         ));
     }
-    let idem_key = check_wasm_upload_headers_and_bytes(&headers, &body)?;
+    let idem_key = check_wasm_upload_headers(&headers)?;
     let clean_name = validate_single_line_str(&query.name, "Bot name", false, MAX_BOT_NAME_CHARS)
         .map_err(|e| ArenaApiError::new(StatusCode::BAD_REQUEST, "VALIDATION", e))?;
     if clean_name.chars().count() < 2 {
@@ -1350,6 +1626,7 @@ async fn upload_wasm_bot(
         _ => BotCategory::Algorithmic,
     };
 
+    check_content_length_bound(&headers, MAX_WASM_ARTIFACT_BYTES, "WASM upload")?;
     let _permit = state
         .arena
         .upload_semaphore
@@ -1363,23 +1640,21 @@ async fn upload_wasm_bot(
                 "Upload semaphore closed",
             )
         })?;
-    let raw_size_bytes = body.len() as u64;
-    let raw_vec = body.to_vec();
-    let (sha, blob_zst) = tokio::task::spawn_blocking(move || -> Result<(String, Vec<u8>), String> {
-        let sha = sha256_hex(&raw_vec);
-        let zst = compress_bytes_zstd(&raw_vec)?;
-        Ok((sha, zst))
-    })
-    .await
-    .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", format!("Compress join: {}", e)))?
-    .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
-
-    let bot = state
-        .arena
-        .db
-        .create_wasm_bot(&WasmUploadParams {
+    let bytes = read_body_bounded(&headers, body, MAX_WASM_ARTIFACT_BYTES, "WASM upload").await?;
+    check_wasm_magic(&bytes)?;
+    let raw_size_bytes = bytes.len() as u64;
+    let db = state.arena.db.clone();
+    let max_wasm_storage_bytes = state.arena.max_wasm_storage_bytes;
+    let max_daily_worker_jobs = state.arena.max_daily_worker_jobs;
+    let owner_username = user.username;
+    let bot = tokio::task::spawn_blocking(move || -> Result<ArenaBotRow, ArenaApiError> {
+        let sha = sha256_hex(&bytes);
+        let blob_zst = compress_bytes_zstd(&bytes)
+            .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
+        drop(bytes);
+        db.create_wasm_bot(&WasmUploadParams {
             user_id: user.id,
-            owner_username: &user.username,
+            owner_username: &owner_username,
             name: &clean_name,
             category,
             prt_code: prt_code(prt),
@@ -1387,10 +1662,13 @@ async fn upload_wasm_bot(
             raw_size_bytes,
             wasm_blob_zst: &blob_zst,
             idempotency_key: idem_key.as_deref(),
-            max_wasm_storage_bytes: state.arena.max_wasm_storage_bytes,
-            max_daily_worker_jobs: state.arena.max_daily_worker_jobs,
+            max_wasm_storage_bytes,
+            max_daily_worker_jobs,
         })
-        .map_err(map_wasm_db_err)?;
+        .map_err(map_wasm_db_err)
+    })
+    .await
+    .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", format!("Upload join: {}", e)))??;
 
     if bot.status == "pending_validation" {
         eprintln!(
@@ -1413,7 +1691,7 @@ async fn upload_wasm_version(
     headers: HeaderMap,
     Path(bot_id): Path<i64>,
     Query(query): Query<UploadWasmVersionQuery>,
-    body: Bytes,
+    body: Body,
 ) -> Result<(StatusCode, Json<ArenaBotRow>), ArenaApiError> {
     let user = require_user(&state, &headers)?;
     if !state.arena.check_rate_limit(user.id) {
@@ -1423,7 +1701,7 @@ async fn upload_wasm_version(
             "Arena rate limit exceeded",
         ));
     }
-    let idem_key = check_wasm_upload_headers_and_bytes(&headers, &body)?;
+    let idem_key = check_wasm_upload_headers(&headers)?;
     let prt_override = match query.prt.as_deref() {
         Some(raw) if !raw.trim().is_empty() => {
             let p = parse_stock_prt(raw).ok_or_else(|| {
@@ -1438,6 +1716,7 @@ async fn upload_wasm_version(
         _ => None,
     };
 
+    check_content_length_bound(&headers, MAX_WASM_ARTIFACT_BYTES, "WASM upload")?;
     let _permit = state
         .arena
         .upload_semaphore
@@ -1451,33 +1730,34 @@ async fn upload_wasm_version(
                 "Upload semaphore closed",
             )
         })?;
-    let raw_size_bytes = body.len() as u64;
-    let raw_vec = body.to_vec();
-    let (sha, blob_zst) = tokio::task::spawn_blocking(move || -> Result<(String, Vec<u8>), String> {
-        let sha = sha256_hex(&raw_vec);
-        let zst = compress_bytes_zstd(&raw_vec)?;
-        Ok((sha, zst))
-    })
-    .await
-    .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", format!("Compress join: {}", e)))?
-    .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
-
-    let bot = state
-        .arena
-        .db
-        .create_wasm_bot_version(
+    let bytes = read_body_bounded(&headers, body, MAX_WASM_ARTIFACT_BYTES, "WASM upload").await?;
+    check_wasm_magic(&bytes)?;
+    let raw_size_bytes = bytes.len() as u64;
+    let db = state.arena.db.clone();
+    let max_wasm_storage_bytes = state.arena.max_wasm_storage_bytes;
+    let max_daily_worker_jobs = state.arena.max_daily_worker_jobs;
+    let owner_username = user.username;
+    let bot = tokio::task::spawn_blocking(move || -> Result<ArenaBotRow, ArenaApiError> {
+        let sha = sha256_hex(&bytes);
+        let blob_zst = compress_bytes_zstd(&bytes)
+            .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
+        drop(bytes);
+        db.create_wasm_bot_version(
             bot_id,
             user.id,
-            &user.username,
+            &owner_username,
             prt_override,
             &sha,
             raw_size_bytes,
             &blob_zst,
             idem_key.as_deref(),
-            state.arena.max_wasm_storage_bytes,
-            state.arena.max_daily_worker_jobs,
+            max_wasm_storage_bytes,
+            max_daily_worker_jobs,
         )
-        .map_err(map_wasm_db_err)?;
+        .map_err(map_wasm_db_err)
+    })
+    .await
+    .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", format!("Upload join: {}", e)))??;
 
     if bot.status == "pending_validation" {
         eprintln!(
@@ -1603,12 +1883,26 @@ async fn get_leaderboard(
         .kind
         .as_deref()
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
-    let bots = state
-        .arena
-        .db
-        .list_leaderboard(division, tier, prt, cat, kind)
-        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
-    let replay_storage_bytes = state.arena.db.total_chunk_bytes().unwrap_or(0);
+    let division_s = division.to_string();
+    let tier_o = tier.map(str::to_string);
+    let prt_o = prt.map(str::to_string);
+    let cat_o = cat.map(str::to_string);
+    let kind_o = kind.map(str::to_string);
+    let db = state.arena.db.clone();
+    let (bots, replay_storage_bytes) = tokio::task::spawn_blocking(move || -> Result<_, String> {
+        let bots = db.list_leaderboard(
+            &division_s,
+            tier_o.as_deref(),
+            prt_o.as_deref(),
+            cat_o.as_deref(),
+            kind_o.as_deref(),
+        )?;
+        let replay_storage_bytes = db.total_chunk_bytes().unwrap_or(0);
+        Ok((bots, replay_storage_bytes))
+    })
+    .await
+    .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", format!("Leaderboard join: {}", e)))?
+    .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
     Ok(Json(LeaderboardResponse {
         division: division.to_string(),
         bots,
@@ -1654,7 +1948,7 @@ struct StartWorkerRunResponse {
 async fn start_run(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(req): Json<StartRunRequest>,
+    body: Body,
 ) -> Result<Response, ArenaApiError> {
     let user = require_user(&state, &headers)?;
     if !state.arena.check_rate_limit(user.id) {
@@ -1664,6 +1958,16 @@ async fn start_run(
             "Arena rate limit exceeded",
         ));
     }
+    require_json_content_type(&headers)?;
+    let bytes = read_body_bounded(&headers, body, MAX_WORKER_SMALL_JSON_BYTES, "Start run body").await?;
+    let req: StartRunRequest = serde_json::from_slice(&bytes).map_err(|e| {
+        ArenaApiError::new(
+            StatusCode::BAD_REQUEST,
+            "VALIDATION",
+            format!("Invalid start run JSON payload: {}", e),
+        )
+    })?;
+    drop(bytes);
     let bot = state
         .arena
         .db
@@ -2137,7 +2441,7 @@ async fn step_run(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(series_id): Path<i64>,
-    Json(req): Json<StepRunRequest>,
+    body: Body,
 ) -> Result<Json<StepRunResponse>, ArenaApiError> {
     let user = require_user(&state, &headers)?;
     if !state.arena.check_rate_limit(user.id) {
@@ -2147,13 +2451,6 @@ async fn step_run(
             "Arena rate limit exceeded (sustained 10 turns/sec, burst 20)",
         ));
     }
-    if !req.fault {
-        validate_bot_state(&req.bot_state)
-            .map_err(|e| ArenaApiError::new(StatusCode::BAD_REQUEST, "VALIDATION", e))?;
-        validate_orders_strings(&req.orders)
-            .map_err(|e| ArenaApiError::new(StatusCode::BAD_REQUEST, "VALIDATION", e))?;
-    }
-
     let pre = check_series_ownership(&state.arena.db, series_id, user.id)?;
     if pre.runner != "remote" || pre.status != "in_progress" {
         return Err(ArenaApiError::new(
@@ -2161,6 +2458,22 @@ async fn step_run(
             "SERIES_NOT_ACTIVE",
             format!("Arena series #{} is not an active interactive run", series_id),
         ));
+    }
+    require_json_content_type(&headers)?;
+    let bytes = read_body_bounded(&headers, body, MAX_ARENA_STEP_BODY_BYTES, "Step body").await?;
+    let req: StepRunRequest = serde_json::from_slice(&bytes).map_err(|e| {
+        ArenaApiError::new(
+            StatusCode::BAD_REQUEST,
+            "VALIDATION",
+            format!("Invalid step JSON payload: {}", e),
+        )
+    })?;
+    drop(bytes);
+    if !req.fault {
+        validate_bot_state(&req.bot_state)
+            .map_err(|e| ArenaApiError::new(StatusCode::BAD_REQUEST, "VALIDATION", e))?;
+        validate_orders_strings(&req.orders)
+            .map_err(|e| ArenaApiError::new(StatusCode::BAD_REQUEST, "VALIDATION", e))?;
     }
 
     let _guard = state.arena.lock_series(series_id).await;
@@ -2294,7 +2607,24 @@ async fn step_run(
         let (slices, _consumed) = collect_full_chunks(&next_pending, true);
         let cur_game_idx = run.game_index;
         let db_flush = state.arena.db.clone();
-        tokio::task::spawn_blocking(move || flush_chunks_sync(&db_flush, series_id, cur_game_idx, &slices))
+        let _decode_permit = state
+            .arena
+            .decode_semaphore
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| {
+                ArenaApiError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "INTERNAL",
+                    "Decode semaphore closed",
+                )
+            })?;
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            flush_chunks_sync(&db_flush, series_id, cur_game_idx, &slices)?;
+            let _ = compute_battle_summaries_from_chunks_sync(&db_flush, series_id, cur_game_idx)?;
+            Ok(())
+        })
             .await
             .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", format!("Flush join: {}", e)))?
             .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
@@ -2540,6 +2870,7 @@ async fn get_series_detail(
     State(state): State<AppState>,
     Path(series_id): Path<i64>,
 ) -> Result<Json<SeriesDetailResponse>, ArenaApiError> {
+    state.arena.sweep_expired_leases_and_wake(false).await;
     let series = state
         .arena
         .db
@@ -2670,13 +3001,23 @@ async fn get_arena_game_state(
 async fn get_arena_game_history(
     State(state): State<AppState>,
     Path((series_id, game_index)): Path<(i64, usize)>,
+    Query(query): Query<ArenaGameStateQuery>,
 ) -> Result<Json<HistoryResponse>, ArenaApiError> {
+    let pov_empire = parse_pov_empire(query.pov.as_deref(), query.empire_id)
+        .map_err(|e| ArenaApiError::new(e.0, "VALIDATION", e.1))?;
     let (_series, game) = ensure_replay_unlocked(&state.arena.db, series_id, game_index)?;
     let metas = state
         .arena
         .db
         .list_chunk_metas(series_id, game_index)
         .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
+    let summaries = load_or_compute_arena_battle_summaries(&state, series_id, game_index).await?;
+    let summary_by_year: BTreeMap<u32, &[ArenaBattleSiteSummary]> = summaries
+        .iter()
+        .map(|s| (s.year, s.battles.as_slice()))
+        .collect();
+    let friendly_eid = pov_empire.unwrap_or(game.bot_empire_id);
+
     let mut battle_years = std::collections::BTreeSet::new();
     let mut years = Vec::new();
     for m in metas {
@@ -2687,21 +3028,43 @@ async fn get_arena_game_history(
             years.push(y);
         }
     }
+    let created_at = game.completed_at.clone().unwrap_or_default();
     let nodes: Vec<TurnNodeMeta> = years
         .into_iter()
-        .map(|y| TurnNodeMeta {
-            id: y as i64,
-            parent_id: if y > 2400 { Some((y - 1) as i64) } else { None },
-            year: y,
-            branch_name: "Main".to_string(),
-            has_battles: battle_years.contains(&y),
-            battle_count: u32::from(battle_years.contains(&y)),
-            friendly_ships_lost: 0,
-            enemy_ships_lost: 0,
-            friendly_kt_lost: 0,
-            enemy_kt_lost: 0,
-            battles: vec![],
-            created_at: game.completed_at.clone().unwrap_or_default(),
+        .map(|y| {
+            if let Some(sites) = summary_by_year.get(&y) {
+                let proj = project_arena_turn_battles(sites, friendly_eid);
+                TurnNodeMeta {
+                    id: y as i64,
+                    parent_id: if y > 2400 { Some((y - 1) as i64) } else { None },
+                    year: y,
+                    branch_name: "Main".to_string(),
+                    has_battles: proj.battle_count > 0 || battle_years.contains(&y),
+                    battle_count: proj.battle_count,
+                    friendly_ships_lost: proj.friendly_ships_lost,
+                    enemy_ships_lost: proj.enemy_ships_lost,
+                    friendly_kt_lost: proj.friendly_kt_lost,
+                    enemy_kt_lost: proj.enemy_kt_lost,
+                    battles: proj.battles,
+                    created_at: created_at.clone(),
+                }
+            } else {
+                let has_b = battle_years.contains(&y);
+                TurnNodeMeta {
+                    id: y as i64,
+                    parent_id: if y > 2400 { Some((y - 1) as i64) } else { None },
+                    year: y,
+                    branch_name: "Main".to_string(),
+                    has_battles: has_b,
+                    battle_count: u32::from(has_b),
+                    friendly_ships_lost: 0,
+                    enemy_ships_lost: 0,
+                    friendly_kt_lost: 0,
+                    enemy_kt_lost: 0,
+                    battles: vec![],
+                    created_at: created_at.clone(),
+                }
+            }
         })
         .collect();
     let current_turn_id = nodes
@@ -2801,8 +3164,77 @@ async fn get_arena_game_score_history(
         .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?
         .unwrap_or_default();
 
+    let battle_summaries = load_or_compute_arena_battle_summaries(&state, series_id, game_index).await?;
     let bot_eid = game.bot_empire_id;
     let opp_eid: EmpireId = if bot_eid == 1 { 2 } else { 1 };
+    let battle_by_year: BTreeMap<u32, TurnBattleSummary> = battle_summaries
+        .iter()
+        .map(|ts| (ts.year, project_arena_turn_battles(&ts.battles, bot_eid)))
+        .collect();
+
+    let mut war_totals = CampaignWarTotals::default();
+    let mut battle_candidates: Vec<TurningPointBattle> = Vec::new();
+    for (year, proj) in &battle_by_year {
+        for site in &proj.battles {
+            war_totals.total_battles = war_totals.total_battles.saturating_add(1);
+            if site.winner_empire == Some(bot_eid) {
+                war_totals.battles_won = war_totals.battles_won.saturating_add(1);
+            } else if site.winner_empire.is_some() {
+                war_totals.battles_lost = war_totals.battles_lost.saturating_add(1);
+            }
+            war_totals.friendly_ships_lost = war_totals
+                .friendly_ships_lost
+                .saturating_add(site.friendly_ships_lost);
+            war_totals.enemy_ships_lost = war_totals
+                .enemy_ships_lost
+                .saturating_add(site.enemy_ships_lost);
+            war_totals.friendly_kt_lost = war_totals
+                .friendly_kt_lost
+                .saturating_add(site.friendly_kt_lost);
+            war_totals.enemy_kt_lost = war_totals
+                .enemy_kt_lost
+                .saturating_add(site.enemy_kt_lost);
+            if site.enemy_starbase_lost {
+                war_totals.enemy_starbases_destroyed =
+                    war_totals.enemy_starbases_destroyed.saturating_add(1);
+            }
+            if site.friendly_starbase_lost {
+                war_totals.friendly_starbases_lost =
+                    war_totals.friendly_starbases_lost.saturating_add(1);
+            }
+            let total_kt_lost = site.friendly_kt_lost.saturating_add(site.enemy_kt_lost);
+            battle_candidates.push(TurningPointBattle {
+                turn_id: *year as i64,
+                year: *year,
+                replay_index: site.replay_index,
+                location_label: site.location_label.clone(),
+                winner_empire: site.winner_empire,
+                initial_friendly_ships: site.initial_friendly_ships,
+                initial_enemy_ships: site.initial_enemy_ships,
+                friendly_ships_lost: site.friendly_ships_lost,
+                enemy_ships_lost: site.enemy_ships_lost,
+                friendly_kt_lost: site.friendly_kt_lost,
+                enemy_kt_lost: site.enemy_kt_lost,
+                total_kt_lost,
+                friendly_starbase_lost: site.friendly_starbase_lost,
+                enemy_starbase_lost: site.enemy_starbase_lost,
+            });
+        }
+    }
+    battle_candidates.sort_by(|a, b| {
+        let a_sb = a.enemy_starbase_lost || a.friendly_starbase_lost;
+        let b_sb = b.enemy_starbase_lost || b.friendly_starbase_lost;
+        let a_ships = a.initial_friendly_ships.saturating_add(a.initial_enemy_ships);
+        let b_ships = b.initial_friendly_ships.saturating_add(b.initial_enemy_ships);
+        b.total_kt_lost
+            .cmp(&a.total_kt_lost)
+            .then_with(|| b_sb.cmp(&a_sb))
+            .then_with(|| b_ships.cmp(&a_ships))
+            .then_with(|| b.year.cmp(&a.year))
+    });
+    let turning_point_battle = battle_candidates.first().cloned();
+    let top_battles: Vec<TurningPointBattle> = battle_candidates.into_iter().take(5).collect();
+
     let opp_is_bot = game.opp_difficulty.is_none();
     let opp_diff_label = game
         .opp_difficulty
@@ -2838,15 +3270,18 @@ async fn get_arena_game_score_history(
     ];
     let points: Vec<ScoreTurnPoint> = curve
         .into_iter()
-        .map(|p| ScoreTurnPoint {
-            turn_id: p.year as i64,
-            year: p.year,
-            empires: p.stats,
-            battle_count: 0,
-            friendly_kt_lost: 0,
-            enemy_kt_lost: 0,
-            friendly_ships_lost: 0,
-            enemy_ships_lost: 0,
+        .map(|p| {
+            let b = battle_by_year.get(&p.year);
+            ScoreTurnPoint {
+                turn_id: p.year as i64,
+                year: p.year,
+                empires: p.stats,
+                battle_count: b.map(|x| x.battle_count).unwrap_or(0),
+                friendly_kt_lost: b.map(|x| x.friendly_kt_lost).unwrap_or(0),
+                enemy_kt_lost: b.map(|x| x.enemy_kt_lost).unwrap_or(0),
+                friendly_ships_lost: b.map(|x| x.friendly_ships_lost).unwrap_or(0),
+                enemy_ships_lost: b.map(|x| x.enemy_ships_lost).unwrap_or(0),
+            }
         })
         .collect();
     let branch_tip_year = points.last().map(|p| p.year).unwrap_or(game.final_year);
@@ -2871,9 +3306,9 @@ async fn get_arena_game_score_history(
         spectator: true,
         empires,
         points,
-        turning_point_battle: None,
-        top_battles: vec![],
-        war_totals: crate::api::CampaignWarTotals::default(),
+        turning_point_battle,
+        top_battles,
+        war_totals,
     }))
 }
 
@@ -2972,20 +3407,36 @@ async fn worker_submit_validation(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(job_id): Path<i64>,
-    Json(req): Json<SubmitValidationRequest>,
+    body: Body,
 ) -> Result<Json<ArenaBotRow>, ArenaApiError> {
     let worker_id = require_worker_auth(&state, &headers)?;
     let lease_token = require_lease_token(&headers)?;
-    let bot = state
-        .arena
-        .db
-        .submit_validation(job_id, &lease_token, &req)
-        .map_err(ArenaApiError::from_worker_db_err)?;
+    require_json_content_type(&headers)?;
+    let bytes = read_body_bounded(&headers, body, MAX_WORKER_SMALL_JSON_BYTES, "Validation body").await?;
+    let req: SubmitValidationRequest = serde_json::from_slice(&bytes).map_err(|e| {
+        ArenaApiError::new(
+            StatusCode::BAD_REQUEST,
+            "VALIDATION",
+            format!("Invalid validation JSON payload: {}", e),
+        )
+    })?;
+    drop(bytes);
+    let outcome = req.outcome.clone();
+    let reject_code = req.reject_code;
+    let db = state.arena.db.clone();
+    let (bot, has_pending) = tokio::task::spawn_blocking(move || -> Result<_, WorkerDbError> {
+        let bot = db.submit_validation(job_id, &lease_token, &req)?;
+        let pending = db.has_pending_worker_jobs();
+        Ok((bot, pending))
+    })
+    .await
+    .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", format!("Worker join: {}", e)))?
+    .map_err(ArenaApiError::from_worker_db_err)?;
     eprintln!(
         "Arena worker '{}' submitted validation for job #{} (bot #{} -> {}, outcome={}, reject={:?})",
-        worker_id, job_id, bot.id, bot.status, req.outcome, req.reject_code
+        worker_id, job_id, bot.id, bot.status, outcome, reject_code
     );
-    if state.arena.db.has_pending_worker_jobs() {
+    if has_pending {
         state.arena.maybe_wake_worker();
     }
     Ok(Json(bot))
@@ -3004,17 +3455,10 @@ async fn worker_put_chunk(
     headers: HeaderMap,
     Path((job_id, game_index, chunk_index)): Path<(i64, usize, usize)>,
     Query(query): Query<WorkerChunkQuery>,
-    body: Bytes,
+    body: Body,
 ) -> Result<StatusCode, ArenaApiError> {
     let _worker_id = require_worker_auth(&state, &headers)?;
     let lease_token = require_lease_token(&headers)?;
-    if body.len() > MAX_WORKER_CHUNK_BODY_BYTES {
-        return Err(ArenaApiError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "PAYLOAD_TOO_LARGE",
-            "Turn chunk exceeds 8 MiB limit",
-        ));
-    }
     let mut battle_years = Vec::new();
     if let Some(raw) = query.battle_years.as_deref() {
         for part in raw.split(',') {
@@ -3032,20 +3476,32 @@ async fn worker_put_chunk(
             battle_years.push(y);
         }
     }
-    state
-        .arena
-        .db
-        .put_worker_chunk(
+    let bytes = read_body_bounded(&headers, body, MAX_WORKER_CHUNK_BODY_BYTES, "Turn chunk").await?;
+    if bytes.len() < ZSTD_FRAME_MAGIC.len() || bytes[..4] != ZSTD_FRAME_MAGIC {
+        return Err(ArenaApiError::new(
+            StatusCode::BAD_REQUEST,
+            "VALIDATION",
+            "Turn chunk must be a valid Zstd frame",
+        ));
+    }
+    let db = state.arena.db.clone();
+    let start_year = query.start_year;
+    let end_year = query.end_year;
+    tokio::task::spawn_blocking(move || {
+        db.put_worker_chunk(
             job_id,
             &lease_token,
             game_index,
             chunk_index,
-            query.start_year,
-            query.end_year,
+            start_year,
+            end_year,
             &battle_years,
-            &body,
+            &bytes,
         )
-        .map_err(ArenaApiError::from_worker_db_err)?;
+    })
+    .await
+    .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", format!("Worker join: {}", e)))?
+    .map_err(ArenaApiError::from_worker_db_err)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -3053,18 +3509,33 @@ async fn worker_submit_game_result(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path((job_id, game_index)): Path<(i64, usize)>,
-    Json(req): Json<SubmitGameResultRequest>,
+    body: Body,
 ) -> Result<Json<ArenaSeriesSummaryRow>, ArenaApiError> {
     let worker_id = require_worker_auth(&state, &headers)?;
     let lease_token = require_lease_token(&headers)?;
-    let summary = state
-        .arena
-        .db
-        .submit_worker_game_result(job_id, &lease_token, game_index, &req)
-        .map_err(ArenaApiError::from_worker_db_err)?;
+    require_json_content_type(&headers)?;
+    let bytes = read_body_bounded(&headers, body, MAX_WORKER_RESULT_BODY_BYTES, "Game result body").await?;
+    let req: SubmitGameResultRequest = serde_json::from_slice(&bytes).map_err(|e| {
+        ArenaApiError::new(
+            StatusCode::BAD_REQUEST,
+            "VALIDATION",
+            format!("Invalid game result JSON payload: {}", e),
+        )
+    })?;
+    drop(bytes);
+    let winner_empire = req.winner_empire;
+    let final_year = req.final_year;
+    let forfeited = req.forfeited;
+    let db = state.arena.db.clone();
+    let summary = tokio::task::spawn_blocking(move || {
+        db.submit_worker_game_result(job_id, &lease_token, game_index, &req)
+    })
+    .await
+    .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", format!("Worker join: {}", e)))?
+    .map_err(ArenaApiError::from_worker_db_err)?;
     eprintln!(
         "Arena worker '{}' submitted game {} for job #{} (series #{}, winner={:?}, year={}, forfeited={})",
-        worker_id, game_index, job_id, summary.id, req.winner_empire, req.final_year, req.forfeited
+        worker_id, game_index, job_id, summary.id, winner_empire, final_year, forfeited
     );
     Ok(Json(summary))
 }
@@ -3076,11 +3547,16 @@ async fn worker_complete_job(
 ) -> Result<Json<ArenaSeriesSummaryRow>, ArenaApiError> {
     let worker_id = require_worker_auth(&state, &headers)?;
     let lease_token = require_lease_token(&headers)?;
-    let summary = state
-        .arena
-        .db
-        .complete_worker_job(job_id, &lease_token, state.arena.max_daily_worker_jobs)
-        .map_err(ArenaApiError::from_worker_db_err)?;
+    let db = state.arena.db.clone();
+    let max_daily_worker_jobs = state.arena.max_daily_worker_jobs;
+    let (summary, has_pending) = tokio::task::spawn_blocking(move || -> Result<_, WorkerDbError> {
+        let s = db.complete_worker_job(job_id, &lease_token, max_daily_worker_jobs)?;
+        let pending = db.has_pending_worker_jobs();
+        Ok((s, pending))
+    })
+    .await
+    .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", format!("Worker join: {}", e)))?
+    .map_err(ArenaApiError::from_worker_db_err)?;
     eprintln!(
         "Arena worker '{}' completed job #{} (series #{} -> {})",
         worker_id, job_id, summary.id, summary.status
@@ -3088,7 +3564,7 @@ async fn worker_complete_job(
     if let Err(err) = state.arena.prune_chunks_async().await {
         eprintln!("Arena chunk pruning failed after worker job #{}: {}", job_id, err);
     }
-    if state.arena.db.has_pending_worker_jobs() {
+    if has_pending {
         state.arena.maybe_wake_worker();
     }
     Ok(Json(summary))
@@ -3103,18 +3579,32 @@ async fn worker_fail_job(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(job_id): Path<i64>,
-    Json(req): Json<FailJobRequest>,
+    body: Body,
 ) -> Result<Json<FailJobResponse>, ArenaApiError> {
     let worker_id = require_worker_auth(&state, &headers)?;
     let lease_token = require_lease_token(&headers)?;
-    let status = state
-        .arena
-        .db
-        .fail_worker_job(job_id, &lease_token, req.code, req.retryable)
-        .map_err(ArenaApiError::from_worker_db_err)?;
+    require_json_content_type(&headers)?;
+    let bytes = read_body_bounded(&headers, body, MAX_WORKER_SMALL_JSON_BYTES, "Fail job body").await?;
+    let req: FailJobRequest = serde_json::from_slice(&bytes).map_err(|e| {
+        ArenaApiError::new(
+            StatusCode::BAD_REQUEST,
+            "VALIDATION",
+            format!("Invalid fail job JSON payload: {}", e),
+        )
+    })?;
+    drop(bytes);
+    let code = req.code;
+    let retryable = req.retryable;
+    let db = state.arena.db.clone();
+    let status = tokio::task::spawn_blocking(move || {
+        db.fail_worker_job(job_id, &lease_token, code, retryable)
+    })
+    .await
+    .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", format!("Worker join: {}", e)))?
+    .map_err(ArenaApiError::from_worker_db_err)?;
     eprintln!(
         "Arena worker '{}' failed job #{} (code={:?}, retryable={} -> {})",
-        worker_id, job_id, req.code, req.retryable, status
+        worker_id, job_id, code, retryable, status
     );
     Ok(Json(FailJobResponse { status }))
 }

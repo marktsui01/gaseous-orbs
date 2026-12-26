@@ -9,8 +9,11 @@ pub mod scoring;
 
 pub use chunks::{
     compress_bytes_zstd, compress_turn_chunk, compress_universe, decompress_bytes_zstd_bounded,
-    decompress_turn_chunk, decompress_universe, ArenaScorePoint, ArenaTurnRecord, CHUNK_ZSTD_LEVEL,
-    MAX_TURN_CHUNK_UNCOMPRESSED_BYTES, MAX_UNIVERSE_UNCOMPRESSED_BYTES, MAX_WASM_ARTIFACT_BYTES,
+    decompress_turn_chunk, decompress_universe, summarize_arena_replays, ArenaBattleSiteSummary,
+    ArenaScorePoint, ArenaTurnBattleSummary, ArenaTurnRecord, CHUNK_ZSTD_LEVEL,
+    MAX_ARENA_BATTLE_SUMMARIES_PER_TURN, MAX_TURN_CHUNK_UNCOMPRESSED_BYTES,
+    MAX_UNIVERSE_UNCOMPRESSED_BYTES, MAX_WASM_ARTIFACT_BYTES, MAX_ZSTD_WINDOW_LOG,
+    ZSTD_FRAME_MAGIC,
 };
 pub use crypto::{constant_time_eq, hex_encode, hmac_sha256, sha256, sha256_hex};
 pub use engine::{

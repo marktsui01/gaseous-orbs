@@ -75,10 +75,12 @@ async function main() {
   const vcrMod = await import(pathToFileURL(path.join(ROOT, "web", "src", "vcr_viewer.js")).href);
   const arenaMod = await import(pathToFileURL(path.join(ROOT, "web", "src", "arena.js")).href);
   const {
+    fmtWinnerBadge,
     formatHeadroomSummary,
     formatRatingDelta,
     MAX_WASM_UPLOAD_BYTES,
     normalizeSeriesForBot,
+    resolveRecentSeriesViewBotId,
     validateWasmFileClient,
   } = arenaMod;
   const {
@@ -2486,6 +2488,37 @@ async function main() {
     assert.equal(parseArenaParamsFromSearch("?arena_series=5&arena_game=abc"), null);
     assert.equal(parseArenaParamsFromSearch("?arena_series=5"), null);
     assert.equal(parseArenaParamsFromSearch(""), null);
+
+    // Arena My Bots perspective helper (retired Bot B hidden from myBots list)
+    assert.equal(
+      resolveRecentSeriesViewBotId(
+        { user_id: 99, bot_id: 50, opponent: { bot_id: 12 } },
+        7
+      ),
+      12
+    );
+    assert.equal(
+      resolveRecentSeriesViewBotId(
+        { user_id: 7, bot_id: 12, opponent: { bot_id: 50 } },
+        7
+      ),
+      12
+    );
+    assert.equal(
+      resolveRecentSeriesViewBotId(
+        { user_id: 7, bot_id: 12, opponent: { bot_id: 15 } },
+        7
+      ),
+      12
+    );
+
+    // Arena forfeit badge disambiguation
+    const winFf = fmtWinnerBadge({ status: "completed", winner_empire: 1, bot_empire_id: 1, forfeited: true });
+    assert(winFf.includes("Win") && winFf.includes("Opp Forfeit"), winFf);
+    const lossFf = fmtWinnerBadge({ status: "completed", winner_empire: 2, bot_empire_id: 1, forfeited: true });
+    assert(lossFf.includes("Loss") && lossFf.includes("Forfeit") && !lossFf.includes("Opp Forfeit"), lossFf);
+    const drawFf = fmtWinnerBadge({ status: "completed", winner_empire: null, bot_empire_id: 1, forfeited: true });
+    assert(drawFf.includes("Draw") && drawFf.includes("Double Forfeit"), drawFf);
     assert.equal(
       canTogglePublicSpectate({ public_spectate: false, status: "active", human_count: 2 }).allowed,
       false

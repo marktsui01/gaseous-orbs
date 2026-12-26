@@ -680,9 +680,11 @@ pub fn build_router_with_arena(
     arena_db: Arc<crate::arena_db::ArenaDb>,
     web_dir: impl Into<PathBuf>,
 ) -> Router {
+    let arena = Arc::new(crate::arena_api::ArenaRunManager::new(arena_db));
+    arena.start_background_sweeper();
     let state = AppState {
         db,
-        arena: Arc::new(crate::arena_api::ArenaRunManager::new(arena_db)),
+        arena,
         game_locks: Arc::new(Mutex::new(HashMap::new())),
     };
     let serve_dir = ServeDir::new(web_dir.into()).append_index_html_on_directories(true);

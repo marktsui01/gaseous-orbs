@@ -2013,6 +2013,15 @@ pub struct EmpireTurnStats {
     pub score: u32,
 }
 
+pub const MAX_PLANET_QUEUE_ITEMS: usize = 64;
+pub const MAX_FLEET_WAYPOINTS: usize = 64;
+pub const MAX_ORDER_FLEET_OPS: usize = 512;
+pub const MAX_ORDER_NEW_DESIGNS: usize = 32;
+pub const MAX_ORDER_DELETE_DESIGNS: usize = 64;
+pub const MAX_ORDER_PLANET_ENTRIES: usize = 512;
+pub const MAX_ORDER_FLEET_ENTRIES: usize = 2048;
+pub const MAX_ORDER_DETONATE_MINEFIELDS: usize = 256;
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EmpireOrders {
     pub research_field: Option<TechField>,

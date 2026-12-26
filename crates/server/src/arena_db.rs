@@ -1,11 +1,12 @@
 use arena_core::{
     anchor_rating_for_game, calibration_pair_specs, constant_time_eq, evaluate_tier_change,
     hex_encode, house_anchor_by_name, mirrored_pair_score, summarize_series_games,
-    ArenaScorePoint, ArenaTurnRecord, BotCategory, ClaimJobResponse, FaultEvent, GameResultSummary,
-    GauntletTier, Glicko2Rating, RunSeriesJobPayload, SeriesScoreSummary, SubmitGameResultRequest,
-    SubmitValidationRequest, ValidateBotJobPayload, ValidationReport, WorkerEmpireMap,
-    WorkerFailCode, WorkerGameSpec, WorkerLimits, WorkerSeatSpec, DEFAULT_MAX_ARENA_TURNS,
-    HOUSE_ANCHORS, TURN_CHUNK_SIZE,
+    ArenaScorePoint, ArenaTurnBattleSummary, ArenaTurnRecord, BotCategory, ClaimJobResponse,
+    FaultEvent, GameResultSummary, GauntletTier, Glicko2Rating, RunSeriesJobPayload,
+    SeriesScoreSummary, SubmitGameResultRequest, SubmitValidationRequest, ValidateBotJobPayload,
+    ValidationReport, WorkerEmpireMap, WorkerFailCode, WorkerGameSpec, WorkerLimits,
+    WorkerSeatSpec, DEFAULT_MAX_ARENA_TURNS, HOUSE_ANCHORS,
+    MAX_ARENA_BATTLE_SUMMARIES_PER_TURN, TURN_CHUNK_SIZE,
 };
 use rand::rngs::OsRng;
 use rand::{Rng, RngCore};
@@ -96,6 +97,8 @@ pub struct ArenaBotRow {
     pub active_series: Option<ArenaSeriesSummaryRow>,
     #[serde(default)]
     pub latest_series: Option<ArenaSeriesSummaryRow>,
+    #[serde(default)]
+    pub can_upload_version: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wasm: Option<ArenaBotWasmMeta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -555,6 +558,14 @@ impl ArenaDb {
                 updated_at TEXT NOT NULL DEFAULT (datetime('now'))
             );
 
+            CREATE TABLE IF NOT EXISTS arena_game_battle_summaries (
+                series_id INTEGER NOT NULL,
+                game_index INTEGER NOT NULL,
+                battles_json TEXT NOT NULL,
+                PRIMARY KEY (series_id, game_index),
+                FOREIGN KEY (series_id, game_index) REFERENCES arena_series_games(series_id, game_index) ON DELETE CASCADE
+            );
+
             CREATE INDEX IF NOT EXISTS idx_arena_bots_lineage ON arena_bots(lineage_id, version DESC);
             CREATE INDEX IF NOT EXISTS idx_arena_series_bot ON arena_series(bot_id, id DESC);
             CREATE INDEX IF NOT EXISTS idx_arena_series_opp_bot ON arena_series(opp_bot_id, id DESC);
@@ -644,6 +655,7 @@ impl ArenaDb {
             updated_at: r.get(20)?,
             active_series: None,
             latest_series: None,
+            can_upload_version: false,
             wasm: None,
             validation,
         })
@@ -1274,8 +1286,10 @@ impl ArenaDb {
             if status == "pending_validation" {
                 let cancelled = tx
                     .execute(
-                        "UPDATE arena_jobs SET status = 'cancelled', updated_at = datetime('now')
-                         WHERE bot_id = ?1 AND kind = 'validate_bot' AND status = 'pending'",
+                        "UPDATE arena_jobs
+                         SET status = 'cancelled', lease_token = NULL, claimed_by = NULL, lease_expires_at = NULL, updated_at = datetime('now')
+                         WHERE bot_id = ?1 AND kind = 'validate_bot'
+                           AND (status = 'pending' OR (status = 'leased' AND lease_expires_at IS NOT NULL AND lease_expires_at < datetime('now')))",
                         params![bot_id],
                     )
                     .map_err(|e| format!("Cancel pending validate job: {}", e))?;
@@ -1287,6 +1301,7 @@ impl ArenaDb {
                     .map_err(|e| format!("Purge cancelled validation blob: {}", e))?;
                 }
             } else {
+                Self::sweep_expired_leases_tx(&tx)?;
                 Self::cancel_queued_series_for_bot_tx(&tx, bot_id)?;
                 Self::purge_retired_blob_if_idle_tx(&tx, bot_id)?;
             }
@@ -1393,8 +1408,77 @@ impl ArenaDb {
         for bot in &mut rows {
             Self::attach_wasm_meta(&conn, bot)?;
         }
+        Self::attach_lineage_version_eligibility(&conn, user_id, &mut rows)?;
         Self::attach_series_to_bots(&conn, &mut rows)?;
         Ok(rows)
+    }
+
+    fn attach_lineage_version_eligibility(
+        conn: &Connection,
+        user_id: i64,
+        bots: &mut [ArenaBotRow],
+    ) -> Result<(), String> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, lineage_id, version, status
+                 FROM arena_bots
+                 WHERE user_id = ?1 AND kind = 'wasm_v1'",
+            )
+            .map_err(|e| format!("Prepare lineage eligibility: {}", e))?;
+        let all_rows: Vec<(i64, Option<i64>, i64, String)> = stmt
+            .query_map(params![user_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .map_err(|e| format!("Query lineage eligibility: {}", e))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("Read lineage eligibility row: {}", e))?;
+
+        struct LineageEligibility {
+            has_pending: bool,
+            active_id: Option<i64>,
+            latest_version: i64,
+            latest_id: i64,
+            latest_status: String,
+        }
+        let mut by_lineage: BTreeMap<i64, LineageEligibility> = BTreeMap::new();
+        for (id, lineage_opt, version, status) in all_rows {
+            let key = lineage_opt.unwrap_or(id);
+            let entry = by_lineage.entry(key).or_insert_with(|| LineageEligibility {
+                has_pending: false,
+                active_id: None,
+                latest_version: version,
+                latest_id: id,
+                latest_status: status.clone(),
+            });
+            if status == "pending_validation" {
+                entry.has_pending = true;
+            }
+            if status == "active" {
+                entry.active_id = Some(id);
+            }
+            if (version, id) > (entry.latest_version, entry.latest_id) {
+                entry.latest_version = version;
+                entry.latest_id = id;
+                entry.latest_status = status;
+            }
+        }
+        for bot in bots {
+            if bot.kind != "wasm_v1" {
+                bot.can_upload_version = false;
+                continue;
+            }
+            let key = bot.lineage_id.unwrap_or(bot.id);
+            bot.can_upload_version = match by_lineage.get(&key) {
+                Some(e) if e.has_pending => false,
+                Some(e) if e.active_id.is_some() => Some(bot.id) == e.active_id,
+                Some(e) => {
+                    bot.id == e.latest_id
+                        && (e.latest_status == "rejected" || e.latest_status == "retired")
+                }
+                None => false,
+            };
+        }
+        Ok(())
     }
 
     pub fn list_user_recent_series(
@@ -1461,7 +1545,6 @@ impl ArenaDb {
             }
             true
         });
-        Self::attach_series_to_bots(&conn, &mut rows)?;
         if is_league {
             rows.sort_by(|a, b| {
                 b.rating_1v1
@@ -1499,6 +1582,7 @@ impl ArenaDb {
             });
         }
         rows.truncate(LEADERBOARD_LIMIT as usize);
+        Self::attach_series_to_bots(&conn, &mut rows)?;
         Ok(rows)
     }
 
@@ -2335,6 +2419,90 @@ impl ArenaDb {
         Ok(rows)
     }
 
+    pub fn list_battle_chunk_indices(
+        &self,
+        series_id: i64,
+        game_index: usize,
+    ) -> Result<Vec<usize>, String> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn
+            .prepare(
+                "SELECT chunk_index FROM arena_turn_chunks
+                 WHERE series_id = ?1 AND game_index = ?2 AND has_battles = 1
+                 ORDER BY chunk_index ASC",
+            )
+            .map_err(|e| format!("Prepare battle chunk indices: {}", e))?;
+        let rows = stmt
+            .query_map(params![series_id, game_index as i64], |r| {
+                Ok(r.get::<_, i64>(0)?.max(0) as usize)
+            })
+            .map_err(|e| format!("Query battle chunk indices: {}", e))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("Read battle chunk index: {}", e))?;
+        Ok(rows)
+    }
+
+    pub fn load_turn_chunk_blob_by_index(
+        &self,
+        series_id: i64,
+        game_index: usize,
+        chunk_index: usize,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.query_row(
+            "SELECT data_zst FROM arena_turn_chunks
+             WHERE series_id = ?1 AND game_index = ?2 AND chunk_index = ?3
+             LIMIT 1",
+            params![series_id, game_index as i64, chunk_index as i64],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("Load chunk by index: {}", e))
+    }
+
+    pub fn load_game_battle_summaries(
+        &self,
+        series_id: i64,
+        game_index: usize,
+    ) -> Result<Option<Vec<ArenaTurnBattleSummary>>, String> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT battles_json FROM arena_game_battle_summaries
+                 WHERE series_id = ?1 AND game_index = ?2",
+                params![series_id, game_index as i64],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("Load battle summaries: {}", e))?;
+        match raw {
+            Some(s) => {
+                let parsed: Vec<ArenaTurnBattleSummary> = serde_json::from_str(&s)
+                    .map_err(|e| format!("Parse battle summaries: {}", e))?;
+                Ok(Some(parsed))
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub fn save_game_battle_summaries(
+        &self,
+        series_id: i64,
+        game_index: usize,
+        summaries: &[ArenaTurnBattleSummary],
+    ) -> Result<(), String> {
+        let json = serde_json::to_string(summaries)
+            .map_err(|e| format!("Serialize battle summaries: {}", e))?;
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute(
+            "INSERT OR REPLACE INTO arena_game_battle_summaries (series_id, game_index, battles_json)
+             VALUES (?1, ?2, ?3)",
+            params![series_id, game_index as i64, json],
+        )
+        .map_err(|e| format!("Save battle summaries: {}", e))?;
+        Ok(())
+    }
+
     pub fn has_any_turn_chunks(&self, series_id: i64, game_index: usize) -> Result<bool, String> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.query_row(
@@ -2639,6 +2807,22 @@ impl ArenaDb {
             difficulty: None,
             cheese: None,
         })
+    }
+
+    /// Sweeps expired worker leases and reports whether any `pending` worker jobs remain.
+    pub fn sweep_expired_leases_and_has_pending(&self) -> Result<bool, String> {
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn.transaction().map_err(|e| format!("Begin tx: {}", e))?;
+        Self::sweep_expired_leases_tx(&tx)?;
+        let pending: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM arena_jobs WHERE status = 'pending')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("Check pending jobs after sweep: {}", e))?;
+        tx.commit().map_err(|e| format!("Commit sweep tx: {}", e))?;
+        Ok(pending)
     }
 
     pub fn claim_next_job(&self, worker_id: &str) -> Result<Option<ClaimJobResponse>, String> {
@@ -2972,7 +3156,7 @@ impl ArenaDb {
         let bot_id = bot_id_opt.ok_or_else(|| WorkerDbError::Internal("Missing bot_id on validate_bot job".to_string()))?;
 
         // Idempotent repeat if this exact lease_token already completed the job.
-        if status == "done" && tok.as_deref() == Some(lease_token) {
+        if status == "done" && Self::lease_matches(tok.as_deref(), lease_token) {
             let bot = Self::load_bot_conn(&tx, bot_id, true)
                 .map_err(WorkerDbError::Internal)?
                 .ok_or_else(|| WorkerDbError::NotFound("Bot not found".to_string()))?;
@@ -2980,7 +3164,7 @@ impl ArenaDb {
                 .map_err(|e| WorkerDbError::Internal(format!("Commit tx: {}", e)))?;
             return Ok(bot);
         }
-        if status != "leased" || tok.as_deref() != Some(lease_token) {
+        if status != "leased" || !Self::lease_matches(tok.as_deref(), lease_token) {
             return Err(WorkerDbError::LeaseLost(
                 "Job lease expired or superseded".to_string(),
             ));
@@ -3254,6 +3438,53 @@ impl ArenaDb {
             prev_year = Some(pt.year);
         }
 
+        if req.battle_summaries.len() > (max_turns as usize + 1) {
+            return Err(WorkerDbError::BadRequest(
+                "battle_summaries too long".to_string(),
+            ));
+        }
+        let mut prev_battle_year: Option<u32> = None;
+        for ts in &req.battle_summaries {
+            if ts.year < 2400 || ts.year > req.final_year {
+                return Err(WorkerDbError::BadRequest(
+                    "battle_summaries year out of range".to_string(),
+                ));
+            }
+            if let Some(py) = prev_battle_year {
+                if ts.year <= py {
+                    return Err(WorkerDbError::BadRequest(
+                        "battle_summaries years must be strictly increasing".to_string(),
+                    ));
+                }
+            }
+            prev_battle_year = Some(ts.year);
+            if ts.battles.len() > MAX_ARENA_BATTLE_SUMMARIES_PER_TURN {
+                return Err(WorkerDbError::BadRequest(format!(
+                    "battle_summaries turn exceeds {} battles",
+                    MAX_ARENA_BATTLE_SUMMARIES_PER_TURN
+                )));
+            }
+            for site in &ts.battles {
+                if site.replay_index >= 4096 {
+                    return Err(WorkerDbError::BadRequest(
+                        "battle_summaries replay_index out of range".to_string(),
+                    ));
+                }
+                if !matches!(site.winner_empire, None | Some(1) | Some(2)) {
+                    return Err(WorkerDbError::BadRequest(
+                        "battle_summaries winner_empire must be null, 1, or 2".to_string(),
+                    ));
+                }
+                if site.location_label.chars().count() > 96
+                    || site.location_label.chars().any(|c| c.is_control())
+                {
+                    return Err(WorkerDbError::BadRequest(
+                        "battle_summaries location_label invalid".to_string(),
+                    ));
+                }
+            }
+        }
+
         let bot_eid_key = game.bot_empire_id.to_string();
         let opp_eid_key = (if game.bot_empire_id == 1 { 2 } else { 1 }).to_string();
         let bot_score = req.scores[&bot_eid_key];
@@ -3343,6 +3574,15 @@ impl ArenaDb {
             ],
         )
         .map_err(|e| WorkerDbError::Internal(format!("Finalize worker game: {}", e)))?;
+
+        let battles_json = serde_json::to_string(&req.battle_summaries)
+            .map_err(|e| WorkerDbError::Internal(format!("Serialize battle_summaries: {}", e)))?;
+        tx.execute(
+            "INSERT OR REPLACE INTO arena_game_battle_summaries (series_id, game_index, battles_json)
+             VALUES (?1, ?2, ?3)",
+            params![sid, game_index as i64, battles_json],
+        )
+        .map_err(|e| WorkerDbError::Internal(format!("Save battle_summaries: {}", e)))?;
 
         let srow = Self::update_partial_series_tx(&tx, sid).map_err(WorkerDbError::Internal)?;
         tx.commit()
@@ -3586,6 +3826,17 @@ impl ArenaDb {
                     if o_pend >= MAX_PENDING_LEAGUE_PER_BOT {
                         continue;
                     }
+                    let o_recent = match local_recent.get(&opp.id) {
+                        Some(s) => s.clone(),
+                        None => {
+                            let s = Self::recent_league_opponents_tx(tx, opp.id)?;
+                            local_recent.insert(opp.id, s.clone());
+                            s
+                        }
+                    };
+                    if o_recent.contains(&cand.id) {
+                        continue;
+                    }
                 }
                 let score = (cand.rating - opp.rating).abs() - 0.5 * opp.rd;
                 if best_opp.as_ref().is_none_or(|(best_s, _)| score < *best_s) {
@@ -3716,7 +3967,7 @@ impl ArenaDb {
         let sid = sid_opt.ok_or_else(|| WorkerDbError::Internal("Job missing series_id".to_string()))?;
 
         // Idempotent retry when already completed by the same lease_token.
-        if status == "done" && tok.as_deref() == Some(lease_token) {
+        if status == "done" && Self::lease_matches(tok.as_deref(), lease_token) {
             let sql = format!("{} WHERE s.id = ?1", Self::SERIES_SELECT);
             let srow = tx
                 .query_row(&sql, params![sid], Self::map_series_summary_row)
@@ -3725,7 +3976,7 @@ impl ArenaDb {
                 .map_err(|e| WorkerDbError::Internal(format!("Commit tx: {}", e)))?;
             return Ok(srow);
         }
-        if status != "leased" || tok.as_deref() != Some(lease_token) {
+        if status != "leased" || !Self::lease_matches(tok.as_deref(), lease_token) {
             return Err(WorkerDbError::LeaseLost(
                 "Job lease expired or superseded".to_string(),
             ));

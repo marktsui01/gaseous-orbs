@@ -16,7 +16,8 @@ use crate::state::{
     NextResearchPolicy, PacketId, Planet, PlanetId, PlanetIntel, Prt, QueueItemKind, RaceConfig,
     RemoteMineFailureReason, Salvage, SalvageId, StargateFailureReason, TeamId, TechField,
     TraderId, TransportOrder, TurnEvent, TurnLogEntry, UniverseState, Waypoint, WaypointTask,
-    WormholeId, WormholeStability,
+    WormholeId, WormholeStability, MAX_FLEET_WAYPOINTS, MAX_ORDER_DELETE_DESIGNS,
+    MAX_ORDER_FLEET_OPS, MAX_ORDER_NEW_DESIGNS, MAX_PLANET_QUEUE_ITEMS,
 };
 use crate::visibility::{
     fleet_visible_to_empire, pp_packet_scan_range, refresh_all_intel, starbase_cloak_pct,
@@ -262,7 +263,7 @@ fn apply_orders(universe: &mut UniverseState, orders: &BTreeMap<EmpireId, Empire
             continue;
         }
 
-        for nd in &ord.new_designs {
+        for nd in ord.new_designs.iter().take(MAX_ORDER_NEW_DESIGNS) {
             let _ = add_design_to_empire(universe, emp_id, nd.clone());
         }
 
@@ -331,8 +332,11 @@ fn apply_orders(universe: &mut UniverseState, orders: &BTreeMap<EmpireId, Empire
                     .collect();
 
                 let is_ar_planet = emp_snapshot.as_ref().is_some_and(|e| e.race.prt == Prt::Ar);
-                let mut sanitized = Vec::with_capacity(q.len());
+                let mut sanitized = Vec::with_capacity(q.len().min(MAX_PLANET_QUEUE_ITEMS));
                 for item in q {
+                    if sanitized.len() >= MAX_PLANET_QUEUE_ITEMS {
+                        break;
+                    }
                     if item.count == 0 {
                         continue;
                     }
@@ -382,7 +386,7 @@ fn apply_orders(universe: &mut UniverseState, orders: &BTreeMap<EmpireId, Empire
             }
         }
 
-        for &del_id in &ord.delete_designs {
+        for &del_id in ord.delete_designs.iter().take(MAX_ORDER_DELETE_DESIGNS) {
             let _ = delete_design_from_empire(universe, emp_id, del_id);
         }
 
@@ -392,6 +396,7 @@ fn apply_orders(universe: &mut UniverseState, orders: &BTreeMap<EmpireId, Empire
                 if f.owner == emp_id {
                     let clean_wps: Vec<Waypoint> = wps
                         .iter()
+                        .take(MAX_FLEET_WAYPOINTS)
                         .filter(|wp| wp.x.is_finite() && wp.y.is_finite())
                         .map(|wp| Waypoint {
                             x: wp.x.clamp(0.0, universe.width),
@@ -442,7 +447,7 @@ fn apply_orders(universe: &mut UniverseState, orders: &BTreeMap<EmpireId, Empire
             }
         }
 
-        for op in &ord.fleet_ops {
+        for op in ord.fleet_ops.iter().take(MAX_ORDER_FLEET_OPS) {
             let _ = apply_fleet_op(universe, emp_id, op);
         }
 
@@ -2291,7 +2296,7 @@ fn move_single_fleet(
             return;
         };
         let mut rotations = 0usize;
-        let max_wps = f.waypoints.len();
+        let max_wps = f.waypoints.len().min(MAX_FLEET_WAYPOINTS);
         while let Some(wp) = f.waypoints.first().cloned() {
             if !wp.x.is_finite() || !wp.y.is_finite() {
                 f.waypoints.remove(0);
@@ -14931,5 +14936,77 @@ mod tests {
             resolve_turn(&mut g2, &BTreeMap::new());
         }
         assert_eq!(g1, g2, "Wormholes + Mystery Trader simulation must be strictly deterministic");
+    }
+
+    #[test]
+    fn apply_orders_caps_oversized_collections() {
+        let mut g = generate_galaxy(77, 16, 2);
+        let emp_id = 1;
+        let planet_id = g
+            .planets
+            .iter()
+            .find(|p| p.owner == Some(emp_id))
+            .expect("emp1 planet")
+            .id;
+        let fleet_id = g
+            .fleets
+            .values()
+            .find(|f| f.owner == emp_id)
+            .expect("emp1 fleet")
+            .id;
+
+        let mut ord = EmpireOrders {
+            fleet_ops: (0..(MAX_ORDER_FLEET_OPS + 10))
+                .map(|_| FleetOp::Merge {
+                    source_fleet_id: fleet_id,
+                    target_fleet_id: fleet_id,
+                })
+                .collect(),
+            new_designs: (0..(MAX_ORDER_NEW_DESIGNS + 5))
+                .map(|i| ShipDesign {
+                    id: 0,
+                    name: format!("D{}", i),
+                    hull: HullId::Scout,
+                    slots: vec![],
+                })
+                .collect(),
+            ..Default::default()
+        };
+        ord.planet_queues.insert(
+            planet_id,
+            vec![
+                BuildQueueItem {
+                    kind: QueueItemKind::Factory,
+                    count: 1,
+                    partial_paid: Cost::zero(),
+                };
+                MAX_PLANET_QUEUE_ITEMS + 20
+            ],
+        );
+        ord.fleet_waypoints.insert(
+            fleet_id,
+            vec![
+                Waypoint {
+                    x: 100.0,
+                    y: 100.0,
+                    planet_id: None,
+                    target_fleet_id: None,
+                    warp: 5,
+                    task: WaypointTask::None,
+                };
+                MAX_FLEET_WAYPOINTS + 25
+            ],
+        );
+
+        let designs_before = g.empires[&emp_id].designs.len();
+        let mut orders = BTreeMap::new();
+        orders.insert(emp_id, ord);
+        resolve_turn(&mut g, &orders);
+
+        let p = g.planets.iter().find(|p| p.id == planet_id).unwrap();
+        assert!(p.queue.len() <= MAX_PLANET_QUEUE_ITEMS);
+        let f = g.fleets.get(&fleet_id).unwrap();
+        assert!(f.waypoints.len() <= MAX_FLEET_WAYPOINTS);
+        assert!(g.empires[&emp_id].designs.len() <= designs_before + MAX_ORDER_NEW_DESIGNS);
     }
 }
