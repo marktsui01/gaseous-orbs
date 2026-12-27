@@ -5,11 +5,12 @@ use crate::db::{
     RenameGameOutcome, SeatInfo, SetSpectateOutcome, StoredGame, TimelineState, TurnNodeMeta,
     TurnStatusResponse,
 };
+use crate::limits::{client_ip, RateLimiter};
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Query, State};
 use axum::http::header::CONTENT_SECURITY_POLICY;
 use axum::http::request::Parts;
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -47,6 +48,7 @@ use sim_core::turn::{
 };
 use sim_core::visibility::{build_omniscient_view, build_player_view};
 use std::collections::{BTreeMap, HashMap};
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 use tower_http::services::ServeDir;
@@ -65,6 +67,35 @@ pub struct AppState {
     /// Locks for games with a request in flight; idle entries are dropped on the next lookup.
     game_locks: Arc<Mutex<HashMap<i64, Weak<tokio::sync::Mutex<()>>>>>,
     blocking_permits: Arc<tokio::sync::Semaphore>,
+    limits: Arc<RequestLimits>,
+}
+
+/// Every game keeps its full history, so unbounded creation would fill the disk.
+struct RequestLimits {
+    registrations: RateLimiter<IpAddr>,
+    new_games: RateLimiter<crate::auth::UserId>,
+    max_games_per_user: u32,
+    on_fly: bool,
+}
+
+const REGISTRATION_BURST: f64 = 10.0;
+const REGISTRATIONS_PER_HOUR: f64 = 10.0;
+const NEW_GAME_BURST: f64 = 20.0;
+const NEW_GAMES_PER_HOUR: f64 = 30.0;
+const DEFAULT_MAX_GAMES_PER_USER: u32 = 50;
+
+impl RequestLimits {
+    fn from_env() -> Self {
+        Self {
+            registrations: RateLimiter::new(REGISTRATION_BURST, REGISTRATIONS_PER_HOUR),
+            new_games: RateLimiter::new(NEW_GAME_BURST, NEW_GAMES_PER_HOUR),
+            max_games_per_user: std::env::var("STARS_MAX_GAMES_PER_USER")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(DEFAULT_MAX_GAMES_PER_USER),
+            on_fly: std::env::var_os("FLY_APP_NAME").is_some(),
+        }
+    }
 }
 
 impl AppState {
@@ -74,6 +105,7 @@ impl AppState {
             arena,
             game_locks: Arc::new(Mutex::new(HashMap::new())),
             blocking_permits: Arc::new(tokio::sync::Semaphore::new(MAX_BLOCKING_REQUESTS)),
+            limits: Arc::new(RequestLimits::from_env()),
         }
     }
 
@@ -118,6 +150,29 @@ impl AppState {
                 format!("Worker join error: {}", e),
             )
         })?
+    }
+
+    /// Call once a request to create a game has been validated, before any expensive work.
+    async fn admit_new_game(&self, user_id: crate::auth::UserId) -> Result<(), ApiError> {
+        if !self.limits.new_games.allow(user_id) {
+            return Err(ApiError(
+                StatusCode::TOO_MANY_REQUESTS,
+                "You are creating games too quickly. Try again in a few minutes.".to_string(),
+            ));
+        }
+        let max = self.limits.max_games_per_user;
+        let owned = self
+            .blocking(move |db| Ok(db.count_owned_games(user_id)?))
+            .await?;
+        if owned >= max {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                format!(
+                    "You already have {owned} saved games (the limit is {max}). Delete one first."
+                ),
+            ));
+        }
+        Ok(())
     }
 
     /// Resolves a login token. Skips the `blocking` permits so sign-in checks never queue behind
@@ -1600,8 +1655,19 @@ async fn preview_race(Json(race): Json<RaceConfig>) -> Json<RacePointsBreakdown>
 
 async fn register_user(
     State(state): State<AppState>,
+    peer: Option<ConnectInfo<SocketAddr>>,
+    headers: HeaderMap,
     Json(req): Json<RegisterRequest>,
 ) -> Result<(StatusCode, Json<RegisterResponse>), ApiError> {
+    let peer = peer.map(|ConnectInfo(addr)| addr);
+    if client_ip(&headers, peer, state.limits.on_fly)
+        .is_some_and(|ip| !state.limits.registrations.allow(ip))
+    {
+        return Err(ApiError(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many new accounts from your network. Try again in a few minutes.".to_string(),
+        ));
+    }
     state
         .blocking(move |db| {
             let (username, username_norm) =
@@ -1661,22 +1727,20 @@ async fn create_from_scenario(
     AuthUser(user): AuthUser,
     Json(req): Json<LaunchScenarioRequest>,
 ) -> Result<(StatusCode, Json<GameStateResponse>), ApiError> {
-    state
-        .blocking(move |db| {
-            let built = build_scenario(&req.scenario_id).ok_or_else(|| {
-                ApiError(
-                    StatusCode::NOT_FOUND,
-                    format!("Scenario '{}' not found", req.scenario_id),
-                )
-            })?;
-            let game_name = validate_optional_single_line(
-                req.name.as_deref(),
-                "Game name",
-                MAX_GAME_NAME_CHARS,
-            )?
+    let built = build_scenario(&req.scenario_id).ok_or_else(|| {
+        ApiError(
+            StatusCode::NOT_FOUND,
+            format!("Scenario '{}' not found", req.scenario_id),
+        )
+    })?;
+    let game_name =
+        validate_optional_single_line(req.name.as_deref(), "Game name", MAX_GAME_NAME_CHARS)?
             .unwrap_or_else(|| built.meta.name.to_string());
 
-            let public_spectate = req.public_spectate.unwrap_or(true);
+    let public_spectate = req.public_spectate.unwrap_or(true);
+    state.admit_new_game(user.id).await?;
+    state
+        .blocking(move |db| {
             let (game_id, timeline) = db.create_game(
                 user.id,
                 &game_name,
@@ -1841,6 +1905,7 @@ async fn create_game(
     } else {
         None
     };
+    state.admit_new_game(user.id).await?;
     let mut universe = state
         .blocking(move |_| {
             Ok(generate_galaxy_full(
@@ -2014,115 +2079,109 @@ async fn create_lobby_handler(
     AuthUser(user): AuthUser,
     Json(req): Json<CreateLobbyRequest>,
 ) -> Result<(StatusCode, Json<LobbyState>), ApiError> {
-    state
-        .blocking(move |db| {
-            let config = parse_lobby_map_params(&req)?;
-            let default_diff = parse_ai_difficulty_opt(req.ai_difficulty.as_deref())?;
-            let default_diff_str = format!("{:?}", default_diff);
-            let host_race = if let Some(mut r) = req.race {
-                validate_and_normalize_race(&mut r)?;
-                Some(r)
-            } else {
-                None
-            };
+    let config = parse_lobby_map_params(&req)?;
+    let default_diff = parse_ai_difficulty_opt(req.ai_difficulty.as_deref())?;
+    let default_diff_str = format!("{:?}", default_diff);
+    let host_race = if let Some(mut r) = req.race {
+        validate_and_normalize_race(&mut r)?;
+        Some(r)
+    } else {
+        None
+    };
 
-            let seats: Vec<NewLobbySeat> = if let Some(specs) = req.seats {
-                if !(2..=16).contains(&specs.len()) {
-                    return Err(ApiError(
-                        StatusCode::BAD_REQUEST,
-                        "Multiplayer lobby requires 2 to 16 seats".to_string(),
-                    ));
-                }
-                if !specs[0].is_human {
-                    return Err(ApiError(
-                        StatusCode::BAD_REQUEST,
-                        "Host seat (#1) must be human".to_string(),
-                    ));
-                }
-                let human_cnt = specs.iter().filter(|s| s.is_human).count();
-                if human_cnt < 1 {
-                    return Err(ApiError(
-                        StatusCode::BAD_REQUEST,
-                        "Custom game requires at least 1 human seat".to_string(),
-                    ));
-                }
-                let mut out = Vec::with_capacity(specs.len());
-                let mut used_teams = std::collections::BTreeSet::new();
-                for sp in &specs {
-                    if let Some(tid) = sp.team_id {
-                        used_teams.insert(tid.clamp(1, 16));
-                    }
-                }
-                for (i, sp) in specs.into_iter().enumerate() {
-                    let eid = (i + 1) as EmpireId;
-                    let (diff, race) = if sp.is_human {
-                        (
-                            default_diff_str.clone(),
-                            if eid == 1 { host_race.clone() } else { None },
-                        )
-                    } else {
-                        let (_, cheese, label) =
-                            parse_lobby_ai_strategy_opt(sp.ai_difficulty.as_deref())?;
-                        let parsed_race = match sp.ai_race_prt.as_deref() {
-                            Some(raw) => parse_ai_race_prt_opt(raw)?,
-                            None => None,
-                        };
-                        let effective_race = match cheese {
-                            Some(AiCheeseStrategy::PacketSpam) => Some(race_preset(Prt::Pp)),
-                            Some(AiCheeseStrategy::MineWall) => Some(race_preset(Prt::Sd)),
-                            _ => parsed_race,
-                        };
-                        (label.to_string(), effective_race)
-                    };
-                    let team_id = if let Some(tid) = sp.team_id {
-                        tid.clamp(1, 16)
-                    } else {
-                        let tid = next_free_team_id(&used_teams, eid as u8);
-                        used_teams.insert(tid);
-                        tid
-                    };
-                    out.push(NewLobbySeat {
-                        empire_id: eid,
-                        user_id: (eid == 1).then_some(user.id),
-                        is_human: sp.is_human,
-                        team_id,
-                        ai_difficulty: diff,
-                        race,
-                        ready: false,
-                    });
-                }
-                out
+    let seats: Vec<NewLobbySeat> = if let Some(specs) = req.seats {
+        if !(2..=16).contains(&specs.len()) {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Multiplayer lobby requires 2 to 16 seats".to_string(),
+            ));
+        }
+        if !specs[0].is_human {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Host seat (#1) must be human".to_string(),
+            ));
+        }
+        let human_cnt = specs.iter().filter(|s| s.is_human).count();
+        if human_cnt < 1 {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Custom game requires at least 1 human seat".to_string(),
+            ));
+        }
+        let mut out = Vec::with_capacity(specs.len());
+        let mut used_teams = std::collections::BTreeSet::new();
+        for sp in &specs {
+            if let Some(tid) = sp.team_id {
+                used_teams.insert(tid.clamp(1, 16));
+            }
+        }
+        for (i, sp) in specs.into_iter().enumerate() {
+            let eid = (i + 1) as EmpireId;
+            let (diff, race) = if sp.is_human {
+                (
+                    default_diff_str.clone(),
+                    if eid == 1 { host_race.clone() } else { None },
+                )
             } else {
-                let num_humans = req.num_humans.unwrap_or(1).clamp(1, 16);
-                let min_empires = num_humans.max(2);
-                let num_empires = req
-                    .num_empires
-                    .unwrap_or(min_empires)
-                    .clamp(min_empires, 16);
-                (1..=num_empires)
-                    .map(|idx| {
-                        let eid = idx as EmpireId;
-                        let is_human = idx <= num_humans;
-                        NewLobbySeat {
-                            empire_id: eid,
-                            user_id: (eid == 1).then_some(user.id),
-                            is_human,
-                            team_id: eid as u8,
-                            ai_difficulty: default_diff_str.clone(),
-                            race: if eid == 1 { host_race.clone() } else { None },
-                            ready: false,
-                        }
-                    })
-                    .collect()
+                let (_, cheese, label) = parse_lobby_ai_strategy_opt(sp.ai_difficulty.as_deref())?;
+                let parsed_race = match sp.ai_race_prt.as_deref() {
+                    Some(raw) => parse_ai_race_prt_opt(raw)?,
+                    None => None,
+                };
+                let effective_race = match cheese {
+                    Some(AiCheeseStrategy::PacketSpam) => Some(race_preset(Prt::Pp)),
+                    Some(AiCheeseStrategy::MineWall) => Some(race_preset(Prt::Sd)),
+                    _ => parsed_race,
+                };
+                (label.to_string(), effective_race)
             };
+            let team_id = if let Some(tid) = sp.team_id {
+                tid.clamp(1, 16)
+            } else {
+                let tid = next_free_team_id(&used_teams, eid as u8);
+                used_teams.insert(tid);
+                tid
+            };
+            out.push(NewLobbySeat {
+                empire_id: eid,
+                user_id: (eid == 1).then_some(user.id),
+                is_human: sp.is_human,
+                team_id,
+                ai_difficulty: diff,
+                race,
+                ready: false,
+            });
+        }
+        out
+    } else {
+        let num_humans = req.num_humans.unwrap_or(1).clamp(1, 16);
+        let min_empires = num_humans.max(2);
+        let num_empires = req
+            .num_empires
+            .unwrap_or(min_empires)
+            .clamp(min_empires, 16);
+        (1..=num_empires)
+            .map(|idx| {
+                let eid = idx as EmpireId;
+                let is_human = idx <= num_humans;
+                NewLobbySeat {
+                    empire_id: eid,
+                    user_id: (eid == 1).then_some(user.id),
+                    is_human,
+                    team_id: eid as u8,
+                    ai_difficulty: default_diff_str.clone(),
+                    race: if eid == 1 { host_race.clone() } else { None },
+                    ready: false,
+                }
+            })
+            .collect()
+    };
 
-            let human_total = seats.iter().filter(|s| s.is_human).count();
-            let invite_code = generate_invite_code();
-            let name = validate_optional_single_line(
-                req.name.as_deref(),
-                "Game name",
-                MAX_GAME_NAME_CHARS,
-            )?
+    let human_total = seats.iter().filter(|s| s.is_human).count();
+    let invite_code = generate_invite_code();
+    let name =
+        validate_optional_single_line(req.name.as_deref(), "Game name", MAX_GAME_NAME_CHARS)?
             .unwrap_or_else(|| {
                 if human_total >= 2 {
                     format!("MP Sector {}", &invite_code[..4])
@@ -2130,7 +2189,9 @@ async fn create_lobby_handler(
                     format!("Custom Sector {}", &invite_code[..4])
                 }
             });
-
+    state.admit_new_game(user.id).await?;
+    state
+        .blocking(move |db| {
             let lobby = db.create_lobby(user.id, &name, &invite_code, &config, &seats)?;
             Ok((StatusCode::CREATED, Json(lobby)))
         })
@@ -3883,6 +3944,7 @@ async fn import_game(
     validate_import_universe(&payload.universe, payload.human_empire_id)
         .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
 
+    state.admit_new_game(user.id).await?;
     let owner_user_id = user.id;
     let owner_username = user.username.clone();
     let resp = state

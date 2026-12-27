@@ -1231,6 +1231,20 @@ impl Db {
         Ok(list)
     }
 
+    /// Games this user hosts, lobbies and finished games included.
+    pub fn count_owned_games(&self, owner_user_id: UserId) -> Result<u32, DbError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "DB lock poisoned".to_string())?;
+        conn.query_row(
+            "SELECT COUNT(*) FROM games WHERE owner_user_id = ?1",
+            params![owner_user_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("Count games error: {}", e).into())
+    }
+
     pub fn create_game(
         &self,
         owner_user_id: UserId,

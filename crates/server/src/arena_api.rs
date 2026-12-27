@@ -9,6 +9,7 @@ use crate::arena_db::{
 };
 use crate::auth::{extract_bearer_token, hash_token, UserInfo};
 use crate::db::{DbError, SeatInfo, StoredGame, TimelineState, TurnBattleSiteMeta, TurnBattleSummary, TurnNodeMeta};
+use crate::limits::RateLimiter;
 use arena_core::{
     collect_full_chunks, compress_bytes_zstd, compress_turn_chunk, compress_universe,
     compute_house_ai_orders, constant_time_eq, count_empire_planets,
@@ -46,8 +47,6 @@ const MAX_ACTIVE_RUNS_IN_RAM: usize = 6;
 const IDLE_EVICT_SECS: u64 = 10 * 60;
 const RATE_BURST_TOKENS: f64 = 20.0;
 const RATE_REFILL_PER_SEC: f64 = 10.0;
-const RATE_BUCKET_STALE_SECS: u64 = 120;
-const RATE_PRUNE_THRESHOLD: usize = 256;
 const LOCK_PRUNE_THRESHOLD: usize = 64;
 const MAX_CONCURRENT_CHUNK_DECODES: usize = 2;
 const MAX_CONCURRENT_WASM_UPLOADS: usize = 2;
@@ -265,11 +264,6 @@ async fn persist_checkpoint_blocking(
         .map_err(|e| format!("Checkpoint worker join: {}", e))?
 }
 
-struct TokenBucket {
-    tokens: f64,
-    last_refill: Instant,
-}
-
 #[derive(Default)]
 struct WakeState {
     in_flight: bool,
@@ -442,7 +436,7 @@ pub struct ArenaRunManager {
     pub db: Arc<ArenaDb>,
     active_runs: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<ActiveArenaRun>>>>,
     series_locks: Mutex<HashMap<i64, Weak<tokio::sync::Mutex<()>>>>,
-    rate_limits: Mutex<HashMap<i64, TokenBucket>>,
+    rate_limits: RateLimiter<i64>,
     decode_semaphore: Arc<Semaphore>,
     upload_semaphore: Arc<Semaphore>,
     replay_budget_bytes: u64,
@@ -548,7 +542,7 @@ impl ArenaRunManager {
             db,
             active_runs: Mutex::new(HashMap::new()),
             series_locks: Mutex::new(HashMap::new()),
-            rate_limits: Mutex::new(HashMap::new()),
+            rate_limits: RateLimiter::new(RATE_BURST_TOKENS, RATE_REFILL_PER_SEC * 3_600.0),
             decode_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_CHUNK_DECODES)),
             upload_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_WASM_UPLOADS)),
             replay_budget_bytes: cfg.replay_budget_bytes,
@@ -707,27 +701,7 @@ impl ArenaRunManager {
     }
 
     pub fn check_rate_limit(&self, user_id: i64) -> bool {
-        if self.disable_rate_limit {
-            return true;
-        }
-        let now = Instant::now();
-        let mut map = self.rate_limits.lock().unwrap_or_else(|e| e.into_inner());
-        if map.len() > RATE_PRUNE_THRESHOLD {
-            map.retain(|_, b| now.duration_since(b.last_refill).as_secs() < RATE_BUCKET_STALE_SECS);
-        }
-        let bucket = map.entry(user_id).or_insert(TokenBucket {
-            tokens: RATE_BURST_TOKENS,
-            last_refill: now,
-        });
-        let elapsed = now.duration_since(bucket.last_refill).as_secs_f64();
-        bucket.tokens = (bucket.tokens + elapsed * RATE_REFILL_PER_SEC).min(RATE_BURST_TOKENS);
-        bucket.last_refill = now;
-        if bucket.tokens >= 1.0 {
-            bucket.tokens -= 1.0;
-            true
-        } else {
-            false
-        }
+        self.disable_rate_limit || self.rate_limits.allow(user_id)
     }
 
     pub async fn insert_active_run(

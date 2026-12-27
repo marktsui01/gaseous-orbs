@@ -1,6 +1,7 @@
 use server::{build_router_with_arena, ArenaDb, Db};
 use std::env;
 use std::path::Path;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 
@@ -35,5 +36,7 @@ async fn main() {
         addr, arena_db_path
     );
 
-    axum::serve(listener, app).await.expect("Server error");
+    // Registration limits need the peer address.
+    let service = app.into_make_service_with_connect_info::<SocketAddr>();
+    axum::serve(listener, service).await.expect("Server error");
 }

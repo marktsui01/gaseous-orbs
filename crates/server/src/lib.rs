@@ -3,6 +3,7 @@ pub mod arena_api;
 pub mod arena_db;
 pub mod auth;
 pub mod db;
+pub mod limits;
 
 pub use api::{build_router, build_router_with_arena};
 pub use arena_db::ArenaDb;

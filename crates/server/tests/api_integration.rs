@@ -4344,7 +4344,9 @@ async fn wormholes_and_mystery_trader_toggles_propagate_and_persist() {
         &host,
         "POST",
         "/api/games",
-        Some(json!({ "name": "Default Off", "seed": 11, "universe_size": "tiny", "num_empires": 2 })),
+        Some(
+            json!({ "name": "Default Off", "seed": 11, "universe_size": "tiny", "num_empires": 2 }),
+        ),
     )
     .await;
     assert_eq!(st_def, StatusCode::CREATED, "def create: {:?}", def_body);
@@ -4603,4 +4605,75 @@ async fn responses_carry_a_csp_that_forbids_inline_scripts() {
         let csp = resp.headers()["content-security-policy"].to_str().unwrap();
         assert!(csp.contains("script-src 'self';"), "{}: {}", uri, csp);
     }
+}
+
+#[tokio::test]
+async fn registration_is_rate_limited_per_address() {
+    let router = test_app();
+    let register = |name: String, peer: &'static str| {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/api/auth/register")
+            .header("content-type", "application/json")
+            // Not running on Fly, so a client cannot dodge the limit with this header.
+            .header("fly-client-ip", format!("203.0.113.{}", name.len()))
+            .body(Body::from(json!({ "username": name }).to_string()))
+            .unwrap();
+        let peer: std::net::SocketAddr = peer.parse().unwrap();
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(peer));
+        let router = router.clone();
+        async move { router.oneshot(req).await.unwrap().status() }
+    };
+    for i in 0..10 {
+        let st = register(format!("flood_{i}"), "198.51.100.7:4000").await;
+        assert_eq!(st, StatusCode::CREATED);
+    }
+    let blocked = register("flood_more".into(), "198.51.100.7:4001").await;
+    assert_eq!(blocked, StatusCode::TOO_MANY_REQUESTS);
+    let neighbour = register("neighbour".into(), "198.51.100.8:4000").await;
+    assert_eq!(neighbour, StatusCode::CREATED);
+    let local = register("local".into(), "127.0.0.1:4000").await;
+    assert_eq!(local, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn game_creation_is_rate_limited_and_capped() {
+    let new_lobby = json!({ "num_humans": 2, "num_empires": 2 });
+
+    let app = authed_app("fast_maker").await;
+    for _ in 0..20 {
+        let (st, _) = json_req(&app, "POST", "/api/games/lobby", Some(new_lobby.clone())).await;
+        assert_eq!(st, StatusCode::CREATED);
+    }
+    let (st, _) = json_req(&app, "POST", "/api/games/lobby", Some(new_lobby.clone())).await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+
+    let db = Arc::new(Db::open(":memory:").unwrap());
+    let router = build_router(db.clone(), "../../web");
+    let app = register_client(&router, "hoarder").await;
+    let (_, me) = json_req(&app, "GET", "/api/auth/me", None).await;
+    let uid = me["user"]["id"].as_i64().unwrap();
+    let u = sim_core::galaxy::generate_galaxy(1, 12, 2);
+    let mut first = 0;
+    for _ in 0..50 {
+        (first, _) = db
+            .create_game(uid, "Old", &u, 1, &Default::default(), false)
+            .unwrap();
+    }
+    for (uri, body) in [
+        ("/api/games", json!({})),
+        ("/api/games/lobby", new_lobby.clone()),
+        (
+            "/api/games/from-scenario",
+            json!({ "scenario_id": "m1_tactical_siege" }),
+        ),
+    ] {
+        let (st, res) = json_req(&app, "POST", uri, Some(body)).await;
+        assert_eq!(st, StatusCode::CONFLICT, "{uri}: {res:?}");
+    }
+    let (st, _) = json_req(&app, "DELETE", &format!("/api/games/{first}"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = json_req(&app, "POST", "/api/games/lobby", Some(new_lobby)).await;
+    assert_eq!(st, StatusCode::CREATED);
 }

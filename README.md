@@ -18,6 +18,7 @@ Environment variables (optional):
 - `STARS_ADDR` (default `127.0.0.1:3000`)
 - `STARS_DB_PATH` (default `./stars.db`)
 - `STARS_WEB_DIR` (default `./web`)
+- `STARS_MAX_GAMES_PER_USER` (default `50`; saved games one account may host at a time)
 
 ### Run Headless Simulation & Battle Showcase
 ```bash
