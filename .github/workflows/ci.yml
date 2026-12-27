@@ -53,7 +53,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22" # the browser suites need the built-in WebSocket
       - name: Build server
         run: cargo build --locked --bin server
       - name: Desktop browser flows
