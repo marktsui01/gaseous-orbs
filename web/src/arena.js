@@ -258,6 +258,7 @@ export class ArenaModalController {
     this.filterCategory = "all";
     this.filterKind = "all";
     this.includeRetired = false;
+    this.mobileFiltersOpen = false;
 
     this.leaderboardBots = [];
     this.replayStorageBytes = 0;
@@ -573,35 +574,47 @@ export class ArenaModalController {
       `;
     }
 
+    const activeFilterCount =
+      (this.filterTier !== "all" ? 1 : 0) +
+      (this.filterKind !== "all" ? 1 : 0) +
+      (this.filterCategory !== "all" ? 1 : 0) +
+      (this.filterPrt !== "all" ? 1 : 0);
+    const filterToggleLabel = activeFilterCount > 0 ? `Filters (${activeFilterCount})` : "Filters";
     return `
       <div class="panel-box arena-filters-box">
         <div class="arena-filter-row">
           <div class="quick-list" role="group" aria-label="Leaderboard Division">${divChips}</div>
-          <label class="arena-prt-filter">
-            <span class="muted small-note">PRT</span>
-            <select id="arena-filter-prt" class="input-sm">${prtOpts}</select>
-          </label>
+          <button type="button" id="btn-arena-filters-toggle" class="btn btn-secondary btn-sm arena-filters-toggle" aria-expanded="${this.mobileFiltersOpen ? "true" : "false"}">${filterToggleLabel} ${this.mobileFiltersOpen ? "▴" : "▾"}</button>
         </div>
-        ${
-          isLeague
-            ? ""
-            : `<div class="arena-filter-row">
-                 <div class="quick-list" role="group" aria-label="Filter by Tier">${tierChips}</div>
-               </div>`
-        }
-        <div class="arena-filter-row">
-          <div class="quick-list" role="group" aria-label="Filter by Kind">${kindChips}</div>
-          <div class="quick-list" role="group" aria-label="Filter by Category">${catChips}</div>
-        </div>
-        <div class="muted small-note">
+        <div class="arena-filters-secondary ${this.mobileFiltersOpen ? "open" : ""}">
+          <div class="arena-filter-row">
+            <label class="arena-prt-filter">
+              <span class="muted small-note">PRT</span>
+              <select id="arena-filter-prt" class="input-sm">${prtOpts}</select>
+            </label>
+          </div>
           ${
             isLeague
-              ? "1v1 League ranks active WASM bots and pinned house anchors by Glicko-2 rating (provisional when RD ≥ 90)."
-              : "Gauntlet starts in Silver tier (vs Hard AI). Promote at ≥65%, demote at ≤30%."
+              ? ""
+              : `<div class="arena-filter-row">
+                   <div class="quick-list" role="group" aria-label="Filter by Tier">${tierChips}</div>
+                 </div>`
           }
+          <div class="arena-filter-row">
+            <div class="quick-list" role="group" aria-label="Filter by Kind">${kindChips}</div>
+            <div class="quick-list" role="group" aria-label="Filter by Category">${catChips}</div>
+          </div>
+          <div class="muted small-note">
+            ${
+              isLeague
+                ? "1v1 League ranks active WASM bots and pinned house anchors by Glicko-2 rating (provisional when RD ≥ 90)."
+                : "Gauntlet starts in Silver tier (vs Hard AI). Promote at ≥65%, demote at ≤30%."
+            }
+          </div>
         </div>
       </div>
       <div class="panel-box">
+        ${this.leaderboardBots.length ? `<div class="muted small-note arena-swipe-hint">Swipe table horizontally to view rating &amp; actions →</div>` : ""}
         ${content}
       </div>
     `;
@@ -1201,6 +1214,10 @@ export class ArenaModalController {
     );
     this.root.querySelector("#btn-arena-refresh")?.addEventListener("click", () => {
       this.refreshCurrentTab();
+    });
+    this.root.querySelector("#btn-arena-filters-toggle")?.addEventListener("click", () => {
+      this.mobileFiltersOpen = !this.mobileFiltersOpen;
+      this.render();
     });
     this.root.querySelectorAll("[data-arena-division]").forEach((btn) =>
       btn.addEventListener("click", () => {

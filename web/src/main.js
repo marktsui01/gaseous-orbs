@@ -188,6 +188,7 @@ const els = {
   btnSpectatorScores: document.getElementById("btn-spectator-scores"),
   btnSpectatorExit: document.getElementById("btn-spectator-exit"),
   mobileSpectatorBar: document.getElementById("mobile-spectator-bar"),
+  mobBarSpectatorBadge: document.getElementById("mob-bar-spectator-badge"),
   mobBarSpectatorPov: document.getElementById("mob-bar-spectator-pov"),
   btnMobBarSpectatorExit: document.getElementById("btn-mob-bar-spectator-exit"),
   spectatorNewTurnBanner: document.getElementById("spectator-new-turn-banner"),
@@ -501,6 +502,22 @@ function syncToastBottom() {
     pane.style.setProperty("--map-toolbar-h", `${Math.ceil(toolbarH || 40)}px`);
   }
   if (isMobileLayout()) {
+    const specBar = els.mobileSpectatorBar;
+    const replayBar = els.replayBar;
+    const specVisible = Boolean(specBar && !specBar.classList.contains("hidden"));
+    const specH = specVisible ? Math.ceil(specBar.getBoundingClientRect().height) : 0;
+    const replayBottom = specVisible && specH > 0 ? specH + 16 : 10;
+    if (pane) {
+      pane.style.setProperty("--mob-replay-bottom", `${replayBottom}px`);
+    }
+    const replayVisible = Boolean(replayBar && !replayBar.classList.contains("hidden"));
+    const replayH = replayVisible ? Math.ceil(replayBar.getBoundingClientRect().height) : 0;
+    let stackH = 0;
+    if (specVisible && specH > 0) stackH += specH + 10;
+    if (replayVisible && replayH > 0) stackH += replayH + 6 + (specVisible ? 0 : 4);
+    if (pane) {
+      pane.style.setProperty("--mob-bottom-stack-h", `${stackH}px`);
+    }
     if (els.toastContainer) {
       els.toastContainer.style.bottom = "";
       els.toastContainer.style.left = "";
@@ -1109,6 +1126,7 @@ function isReplayBarVisible() {
 function syncBottomOverlayClasses() {
   document.body.classList.toggle("mobile-spectating", isSpectating());
   document.body.classList.toggle("mobile-replay-active", isReplayBarVisible());
+  syncToastBottom();
 }
 
 function syncExportButtonState() {
@@ -2768,6 +2786,13 @@ function renderHud() {
   syncBottomOverlayClasses();
   syncExportButtonState();
   if (isSpec) {
+    if (els.mobBarSpectatorBadge) {
+      els.mobBarSpectatorBadge.textContent = state.spectatorArena
+        ? "ARENA"
+        : gs.status === "finished"
+          ? "REPLAY"
+          : "LIVE";
+    }
     const povOptions = [
       `<option value="omniscient">Omniscient (All Empires)</option>`,
       ...(gs.spectator_empires || []).map(
@@ -3356,9 +3381,15 @@ function applyLoadedGame(
     stopReplay(false);
     state.replayOriginTurnId = null;
     state.replayOriginBranch = null;
-    state.historyNodes = [];
-    state.historyGameId = null;
-    state.historyPov = null;
+    const keepPrefetchedHistory =
+      skipHistoryRefresh &&
+      state.historyGameId === Number(nextState.game_id) &&
+      state.historyNodes.length > 0;
+    if (!keepPrefetchedHistory) {
+      state.historyNodes = [];
+      state.historyGameId = null;
+      state.historyPov = null;
+    }
     state.preferredBranch = nextState.timeline?.branch_name || null;
     state.timelineExpandedTurnId = null;
     state.turnReplaysCache.clear();
@@ -6569,6 +6600,13 @@ async function boot() {
   applyMapLayers(state.mapLayers);
   starmap.setMinimapCanvas(document.getElementById("starmap-minimap"));
   window.addEventListener("resize", syncToastBottom);
+  if (typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(() => syncToastBottom());
+    const tb = document.querySelector(".map-toolbar");
+    if (tb) ro.observe(tb);
+    if (els.mobileSpectatorBar) ro.observe(els.mobileSpectatorBar);
+    if (els.replayBar) ro.observe(els.replayBar);
+  }
   wireStaticControls();
   applyLoadedGame(null, false, { clearLastGame: false, keepSpectateUrl: true });
   try {

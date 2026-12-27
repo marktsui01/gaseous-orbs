@@ -110,8 +110,8 @@ export class ReportsController {
     const ownSet = new Set(allOmniPlanets.map((p) => p.id));
     const surveyedCount = (gs.view.planet_reports || []).filter((pr) => !ownSet.has(pr.id) && pr.intel).length;
     const tabsHtml = `${specBarHtml}
-      <div class="row-between" style="flex-wrap:wrap;gap:8px;">
-        <div class="quick-list">
+      <div class="row-between reports-tabs-bar" style="flex-wrap:wrap;gap:8px;">
+        <div class="quick-list reports-tabs-strip">
           <button class="quick-chip ${this.activeTab === "planets" ? "active" : ""}" data-rep-tab="planets">
             Planets (${allOmniPlanets.length})
           </button>
@@ -126,10 +126,10 @@ export class ReportsController {
             Packets (${packetsCount})
           </button>
           ${showAllOmni ? "" : `<button class="quick-chip ${this.activeTab === "intel" ? "active" : ""}" data-rep-tab="intel">Captured Enemy Designs (${seenCount})</button>`}
-          <button type="button" class="btn btn-sm btn-primary" data-open-scores="1" title="Open Galactic Score &amp; Power Graphs (F10)">
-            ${chartIconSvg()}Scores &amp; Graphs (F10)
-          </button>
         </div>
+        <button type="button" class="btn btn-sm btn-primary" data-open-scores="1" title="Open Galactic Score &amp; Power Graphs (F10)">
+          ${chartIconSvg()}Scores &amp; Graphs (F10)
+        </button>
         ${
           !showAllOmni && this.activeTab === "planets"
             ? `<div class="row-actions" style="gap:10px;flex-wrap:wrap;">

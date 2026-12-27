@@ -336,6 +336,61 @@ async function main() {
     assert(initMetrics.zgTop >= initMetrics.tbBottom, `Zoom group overlaps 2-row toolbar: ${JSON.stringify(initMetrics)}`);
     assert(initMetrics.menuBtnH >= 36 && initMetrics.endBtnH >= 36, "Top mobile buttons must be >= 36px");
 
+    // Regression checks: .hud-bar zero overlaps, hidden desktop buttons, #btn-replay-start glyph, Arena tab clipping & collapsible filters
+    const checkHudBarNoOverlap = async (label) => {
+      const hm = await cdp.eval(`(() => {
+        const arenaDisp = getComputedStyle(document.getElementById("btn-arena")).display;
+        const pubDisp = getComputedStyle(document.getElementById("hud-public-badge")).display;
+        const gamesW = document.getElementById("btn-games-modal").getBoundingClientRect().width;
+        const replayGlyph = (document.getElementById("btn-replay-start")?.textContent || "").trim();
+        const kids = [...document.querySelectorAll(".hud-bar button")].filter((el) => {
+          const st = getComputedStyle(el);
+          if (st.display === "none" || st.visibility === "hidden") return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 0.5 && r.height > 0.5;
+        });
+        const overlaps = [];
+        for (let i = 0; i < kids.length; i++) {
+          for (let j = i + 1; j < kids.length; j++) {
+            const a = kids[i].getBoundingClientRect();
+            const b = kids[j].getBoundingClientRect();
+            const ix = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+            const iy = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+            if (ix > 1.5 && iy > 1.5) overlaps.push([kids[i].id || kids[i].textContent.trim(), kids[j].id || kids[j].textContent.trim(), Math.round(ix), Math.round(iy)]);
+          }
+        }
+        return { arenaDisp, pubDisp, gamesW: Math.round(gamesW), replayGlyph, overlaps };
+      })()`);
+      assert.equal(hm.arenaDisp, "none", `${label}: #btn-arena must be hidden on mobile`);
+      assert.equal(hm.pubDisp, "none", `${label}: #hud-public-badge must be hidden on mobile`);
+      assert(hm.gamesW >= 48, `${label}: #btn-games-modal crushed (${hm.gamesW}px)`);
+      assert(!hm.replayGlyph.includes("⏮"), `${label}: #btn-replay-start must not use missing glyph`);
+      assert.equal(hm.overlaps.length, 0, `${label}: .hud-bar overlaps: ${JSON.stringify(hm.overlaps)}`);
+    };
+    await checkHudBarNoOverlap("390x844 boot");
+
+    // Check AI Arena mobile tab width + collapsible secondary filters
+    await cdp.click("#btn-mobile-menu", "Open Mobile Menu for Arena check");
+    await cdp.waitFor(`!document.getElementById("modal-mobile-menu").classList.contains("hidden")`, "Mobile Menu opened for Arena check");
+    await cdp.click("#btn-mob-arena", "Open AI Arena on mobile");
+    await cdp.waitFor(`!document.getElementById("modal-arena").classList.contains("hidden") && Boolean(document.querySelector('[data-arena-tab="leaderboard"]'))`, "AI Arena opened on mobile");
+    const arenaCheck = await cdp.eval(`(() => {
+      const lb = document.querySelector('[data-arena-tab="leaderboard"]');
+      const sec = document.querySelector(".arena-filters-secondary");
+      const tog = document.getElementById("btn-arena-filters-toggle");
+      return {
+        lbOverflow: lb ? lb.scrollWidth - lb.clientWidth : 999,
+        secDisplay: sec ? getComputedStyle(sec).display : "missing",
+        togDisplay: tog ? getComputedStyle(tog).display : "missing",
+      };
+    })()`);
+    assert(arenaCheck.lbOverflow <= 1, `Arena Leaderboard tab clipped on 390px: ${JSON.stringify(arenaCheck)}`);
+    assert.equal(arenaCheck.secDisplay, "none", `Arena secondary filters should start collapsed on mobile: ${JSON.stringify(arenaCheck)}`);
+    assert.notEqual(arenaCheck.togDisplay, "none", `Arena Filters toggle button must be visible on mobile: ${JSON.stringify(arenaCheck)}`);
+    await cdp.click("#btn-arena-filters-toggle", "Expand Arena filters");
+    await cdp.waitFor(`getComputedStyle(document.querySelector(".arena-filters-secondary")).display !== "none"`, "Arena filters expanded");
+    await cdp.click('[data-close="modal-arena"]', "Close AI Arena modal");
+
     // Open mobile menu -> Launch m1_expansion_and_colonize -> switch to Habitability view
     await cdp.click("#btn-mobile-menu", "Open Mobile Menu");
     await cdp.waitFor(`!document.getElementById("modal-mobile-menu").classList.contains("hidden")`, "Mobile Menu opened");
@@ -566,6 +621,7 @@ async function main() {
     assert.equal(seMetrics.overflow, 0, `SE horizontal overflow: ${JSON.stringify(seMetrics)}`);
     assert(seMetrics.ovRight <= 375, `View overlay clipped at 375px: ${JSON.stringify(seMetrics)}`);
     assert(seMetrics.zgTop >= seMetrics.tbBottom, `Zoom pill overlaps toolbar at 375px: ${JSON.stringify(seMetrics)}`);
+    await checkHudBarNoOverlap("375x667 map");
     await cdp.click('[data-mobile-nav="fleet"]', "Open Fleet sheet at 375px");
     await cdp.waitFor(`Boolean(document.getElementById("orbital-cargo-panel"))`, "375px Orbital Cargo visible");
     const seCargoOverflow = await cdp.eval(`(() => {
@@ -636,7 +692,9 @@ async function main() {
     await setMobileViewport(cdp, 390, 844);
     await cdp.click("#btn-mobile-menu", "Open Menu for Custom Game");
     await cdp.click("#btn-mob-games", "Open Games modal for Custom Game");
-    await cdp.waitFor(`!document.getElementById("modal-games").classList.contains("hidden") && Boolean(document.getElementById("btn-create-mp-lobby"))`, "Games modal opened for Custom Game");
+    await cdp.waitFor(`!document.getElementById("modal-games").classList.contains("hidden") && Boolean(document.querySelector('[data-games-tab="new"]'))`, "Games modal opened for Custom Game");
+    await cdp.click('[data-games-tab="new"]', "Switch to New Sector tab");
+    await cdp.waitFor(`Boolean(document.getElementById("btn-create-mp-lobby")) && document.getElementById("btn-create-mp-lobby").getBoundingClientRect().width > 0`, "New Sector tab visible");
     const mobGamesCheck = await cdp.eval(`(() => {
       const body = document.querySelector("#modal-games .modal-body");
       const br = body.getBoundingClientRect();
