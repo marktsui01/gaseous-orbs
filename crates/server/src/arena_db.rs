@@ -2956,13 +2956,17 @@ impl ArenaDb {
         };
 
         tx.commit().map_err(|e| format!("Commit claim_next_job: {}", e))?;
+        let mut limits = WorkerLimits::default();
+        if kind == "run_series" {
+            limits.compile_timeout_secs = arena_core::DEFAULT_SERIES_COMPILE_TIMEOUT_SECS;
+        }
         Ok(Some(ClaimJobResponse {
             job_id,
             kind,
             attempt,
             lease_token,
             lease_secs: LEASE_DURATION_SECS,
-            limits: WorkerLimits::default(),
+            limits,
             validate_bot,
             run_series,
         }))

@@ -1,9 +1,10 @@
 //! Validation, local execution, and daemon job runner for `arena_worker`.
 
+use crate::cache::CwasmCache;
 use crate::client::{ClientError, WorkerClient};
 use crate::sandbox::{
-    compile_in_subprocess, compile_in_subprocess_with_exe, execute_turn, SandboxEngine,
-    TurnExecError,
+    compile_in_subprocess, compile_in_subprocess_with_exe, engine_fingerprint, execute_turn,
+    SandboxEngine, TurnExecError,
 };
 use arena_core::crypto::sha256_hex;
 use arena_core::{
@@ -26,9 +27,35 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const HEARTBEAT_INTERVAL_SECS: u64 = 30;
+const MIN_COMPILE_TIMEOUT_SECS: u64 = 1;
+const MAX_COMPILE_TIMEOUT_SECS: u64 = 600;
+
+/// Resolves effective compile limits for a job, applying `ARENA_COMPILE_TIMEOUT_SECS` (clamped `1..=600`)
+/// when set, or enforcing the `DEFAULT_SERIES_COMPILE_TIMEOUT_SECS` floor for already-validated series runs.
+pub fn effective_compile_limits(
+    base: &WorkerLimits,
+    is_series: bool,
+    env_override: Option<u64>,
+) -> WorkerLimits {
+    let mut effective = base.clone();
+    if let Some(secs) = env_override {
+        effective.compile_timeout_secs = secs.clamp(MIN_COMPILE_TIMEOUT_SECS, MAX_COMPILE_TIMEOUT_SECS);
+    } else if is_series {
+        effective.compile_timeout_secs = effective
+            .compile_timeout_secs
+            .max(arena_core::DEFAULT_SERIES_COMPILE_TIMEOUT_SECS);
+    }
+    effective
+}
+
+fn compile_timeout_env_override() -> Option<u64> {
+    std::env::var("ARENA_COMPILE_TIMEOUT_SECS")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+}
 
 struct TempDirGuard(PathBuf);
 
@@ -137,6 +164,33 @@ pub fn validate_wasm_file_with_exe(
     limits: &WorkerLimits,
     cancelled: Arc<AtomicBool>,
     stderr_passthrough: bool,
+) -> Result<SubmitValidationRequest, WorkerFailCode> {
+    validate_wasm_file_inner(
+        exe,
+        wasm_path,
+        prt_str,
+        smoke_turns,
+        smoke_seed,
+        hmac_secret,
+        limits,
+        cancelled,
+        stderr_passthrough,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_wasm_file_inner(
+    exe: &Path,
+    wasm_path: &Path,
+    prt_str: &str,
+    smoke_turns: u32,
+    smoke_seed: u64,
+    hmac_secret: &[u8],
+    limits: &WorkerLimits,
+    cancelled: Arc<AtomicBool>,
+    stderr_passthrough: bool,
+    cache_target: Option<(&CwasmCache, &str)>,
 ) -> Result<SubmitValidationRequest, WorkerFailCode> {
     let Some(bot_prt) = parse_stock_prt(prt_str) else {
         return Ok(SubmitValidationRequest {
@@ -268,6 +322,15 @@ pub fn validate_wasm_file_with_exe(
                         validated_at: utc_sqlite_now(),
                     },
                 });
+            }
+        }
+    }
+
+    if let Some((cache, wasm_sha)) = cache_target {
+        if cache.is_enabled() {
+            let fp = engine_fingerprint(limits);
+            if let Err(err) = cache.put_from_file(wasm_sha, &fp, &cwasm_path) {
+                eprintln!("warning: failed to populate cwasm cache after validation: {}", err);
             }
         }
     }
@@ -600,15 +663,26 @@ fn execute_validate_job(
         let _ = client.fail_job(job_id, lease_token, WorkerFailCode::WorkerInternalError, true);
         return;
     }
-    let req = match validate_wasm_file(
+    let val_limits = effective_compile_limits(limits, false, compile_timeout_env_override());
+    let cache = CwasmCache::from_env();
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(_) => {
+            let _ = client.fail_job(job_id, lease_token, WorkerFailCode::WorkerInternalError, true);
+            return;
+        }
+    };
+    let req = match validate_wasm_file_inner(
+        &exe,
         &wasm_path,
         &payload.prt,
         payload.smoke_turns,
         payload.smoke_seed,
         hmac_secret,
-        limits,
+        &val_limits,
         cancelled.clone(),
         false,
+        Some((&cache, &actual_sha)),
     ) {
         Ok(r) => r,
         Err(code) => {
@@ -720,9 +794,34 @@ fn execute_series_job(
             }
         }
     }
+    let series_limits = effective_compile_limits(limits, true, compile_timeout_env_override());
+    let cache = CwasmCache::from_env();
+    let fp = engine_fingerprint(&series_limits);
     for (bid, sha) in needed_bots {
         if cancelled.load(Ordering::Relaxed) {
             return;
+        }
+        if let Some(cached_path) = cache.get(&sha, &fp, series_limits.cwasm_max_bytes) {
+            let t0 = Instant::now();
+            match sandbox.load_compiled_module(&cached_path) {
+                Ok(m) => {
+                    eprintln!(
+                        "Job #{} bot {} cwasm cache HIT (deserialize_ms={})",
+                        job_id,
+                        bid,
+                        t0.elapsed().as_millis()
+                    );
+                    modules.insert(bid, m);
+                    continue;
+                }
+                Err(e) => {
+                    eprintln!(
+                        "Job #{} bot {} cached cwasm failed to load ({}); invalidating and recompiling",
+                        job_id, bid, e
+                    );
+                    cache.invalidate(&sha, &fp);
+                }
+            }
         }
         let cwasm_path = match download_and_compile(
             client,
@@ -731,7 +830,7 @@ fn execute_series_job(
             bid,
             &sha,
             tmp.path(),
-            limits,
+            &series_limits,
             &cancelled,
         ) {
             Ok(p) => p,
@@ -745,6 +844,14 @@ fn execute_series_job(
         };
         match sandbox.load_compiled_module(&cwasm_path) {
             Ok(m) => {
+                if cache.is_enabled() {
+                    if let Err(err) = cache.put_from_file(&sha, &fp, &cwasm_path) {
+                        eprintln!(
+                            "Job #{} bot {} warning: failed to populate cwasm cache: {}",
+                            job_id, bid, err
+                        );
+                    }
+                }
                 modules.insert(bid, m);
             }
             Err(e) => {

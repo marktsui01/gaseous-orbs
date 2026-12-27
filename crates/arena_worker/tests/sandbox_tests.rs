@@ -545,3 +545,151 @@ fn validate_wasm_file_accepts_valid_and_rejects_bad_import_and_smoke_fault() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cwasm_cache_hit_lru_eviction_and_validation_guards() {
+    use arena_worker::cache::CwasmCache;
+    use arena_worker::sandbox::engine_fingerprint;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    let dir = std::env::temp_dir().join(format!("arena_cwasm_cache_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let src_dir = std::env::temp_dir().join(format!("arena_cwasm_src_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&src_dir);
+    std::fs::create_dir_all(&src_dir).unwrap();
+
+    let limits = WorkerLimits::default();
+    let fp = engine_fingerprint(&limits);
+
+    // Timeout and compile memory changes do NOT alter the engine fingerprint.
+    let diff_timeout = WorkerLimits {
+        compile_timeout_secs: 90,
+        compile_memory_bytes: 512 * 1024 * 1024,
+        ..limits.clone()
+    };
+    assert_eq!(fp, engine_fingerprint(&diff_timeout));
+
+    // Execution/memory reservation changes DO alter the engine fingerprint.
+    let diff_mem = WorkerLimits {
+        memory_bytes: 16 * 1024 * 1024,
+        ..limits.clone()
+    };
+    assert_ne!(fp, engine_fingerprint(&diff_mem));
+
+    let sha1 = "a".repeat(64);
+    let sha2 = "b".repeat(64);
+    let sha3 = "c".repeat(64);
+
+    let f1 = src_dir.join("1.cwasm");
+    let f2 = src_dir.join("2.cwasm");
+    let f3 = src_dir.join("3.cwasm");
+    std::fs::write(&f1, vec![1u8; 60]).unwrap();
+    std::fs::write(&f2, vec![2u8; 60]).unwrap();
+    std::fs::write(&f3, vec![3u8; 60]).unwrap();
+
+    // Cap fits two 60-byte entries, evicts the least-recently-used on the third insert.
+    let cache = CwasmCache::new(dir.clone(), 130);
+    // Reject malformed keys without creating entries.
+    assert!(cache.put_from_file("../bad", &fp, &f1).is_err());
+    assert!(cache.get("../bad", &fp, 1024).is_none());
+
+    cache.put_from_file(&sha1, &fp, &f1).expect("put sha1");
+    let mode = std::fs::symlink_metadata(&dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700, "cache dir must be private 0o700");
+
+    std::thread::sleep(Duration::from_millis(30));
+    cache.put_from_file(&sha2, &fp, &f2).expect("put sha2");
+
+    // Touch sha1 via get() so sha2 becomes the oldest entry.
+    std::thread::sleep(Duration::from_millis(30));
+    assert!(cache.get(&sha1, &fp, 1024).is_some());
+    assert!(cache.get(&sha1, &engine_fingerprint(&diff_mem), 1024).is_none());
+
+    std::thread::sleep(Duration::from_millis(30));
+    cache.put_from_file(&sha3, &fp, &f3).expect("put sha3 triggers LRU eviction");
+
+    assert!(cache.get(&sha1, &fp, 1024).is_some(), "sha1 was touched and should stay");
+    assert!(cache.get(&sha3, &fp, 1024).is_some(), "sha3 was just inserted and should stay");
+    assert!(cache.get(&sha2, &fp, 1024).is_none(), "sha2 should have been evicted");
+
+    // Respects max_file_bytes guard.
+    assert!(cache.get(&sha1, &fp, 10).is_none());
+
+    // Disabled cache (max_bytes = 0) never hits.
+    let disabled = CwasmCache::new(dir.clone(), 0);
+    assert!(!disabled.is_enabled());
+    assert!(disabled.get(&sha1, &fp, 1024).is_none());
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&src_dir);
+}
+
+#[test]
+fn cwasm_cache_corrupt_entry_invalidates_and_recompiles() {
+    use arena_worker::cache::CwasmCache;
+    use arena_worker::sandbox::engine_fingerprint;
+
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_arena_worker"));
+    let dir = std::env::temp_dir().join(format!("arena_cwasm_corrupt_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cache_dir = dir.join("cache");
+    let cache = CwasmCache::new(cache_dir.clone(), 16 * 1024 * 1024);
+
+    let limits = WorkerLimits::default();
+    let fp = engine_fingerprint(&limits);
+    let wasm = wat::parse_str(wat_write_const(r#"{"orders":{}}"#)).unwrap();
+    let sha = arena_core::crypto::sha256_hex(&wasm);
+    let wasm_path = dir.join("bot.wasm");
+    let cwasm_path = dir.join("bot.cwasm");
+    let bad_path = dir.join("bad.cwasm");
+    std::fs::write(&wasm_path, &wasm).unwrap();
+    std::fs::write(&bad_path, b"not a valid cwasm module").unwrap();
+
+    // Seed corrupt entry and confirm load fails, then invalidate cleanly.
+    let cached_bad = cache.put_from_file(&sha, &fp, &bad_path).expect("put corrupt");
+    let sandbox = SandboxEngine::new(&limits, Arc::new(AtomicBool::new(false))).unwrap();
+    assert!(sandbox.load_compiled_module(&cached_bad).is_err());
+    cache.invalidate(&sha, &fp);
+    assert!(cache.get(&sha, &fp, limits.cwasm_max_bytes).is_none());
+
+    // Compile fresh, repopulate cache, and load from cached copy.
+    arena_worker::sandbox::compile_in_subprocess_with_exe(
+        exe,
+        &wasm_path,
+        &cwasm_path,
+        &limits,
+        &AtomicBool::new(false),
+    )
+    .expect("compile fresh");
+    cache.put_from_file(&sha, &fp, &cwasm_path).expect("put valid");
+    let hit = cache.get(&sha, &fp, limits.cwasm_max_bytes).expect("cache hit");
+    let module = sandbox.load_compiled_module(&hit).expect("load repopulated cwasm");
+    let ok = execute_turn(&sandbox, &module, &sample_request(), b"sec", 1, &limits, false)
+        .expect("execute cached module");
+    assert!(ok.fuel_used > 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn effective_compile_limits_applies_series_floor_and_env_override() {
+    use arena_worker::runner::effective_compile_limits;
+
+    let def = WorkerLimits::default();
+    assert_eq!(def.compile_timeout_secs, 60);
+    assert_eq!(arena_core::DEFAULT_SERIES_COMPILE_TIMEOUT_SECS, 90);
+
+    assert_eq!(effective_compile_limits(&def, false, None).compile_timeout_secs, 60);
+    assert_eq!(effective_compile_limits(&def, true, None).compile_timeout_secs, 90);
+    assert_eq!(effective_compile_limits(&def, true, Some(0)).compile_timeout_secs, 1);
+    assert_eq!(effective_compile_limits(&def, false, Some(45)).compile_timeout_secs, 45);
+    assert_eq!(effective_compile_limits(&def, true, Some(999)).compile_timeout_secs, 600);
+
+    let higher = WorkerLimits {
+        compile_timeout_secs: 120,
+        ..def
+    };
+    assert_eq!(effective_compile_limits(&higher, true, None).compile_timeout_secs, 120);
+}

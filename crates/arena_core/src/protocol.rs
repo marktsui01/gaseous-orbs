@@ -165,6 +165,9 @@ pub struct WorkerLimits {
     pub max_consecutive_faults: u32,
 }
 
+pub const DEFAULT_COMPILE_TIMEOUT_SECS: u64 = 60;
+pub const DEFAULT_SERIES_COMPILE_TIMEOUT_SECS: u64 = 90;
+
 impl Default for WorkerLimits {
     fn default() -> Self {
         Self {
@@ -175,7 +178,7 @@ impl Default for WorkerLimits {
             stdout_bytes: 512 * 1024,
             bot_state_bytes: MAX_BOT_STATE_BYTES,
             cwasm_max_bytes: 32 * 1024 * 1024,
-            compile_timeout_secs: 20,
+            compile_timeout_secs: DEFAULT_COMPILE_TIMEOUT_SECS,
             compile_memory_bytes: 256 * 1024 * 1024,
             max_consecutive_faults: 5,
         }

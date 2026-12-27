@@ -27,6 +27,7 @@ const RLIMIT_AS_HEADROOM_BYTES: u64 = 256 * 1024 * 1024;
 
 pub fn build_engine_config(limits: &WorkerLimits) -> Config {
     let mut cfg = Config::new();
+    cfg.cranelift_opt_level(wasmtime::OptLevel::Speed);
     cfg.consume_fuel(true);
     cfg.epoch_interruption(true);
     cfg.cranelift_nan_canonicalization(true);
@@ -43,6 +44,22 @@ pub fn build_engine_config(limits: &WorkerLimits) -> Config {
     cfg.memory_guard_size(64 * 1024);
     cfg.memory_reservation_for_growth(0);
     cfg
+}
+
+/// Stable short hash identifying the compiled `.cwasm` engine/arch/config contract.
+/// Deliberately excludes `compile_timeout_secs` and `compile_memory_bytes` so a module
+/// compiled during `validate_bot` (60s) hits the exact same cache key in `run_series` (90s).
+pub fn engine_fingerprint(limits: &WorkerLimits) -> String {
+    let canonical = format!(
+        "v1|arch={}|os={}|worker={}|opt=speed|fuel=1|epoch=1|nan=1|stack={}|mem={}|cwasm_max={}|guard=65536|growth=0|simd=1|bulk=1|mv=1|rsimd=0|mem64=0|mmem=0",
+        std::env::consts::ARCH,
+        std::env::consts::OS,
+        env!("CARGO_PKG_VERSION"),
+        limits.stack_bytes,
+        limits.memory_bytes,
+        limits.cwasm_max_bytes
+    );
+    arena_core::crypto::sha256_hex(canonical.as_bytes())[..16].to_string()
 }
 
 pub struct SandboxEngine {
@@ -411,7 +428,9 @@ pub fn compile_in_subprocess_with_exe(
     }
 
     let pid = child.id();
-    let deadline = Instant::now() + Duration::from_secs(limits.compile_timeout_secs);
+    let started = Instant::now();
+    let mut peak_rss_bytes = 0u64;
+    let deadline = started + Duration::from_secs(limits.compile_timeout_secs);
     loop {
         if cancelled.load(Ordering::Relaxed) {
             let _ = child.kill();
@@ -424,12 +443,25 @@ pub fn compile_in_subprocess_with_exe(
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
+            eprintln!(
+                "compile_in_subprocess timeout: limit_secs={} elapsed_ms={} peak_rss_bytes={}",
+                limits.compile_timeout_secs,
+                started.elapsed().as_millis(),
+                peak_rss_bytes
+            );
             return Err(RejectCode::CompileTimeout);
         }
         if let Some(rss) = read_proc_rss_bytes(pid) {
+            peak_rss_bytes = peak_rss_bytes.max(rss);
             if rss > limits.compile_memory_bytes {
                 let _ = child.kill();
                 let _ = child.wait();
+                eprintln!(
+                    "compile_in_subprocess oom: limit_bytes={} elapsed_ms={} peak_rss_bytes={}",
+                    limits.compile_memory_bytes,
+                    started.elapsed().as_millis(),
+                    peak_rss_bytes
+                );
                 return Err(RejectCode::CompileOutOfMemory);
             }
         }
@@ -442,6 +474,12 @@ pub fn compile_in_subprocess_with_exe(
     if output.status.success() {
         if let Some(size_s) = line.strip_prefix("OK:") {
             let size = size_s.trim().parse::<u64>().map_err(|_| RejectCode::WorkerError)?;
+            eprintln!(
+                "compile_in_subprocess ok: cwasm_bytes={} elapsed_ms={} peak_rss_bytes={}",
+                size,
+                started.elapsed().as_millis(),
+                peak_rss_bytes
+            );
             return Ok(size);
         }
         return Err(RejectCode::WorkerError);

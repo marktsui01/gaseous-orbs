@@ -588,7 +588,7 @@ Response `200`: `{ "series": ArenaSeries, "games": [ArenaGame] }`.
 | `UnsupportedImport` | Imports anything outside `wasi_snapshot_preview1` |
 | `UnsupportedFeature` | Uses disabled WASM features (`threads`, `memory64`, `relaxed-simd`, etc.) |
 | `NoStartExport` | Missing `_start` export |
-| `CompileTimeout` | Subprocess compilation exceeded `20 s` |
+| `CompileTimeout` | Subprocess compilation exceeded `60 s` validation cap (`90 s` for already-validated series runs; worker env-overrideable) |
 | `CompileOutOfMemory` | Subprocess compilation exceeded `256 MiB` |
 | `CompiledTooLarge` | Compiled `.cwasm` exceeded `32 MiB` |
 | `SmokeTestFault` | A turn of the 4-turn smoke test faulted (see `validation.fault_code`) |
