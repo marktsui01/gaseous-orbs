@@ -106,6 +106,8 @@ if __name__ == "__main__":
 
 ## 4. Fly.io Production Migration Runbook
 
+**Upgrading v2 to v3:** run `scripts/deploy_v3.sh` instead of the steps below. It rehearses on a copy, builds the image, freezes the server, backs up, migrates, swaps, deploys both apps and verifies. `--check` only rehearses, and `--rollback <backup dir>` undoes it. The steps below remain the reference for other migrations.
+
 The Fly deployment runs a **single Machine** with a persistent volume mounted at `/data` (`/data/stars.db`). Notice `Dockerfile` includes `sqlite3` (for online `.backup` snapshots and pure-SQL migrations) and passes `CMD` through `ENTRYPOINT` so the Machine can optionally enter a quiet maintenance sleep while keeping SSH/SFTP online.
 
 ### Step 1: Take an Online Backup on the Fly Volume & Download It
@@ -121,7 +123,9 @@ fly sftp get /data/stars.pre-v2.db ./stars-fly-pre-v2.db
 ### Step 2: Optional Strict Write-Freeze (If Players Might Submit Turns Mid-Migration)
 If active multiplayer games are underway and you want to prevent any writes between backup and swap while keeping SSH/SFTP open:
 ```bash
-fly machine update <MACHINE_ID> --command "sleep 3600" -y
+# --autostop=false: Fly would otherwise suspend the idle machine and cut off SSH.
+# --skip-health-checks: nothing answers on the port while the server is stopped.
+fly machine update <MACHINE_ID> --command "sleep 3600" --autostop=false --skip-health-checks -y
 # Re-take the final snapshot now that /app/server is stopped:
 fly ssh console -C "sqlite3 /data/stars.db '.backup /data/stars.pre-v2.db'"
 fly sftp get /data/stars.pre-v2.db ./stars-fly-pre-v2.db
@@ -176,4 +180,4 @@ fly deploy --ha=false
 | --- | --- | --- |
 | **`1`** | `2026-12-18` | Initial public baseline: `users`, `games`, `game_players`, `turn_history`, `empire_staged_orders`, `turn_battle_summaries`, `turn_score_cache`. |
 | **`2`** | `2026-12-20` | Adds `games.public_spectate` and its index; existing games migrate as private (`scripts/migrate_v2_spectate.py`). |
-| **`3`** | `2026-12-27` | Stores universe and replay snapshots as zstd blobs (`universe_zst`, `replays_zst`) instead of JSON text (`scripts/migrate_v3_compress.py`; follow Step 3B, and use the write-freeze in Step 2 because the whole file is replaced). |
+| **`3`** | `2026-12-27` | Stores universe and replay snapshots as zstd blobs (`universe_zst`, `replays_zst`) instead of JSON text (`scripts/migrate_v3_compress.py`, run on Fly by `scripts/deploy_v3.sh`). |
