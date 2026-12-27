@@ -2061,7 +2061,13 @@ fn bomber_cap(ctx: &EmpirePlan, yard: &Yard) -> u32 {
         ..
     } = *ctx;
     let Yard { is_ar_col, .. } = *yard;
-    let max_b = if view.width >= 1200.0 { 28 } else { 20 };
+    let max_b = if profile.sustained_bombing {
+        60
+    } else if view.width >= 1200.0 {
+        28
+    } else {
+        20
+    };
     let base_b = if profile.difficulty >= AiDifficulty::Hard {
         (inv.warships / 3)
             .max((view.owned_planets.len() as u32 / 3).min(inv.warships / 2))

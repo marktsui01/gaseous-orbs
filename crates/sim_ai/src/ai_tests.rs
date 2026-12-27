@@ -12781,3 +12781,223 @@ fn frigate_rush_damage_telemetry() {
         }
     }
 }
+
+/// Two empires with every world but the given enemy colonies emptied, and empire 2 owning one
+/// uncloaked ramscoop bomber wing. Empire 2's home sits at (400, 400).
+struct BomberCampaign {
+    g: sim_core::state::UniverseState,
+    wing: sim_core::state::DesignId,
+}
+
+impl BomberCampaign {
+    const FLEET: sim_core::state::FleetId = 9950;
+
+    fn new(enemy_colonies: &[(f32, f32)]) -> Self {
+        use sim_core::state::{ComponentId, PlanetIntel, ShipDesign, SlotAssignment, TechLevels};
+        let mut g = generate_galaxy(9507, 40, 2);
+        g.year = 2470;
+        g.fleets.clear();
+        for e in [1, 2] {
+            g.empires.get_mut(&e).unwrap().tech = TechLevels::new(8, 8, 9, 10, 6, 4);
+        }
+        let mut free = Vec::new();
+        for (i, p) in g.planets.iter_mut().enumerate() {
+            if p.owner == Some(2) && p.is_homeworld {
+                (p.x, p.y) = (400.0, 400.0);
+            } else {
+                // Park spare worlds out of the way; the ones we need are placed below.
+                (p.owner, p.starbase, p.population) = (None, None, 0);
+                (p.x, p.y) = (5.0, 5.0 + i as f32 * 4.0);
+                free.push(i);
+            }
+        }
+        for (&i, &(x, y)) in free.iter().zip(enemy_colonies) {
+            let p = &mut g.planets[i];
+            (p.x, p.y) = (x, y);
+            (p.owner, p.population, p.defenses) = (Some(1), 50_000, 0);
+        }
+        let year = g.year;
+        let colonies: Vec<_> = g
+            .planets
+            .iter()
+            .filter(|p| p.owner == Some(1))
+            .map(|p| p.id)
+            .collect();
+        let emp = g.empires.get_mut(&2).unwrap();
+        for id in colonies {
+            emp.planet_intel.insert(
+                id,
+                PlanetIntel {
+                    planet_id: id,
+                    last_seen_year: year,
+                    owner: Some(1),
+                    estimated_pop: Some(50_000),
+                    defenses: Some(0),
+                    has_starbase: false,
+                    is_orbital_colony: false,
+                    env: None,
+                    original_env: None,
+                    concentrations: None,
+                    surface: None,
+                },
+            );
+        }
+        let wing = emp.designs.iter().map(|d| d.id).max().unwrap() + 1;
+        emp.designs.push(ShipDesign {
+            id: wing,
+            name: "Wing".into(),
+            hull: HullId::B17Bomber,
+            slots: vec![
+                SlotAssignment {
+                    slot_index: 0,
+                    component: ComponentId::SubGalacticScoop,
+                    count: 1,
+                },
+                SlotAssignment {
+                    slot_index: 1,
+                    component: ComponentId::LadyFingerBomb,
+                    count: 2,
+                },
+            ],
+        });
+        Self { g, wing }
+    }
+
+    fn colony_at(&self, (x, y): (f32, f32)) -> sim_core::state::PlanetId {
+        let p = self.g.planets.iter().find(|p| (p.x, p.y) == (x, y));
+        p.expect("colony").id
+    }
+
+    /// Four bombers at `at`, already flying to bombard the colony at `to`.
+    fn launch(&mut self, at: (f32, f32), to: (f32, f32), warp: u8, fuel: u32) {
+        let target = self.colony_at(to);
+        self.g.fleets.insert(
+            Self::FLEET,
+            sim_core::state::Fleet {
+                id: Self::FLEET,
+                owner: 2,
+                name: "Wing".into(),
+                x: at.0,
+                y: at.1,
+                ships: BTreeMap::from([(self.wing, 4)]),
+                fuel,
+                cargo_minerals: Minerals::zero(),
+                cargo_colonists: 0,
+                waypoints: vec![Waypoint {
+                    x: to.0,
+                    y: to.1,
+                    planet_id: Some(target),
+                    target_fleet_id: None,
+                    warp,
+                    task: WaypointTask::Bombard,
+                }],
+                battle_plan: BattlePlan::default(),
+                repeat_orders: false,
+                armor_damage: BTreeMap::new(),
+            },
+        );
+    }
+
+    /// The wing's next waypoint after the AI has planned this year.
+    fn next_waypoint(&self, difficulty: AiDifficulty) -> Waypoint {
+        let ord = plan_turn_with_difficulty(
+            &build_player_view(&self.g, 2).unwrap(),
+            difficulty,
+            &mut ChaCha8Rng::seed_from_u64(9507),
+        );
+        ord.fleet_waypoints
+            .get(&Self::FLEET)
+            .unwrap_or(&self.g.fleets[&Self::FLEET].waypoints)
+            .first()
+            .expect("the wing has somewhere to go")
+            .clone()
+    }
+}
+
+#[test]
+fn expert_bombers_in_flight_switch_to_a_much_nearer_world() {
+    let (near, far) = ((460.0, 400.0), (780.0, 400.0));
+    let mut c = BomberCampaign::new(&[near, far]);
+    c.launch((430.0, 400.0), far, 5, 400);
+    let near_id = c.colony_at(near);
+    assert_eq!(
+        c.next_waypoint(AiDifficulty::Expert).planet_id,
+        Some(near_id)
+    );
+    // Hard keeps its simpler habit of finishing the trip it started.
+    let far_id = c.colony_at(far);
+    assert_eq!(c.next_waypoint(AiDifficulty::Hard).planet_id, Some(far_id));
+}
+
+#[test]
+fn expert_bombers_spend_fuel_on_long_trips_and_coast_when_dry() {
+    let far = (780.0, 400.0);
+    let mut c = BomberCampaign::new(&[far]);
+    c.launch((450.0, 400.0), far, 5, 400);
+    let free =
+        sim_core::turn::fleet_free_warp(&c.g.fleets[&BomberCampaign::FLEET], &c.g.empires[&2]);
+    let trip = |c: &BomberCampaign, w| {
+        sim_core::turn::fleet_leg_fuel(
+            &c.g.fleets[&BomberCampaign::FLEET],
+            &c.g.empires[&2],
+            w,
+            330.0,
+        )
+    };
+    assert!(
+        trip(&c, free + 1) > 400,
+        "the whole trip is not affordable above free warp"
+    );
+    assert!(c.next_waypoint(AiDifficulty::Expert).warp > free);
+
+    c.g.fleets.get_mut(&BomberCampaign::FLEET).unwrap().fuel = 0;
+    assert_eq!(c.next_waypoint(AiDifficulty::Expert).warp, free);
+}
+
+#[test]
+fn a_newer_bomber_design_does_not_recall_a_wing_on_campaign() {
+    use sim_core::state::{ComponentId, ShipDesign, SlotAssignment};
+    let target = (520.0, 400.0);
+    let mut c = BomberCampaign::new(&[target]);
+    c.launch((480.0, 400.0), target, 6, 400);
+    // The wing flies an old hull; plenty of newer bombers already exist, and there are enough
+    // designs for the AI to start retiring old ones.
+    let emp = c.g.empires.get_mut(&2).unwrap();
+    let old = emp.designs.iter_mut().find(|d| d.id == c.wing).unwrap();
+    old.hull = HullId::Bomber;
+    for i in 0..10 {
+        emp.designs.push(ShipDesign {
+            id: c.wing + 1 + i,
+            name: format!("New Wing {i}"),
+            hull: HullId::B17Bomber,
+            slots: vec![
+                SlotAssignment {
+                    slot_index: 0,
+                    component: ComponentId::SubGalacticScoop,
+                    count: 1,
+                },
+                SlotAssignment {
+                    slot_index: 1,
+                    component: ComponentId::CherryBomb,
+                    count: 4,
+                },
+            ],
+        });
+    }
+    let mut reserve = c.g.fleets[&BomberCampaign::FLEET].clone();
+    reserve.id = BomberCampaign::FLEET + 1;
+    (reserve.x, reserve.y) = (400.0, 400.0);
+    reserve.waypoints.clear();
+    reserve.ships = (0..10).map(|i| (c.wing + 1 + i, 3)).collect();
+    c.g.fleets.insert(reserve.id, reserve);
+
+    assert_eq!(
+        c.next_waypoint(AiDifficulty::Expert).task,
+        WaypointTask::Bombard
+    );
+    // Tiers without sustained bombing still recall it, so the setup does reach the retirement rule.
+    assert_eq!(
+        c.next_waypoint(AiDifficulty::Hard).task,
+        WaypointTask::Scrap
+    );
+}

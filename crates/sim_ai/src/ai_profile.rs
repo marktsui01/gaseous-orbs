@@ -126,6 +126,9 @@ pub struct AiProfile {
     pub in_character_bias: f32,
     pub enable_counter_design: bool,
     pub enable_siege_escort: bool,
+    /// Keep bombers working until the enemy is gone: more of them, sent to nearby worlds, re-targeted
+    /// every year, flown at full speed while fuel lasts, and never recalled mid-flight for scrap.
+    pub sustained_bombing: bool,
     /// Optional runtime overrides for zero-recompile parameter exploration (default: all `None`).
     pub tuning: AiTuningOverrides,
 }
@@ -183,6 +186,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             in_character_bias: 0.5,
             enable_counter_design: false,
             enable_siege_escort: false,
+            sustained_bombing: false,
             tuning: AiTuningOverrides::default(),
         },
         AiArchetype::Standard(AiDifficulty::Passive) => AiProfile {
@@ -206,6 +210,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             in_character_bias: 0.0,
             enable_counter_design: false,
             enable_siege_escort: false,
+            sustained_bombing: false,
             tuning: AiTuningOverrides::default(),
         },
         AiArchetype::Standard(AiDifficulty::Easy) => AiProfile {
@@ -229,6 +234,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             in_character_bias: 0.75,
             enable_counter_design: false,
             enable_siege_escort: false,
+            sustained_bombing: false,
             tuning: AiTuningOverrides::default(),
         },
         AiArchetype::Standard(AiDifficulty::Standard) => AiProfile {
@@ -252,6 +258,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             in_character_bias: 0.90,
             enable_counter_design: true,
             enable_siege_escort: false,
+            sustained_bombing: false,
             tuning: AiTuningOverrides::default(),
         },
         AiArchetype::Standard(AiDifficulty::Hard) => AiProfile {
@@ -275,6 +282,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             in_character_bias: 0.95,
             enable_counter_design: true,
             enable_siege_escort: true,
+            sustained_bombing: false,
             tuning: AiTuningOverrides::default(),
         },
         AiArchetype::Standard(AiDifficulty::Expert) => AiProfile {
@@ -298,6 +306,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             in_character_bias: 0.95,
             enable_counter_design: true,
             enable_siege_escort: true,
+            sustained_bombing: true,
             tuning: AiTuningOverrides::default(),
         },
         AiArchetype::FrigateRushCheese => AiProfile {
@@ -321,6 +330,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             in_character_bias: 0.7,
             enable_counter_design: false,
             enable_siege_escort: true,
+            sustained_bombing: true,
             tuning: AiTuningOverrides::default(),
         },
         AiArchetype::PureEcoTurtle => AiProfile {
@@ -344,6 +354,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             in_character_bias: 0.8,
             enable_counter_design: false,
             enable_siege_escort: false,
+            sustained_bombing: false,
             tuning: AiTuningOverrides::default(),
         },
         AiArchetype::PacketSpamCheese => AiProfile {
@@ -367,6 +378,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             in_character_bias: 1.0,
             enable_counter_design: false,
             enable_siege_escort: true,
+            sustained_bombing: false,
             tuning: AiTuningOverrides::default(),
         },
         AiArchetype::MineWallCheese => AiProfile {
@@ -390,6 +402,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             in_character_bias: 1.0,
             enable_counter_design: true,
             enable_siege_escort: true,
+            sustained_bombing: false,
             tuning: AiTuningOverrides::default(),
         },
     };

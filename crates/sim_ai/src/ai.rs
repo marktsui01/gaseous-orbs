@@ -1813,8 +1813,14 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
                         matches!(d.hull, HullId::SmallFreighter | HullId::MediumFreighter)
                     })
             });
+        // A bomber wing in flight or over its target finishes the job; only idle ones are recycled.
+        let bomber_on_campaign = profile.sustained_bombing
+            && fc.has_bombs
+            && (fleet_is_moving(f)
+                || f.waypoints.iter().any(|w| w.task == WaypointTask::Bombard));
         let scrap_obsolete_bomber = profile.difficulty == AiDifficulty::Expert
             && ship_design_pressure
+            && !bomber_on_campaign
             && has_heavy_bomber_design
             && fc.role == FleetRole::Bomber
             && !f.ships.is_empty()
@@ -1848,6 +1854,7 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
             .is_some_and(|w| w.task == WaypointTask::Scrap);
         let scrap_retired_design = !retiring_designs.is_empty()
             && !already_scrapping
+            && !bomber_on_campaign
             && f.cargo_colonists == 0
             && f.cargo_minerals.total() == 0
             && !f.ships.is_empty()
@@ -2162,7 +2169,10 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
                 || ar_trap_abort
             {
                 orders.fleet_waypoints.insert(f.id, Vec::new());
-            } else if !pen_scout_done {
+            } else if !pen_scout_done
+                && !(profile.sustained_bombing && fc.has_bombs && !already_scrapping)
+            {
+                // Everyone else finishes the trip; bombers re-check their target every year.
                 continue;
             }
         }
@@ -2464,6 +2474,16 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
                 }
             }
         }
+    }
+
+    if profile.sustained_bombing {
+        crate::ai_t4::spend_fuel_before_coasting(
+            view,
+            &didx,
+            &hostile_mfs,
+            &merged_away,
+            &mut orders,
+        );
     }
 
     orders

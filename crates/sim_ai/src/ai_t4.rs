@@ -406,6 +406,57 @@ pub(crate) fn append_ramscoop_overdrive_leg(
     }
 }
 
+/// Flies ramscoop combat fleets at the fastest warp the tank can pay for this year, then lets them
+/// coast at their free warp. Route planning picks one warp for a whole leg, so on a long trip it
+/// would otherwise crawl at free warp from the start and arrive with the fuel unspent.
+pub(crate) fn spend_fuel_before_coasting(
+    view: &PlayerView,
+    didx: &DesignIndex<'_>,
+    hostile_mfs: &[&Minefield],
+    merged_away: &BTreeSet<FleetId>,
+    orders: &mut EmpireOrders,
+) {
+    let emp = &view.empire;
+    for f in &view.owned_fleets {
+        let is_combat = f.ships.iter().any(|(&did, &c)| {
+            c > 0
+                && didx.get(did).is_some_and(|cd| {
+                    cd.is_bomber || (cd.stats.is_armed() && cd.stats.mine_layers.is_empty())
+                })
+        });
+        if !is_combat || merged_away.contains(&f.id) || !fleet_has_ramscoop(f, emp) {
+            continue;
+        }
+        let wps = orders.fleet_waypoints.get(&f.id).unwrap_or(&f.waypoints);
+        let Some(next) = wps.first() else {
+            continue;
+        };
+        let (dx, dy) = (next.x - f.x, next.y - f.y);
+        let dist = dx.hypot(dy);
+        let free_w = fleet_free_warp(f, emp);
+        let ideal_w = ai_t1::fleet_ideal_warp(f, emp);
+        if dist < 1.0
+            || free_w < 4
+            || next.warp >= ideal_w
+            || next.target_fleet_id.is_some()
+            || matches!(next.task, WaypointTask::Stargate { .. })
+        {
+            continue;
+        }
+        let faster = (next.warp + 1..=ideal_w).rev().find(|&w| {
+            let hop = (w as f32 * w as f32).min(dist);
+            let hop_end = (f.x + dx / dist * hop, f.y + dy / dist * hop);
+            fleet_leg_fuel(f, emp, w, hop) * 10 <= f.fuel * 9
+                && ai_t1::safe_fuel_warp_t1(f, emp, hostile_mfs, hop_end, w) == w
+        });
+        if let Some(w) = faster {
+            let mut wps = wps.clone();
+            wps[0].warp = w;
+            orders.fleet_waypoints.insert(f.id, wps);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn append_stargate_and_leg(
     f: &Fleet,
@@ -709,10 +760,8 @@ pub fn apply_cheese_orders_t4(
                     continue;
                 }
 
-                let bomber_cap = if warships_total >= 16 {
-                    4
-                } else if warships_total >= 8 {
-                    2
+                let bomber_cap = if warships_total >= 8 {
+                    (warships_total / 3).min(20)
                 } else {
                     0
                 };
@@ -1691,6 +1740,12 @@ pub fn dispatch_combat_fleet_t4_with_index(
             (dist_f * 0.55) as i32
         } else {
             dist_f as i32
+        };
+        // Slow bombers waste decades on long hauls, so distance outweighs the guarded-world bonus.
+        let dist = if profile.sustained_bombing && has_bombs {
+            dist * 4
+        } else {
+            dist
         };
         let regional_pen = if large_map && dist_f > 450.0 {
             ((dist_f - 450.0) * 1.8) as i32
