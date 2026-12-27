@@ -9,7 +9,11 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const SERVER_BIN = path.join(ROOT, "target", "debug", "server");
-const CHROMIUM_BIN = fs.existsSync("/usr/bin/chromium") ? "/usr/bin/chromium" : "chromium";
+// CHROMIUM_BIN overrides; otherwise use the first installed browser (CI runners ship Chrome).
+const CHROMIUM_BIN =
+  process.env.CHROMIUM_BIN ||
+  ["/usr/bin/chromium", "/usr/bin/google-chrome", "/opt/pw-browsers/chromium"].find((p) => fs.existsSync(p)) ||
+  "chromium";
 
 async function findFreePort() {
   return new Promise((resolve, reject) => {

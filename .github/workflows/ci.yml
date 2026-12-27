@@ -40,6 +40,29 @@ jobs:
       - name: Web UI unit tests
         run: node scripts/ui_unit_test.mjs
 
+  browser:
+    name: Browser & End-to-End Tests
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.101.0"
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Build server
+        run: cargo build --locked --bin server
+      - name: Desktop browser flows
+        run: node scripts/ui_browser_test.mjs
+      - name: Mobile browser flows
+        run: node scripts/ui_mobile_test.mjs
+      - name: End-to-end playtest
+        run: node scripts/e2e_playtest.mjs
+
   audit:
     name: Security Audit (cargo-audit)
     runs-on: ubuntu-latest

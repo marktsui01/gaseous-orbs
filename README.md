@@ -4,7 +4,7 @@ A solo-first (and async-multiplayer) 4X space strategy game inspired by **Stars!
 
 ## Quickstart
 
-Prerequisites: **Rust 1.88+** (`cargo`), plus **Node.js 20+** if running the Web UI / E2E test scripts.
+Prerequisites: **Rust** (the exact version pinned in `rust-toolchain.toml`, which `rustup` installs automatically), plus **Node.js 20+** if running the Web UI / E2E test scripts.
 
 ### Build & Run the Web UI
 ```bash
@@ -28,12 +28,15 @@ cargo run -p sim_cli -- sweep --turns 30 --seed 42
 ### Run Tests, Lint & Live E2E Playtest
 ```bash
 ./scripts/ci_check.sh   # mandatory pre-commit gate (mirrors .github/workflows/ci.yml; defaults to -j 1)
-cargo build --bin server && node scripts/e2e_playtest.mjs
+cargo build --bin server
+node scripts/e2e_playtest.mjs
+node scripts/ui_browser_test.mjs   # needs Chromium or Chrome; set CHROMIUM_BIN to override the path
+node scripts/ui_mobile_test.mjs
 ```
 See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full pre-commit workflow, parallelism overrides, and security/migration guidelines.
 
 ## Architecture
-- `crates/sim_core`: Pure deterministic simulation (galaxy generator, 9-step simultaneous annual turn resolver, manual & `Auto*` 4-resource economy, 6-field tech + miniaturization, 35 hulls + 153 components, 10 PRTs & 14 LRTs, `10×10` tactical VCR combat, fog-of-war `PlayerView`).
+- `crates/sim_core`: Pure deterministic simulation (galaxy generator, 9-step simultaneous annual turn resolver, manual & `Auto*` 4-resource economy, 6-field tech + miniaturization, 36 hulls + 158 components, 10 PRTs & 14 LRTs, `10×10` tactical VCR combat, fog-of-war `PlayerView`).
 - `crates/sim_ai`: Multi-tier non-cheating AI commander (`Passive`..`Expert`, frozen `Legacy` baseline, and sparring archetypes) operating strictly on `PlayerView`.
 - `crates/server`: Axum HTTP server + SQLite Turn-DAG save persistence with token-based user accounts, async multiplayer lobbies & turn-ready barriers, fixed human teams with shared vision, and strict `PlayerView` fog-of-war boundaries.
 - `crates/sim_cli`: Headless simulation CLI (battle showcase, deterministic sweeps, tournament matrix runner, and `ai_worker` subprocess binary).

@@ -18,6 +18,8 @@ This script mirrors `.github/workflows/ci.yml` on the repository's pinned Rust t
 
 GitHub CI also verifies that `.github/workflows/ci.yml`'s `toolchain:` matches `channel` in `rust-toolchain.toml`, so bump all four files together when upgrading Rust (`rustup toolchain install <ver> --component clippy --target wasm32-wasip1`).
 
+GitHub CI also runs a `Browser & End-to-End Tests` job (`ui_browser_test.mjs`, `ui_mobile_test.mjs`, `e2e_playtest.mjs`) that the local gate skips because it needs Chromium.
+
 In addition, `.github/workflows/ci.yml` runs a `Security Audit (cargo-audit)` job via `rustsec/audit-check@v2` on pushes, pull requests, manual dispatch, and a weekly Monday schedule to catch RustSec vulnerabilities without installing `cargo-audit` on resource-constrained hosts like the Raspberry Pi.
 
 ## Resource-Constrained Hosts (e.g. Raspberry Pi)
