@@ -3730,6 +3730,12 @@ pub fn design_ids_in_use(universe: &UniverseState, empire_id: EmpireId) -> BTree
 pub const MAX_SHIP_DESIGN_SLOTS: usize = 24;
 pub const MAX_STARBASE_DESIGN_SLOTS: usize = 10;
 
+/// How far past `next_design_id` a caller-chosen design id may reach. The counter is shared by
+/// every empire, so without a bound one order using a huge id would exhaust it for all of them.
+pub const MAX_DESIGN_ID_GAP: DesignId = 10_000;
+
+/// Adds a design, keeping a caller-chosen id only if it is free and within `MAX_DESIGN_ID_GAP`;
+/// otherwise the next id is assigned.
 pub fn add_design_to_empire(
     universe: &mut UniverseState,
     empire_id: EmpireId,
@@ -3761,7 +3767,10 @@ pub fn add_design_to_empire(
         ));
     }
 
-    let assigned_id = if design.id == 0 || emp.designs.iter().any(|d| d.id == design.id) {
+    let id_unusable = design.id == 0
+        || design.id > universe.next_design_id.saturating_add(MAX_DESIGN_ID_GAP)
+        || emp.designs.iter().any(|d| d.id == design.id);
+    let assigned_id = if id_unusable {
         let id = universe.next_design_id;
         universe.next_design_id = universe
             .next_design_id

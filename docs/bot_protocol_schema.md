@@ -207,7 +207,7 @@ See [examples/bot_turn_response.json](examples/bot_turn_response.json) for a sin
   ]
 }
 ```
-- Pass `"id": 0` to auto-assign the next free `DesignId`, or pass an unused positive `DesignId` if you want to reference it immediately in `planet_queues` on the same turn (if an ID already exists on your empire, the server assigns `next_design_id` instead).
+- Pass `"id": 0` to auto-assign the next free `DesignId`, or pass an unused positive `DesignId` if you want to reference it immediately in `planet_queues` on the same turn (if an ID already exists on your empire, or is more than `10,000` above the game's highest assigned ID, the server assigns `next_design_id` instead).
 - Design `name` must be non-empty, single-line, and `<= 48` characters.
 - Slot indices, allowed slot types, max counts, tech requirements, and PRT/LRT gates are validated against `GET /api/catalog` (`hull_spec` / `component_spec` / `trait_req`).
 - Limits: **24** ship designs and **10** starbase designs per empire.

@@ -4414,3 +4414,193 @@ async fn wormholes_and_mystery_trader_toggles_propagate_and_persist() {
     assert_eq!(g_body["view"]["enable_mystery_trader"], json!(true));
     let _ = db;
 }
+
+/// Starts a two-human game and returns `(host, guest, game_id, first_turn_id)`.
+async fn start_duel(router: &axum::Router) -> (AuthedApp, AuthedApp, i64, i64) {
+    let host = register_client(router, "duel_host").await;
+    let guest = register_client(router, "duel_guest").await;
+    let (st, lob) = json_req(
+        &host,
+        "POST",
+        "/api/games/lobby",
+        Some(json!({
+            "name": "Duel",
+            "seed": 77,
+            "num_planets": 28,
+            "num_humans": 2,
+            "num_empires": 2
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let gid = lob["game_id"].as_i64().unwrap();
+    json_req(
+        &guest,
+        "POST",
+        "/api/games/join",
+        Some(json!({ "invite_code": lob["invite_code"] })),
+    )
+    .await;
+    json_req(
+        &guest,
+        "PUT",
+        &format!("/api/games/{}/lobby/seat", gid),
+        Some(json!({ "action": "self", "ready": true })),
+    )
+    .await;
+    let (st, g) = json_req(&host, "POST", &format!("/api/games/{}/start", gid), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let turn_id = g["timeline"]["current_turn_id"].as_i64().unwrap();
+    (host, guest, gid, turn_id)
+}
+
+#[tokio::test]
+async fn illegal_order_design_is_rejected_and_never_blocks_the_multiplayer_turn() {
+    let (router, db) = test_app_with_db();
+    let (host, guest, gid, turn_id) = start_duel(&router).await;
+    let locked = ShipDesign {
+        id: 0,
+        name: "Locked Cruiser".into(),
+        hull: HullId::Cruiser,
+        slots: vec![],
+    };
+    let bad = EmpireOrders {
+        research_pct: Some(42),
+        new_designs: vec![locked],
+        ..Default::default()
+    };
+
+    // Both ways of handing in orders refuse the design up front.
+    let (st, _) = json_req(
+        &guest,
+        "PUT",
+        &format!("/api/games/{}/orders", gid),
+        Some(serde_json::to_value(&bad).unwrap()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = json_req(
+        &guest,
+        "POST",
+        &format!("/api/games/{}/submit-turn", gid),
+        Some(json!({ "submitted": true, "orders": bad })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Orders already stored with an illegal design (e.g. by an older server) lose only that design.
+    let (_, me) = json_req(&guest, "GET", "/api/auth/me", None).await;
+    let guest_uid = me["user"]["id"].as_i64().unwrap();
+    db.save_staged_orders(gid, guest_uid, Some(turn_id), &bad)
+        .unwrap();
+    let (st, res) = json_req(
+        &host,
+        "POST",
+        &format!("/api/games/{}/force-turn", gid),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{:?}", res);
+    let (_, after) = json_req(&guest, "GET", &format!("/api/games/{}", gid), None).await;
+    assert_eq!(after["view"]["year"], 2401);
+    assert_eq!(after["view"]["empire"]["research_pct"], 42);
+    assert!(after["view"]["empire"]["designs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|d| d["name"] != "Locked Cruiser"));
+}
+
+#[tokio::test]
+async fn order_design_with_huge_id_does_not_exhaust_ids_for_other_players() {
+    let router = test_app();
+    let (host, guest, gid, _) = start_duel(&router).await;
+    let (_, g) = json_req(&guest, "GET", &format!("/api/games/{}", gid), None).await;
+    let mut design = g["view"]["empire"]["designs"][0].clone();
+    design["name"] = json!("Huge ID");
+    design["id"] = json!(u32::MAX);
+    let mut orders = serde_json::to_value(EmpireOrders::default()).unwrap();
+    orders["new_designs"] = json!([design]);
+    let (st, _) = json_req(
+        &guest,
+        "PUT",
+        &format!("/api/games/{}/orders", gid),
+        Some(orders),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = json_req(
+        &host,
+        "POST",
+        &format!("/api/games/{}/force-turn", gid),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (_, h) = json_req(&host, "GET", &format!("/api/games/{}", gid), None).await;
+    let mut honest = h["view"]["empire"]["designs"][0].clone();
+    honest["name"] = json!("Honest");
+    let (st, res) = json_req(
+        &host,
+        "POST",
+        &format!("/api/games/{}/designs", gid),
+        Some(honest),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{:?}", res);
+}
+
+#[tokio::test]
+async fn submit_turn_rejects_stale_turn_id_with_conflict() {
+    let router = test_app();
+    let (host, guest, gid, t0) = start_duel(&router).await;
+    let (st, _) = json_req(
+        &host,
+        "POST",
+        &format!("/api/games/{}/force-turn", gid),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let submit = format!("/api/games/{}/submit-turn", gid);
+    let stale = EmpireOrders {
+        research_pct: Some(83),
+        ..Default::default()
+    };
+    for body in [
+        json!({ "submitted": true, "turn_id": t0, "orders": stale }),
+        json!({ "submitted": true, "turn_id": t0 }),
+    ] {
+        let (st, _) = json_req(&guest, "POST", &submit, Some(body)).await;
+        assert_eq!(st, StatusCode::CONFLICT);
+    }
+
+    let (_, g) = json_req(&guest, "GET", &format!("/api/games/{}", gid), None).await;
+    assert_eq!(g["viewer_submitted"], false);
+    assert_ne!(g["staged_orders"]["research_pct"], json!(83));
+
+    let t1 = g["timeline"]["current_turn_id"].as_i64().unwrap();
+    let (st, res) = json_req(
+        &guest,
+        "POST",
+        &submit,
+        Some(json!({ "submitted": true, "turn_id": t1, "orders": stale })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(res["resolved"], false);
+}
+
+#[tokio::test]
+async fn responses_carry_a_csp_that_forbids_inline_scripts() {
+    for uri in ["/", "/api/health"] {
+        let resp = test_app()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let csp = resp.headers()["content-security-policy"].to_str().unwrap();
+        assert!(csp.contains("script-src 'self';"), "{}: {}", uri, csp);
+    }
+}

@@ -15009,4 +15009,34 @@ mod tests {
         assert!(f.waypoints.len() <= MAX_FLEET_WAYPOINTS);
         assert!(g.empires[&emp_id].designs.len() <= designs_before + MAX_ORDER_NEW_DESIGNS);
     }
+
+    #[test]
+    fn order_design_ids_are_kept_when_near_and_reassigned_when_far() {
+        let mut g = generate_galaxy(77, 16, 2);
+        let next = g.next_design_id;
+        let scout = |id, name: &str| ShipDesign {
+            id,
+            name: name.to_string(),
+            hull: HullId::Scout,
+            slots: g.empires[&1].designs[0].slots.clone(),
+        };
+        let near_id = next + 5;
+        let ord = EmpireOrders {
+            new_designs: vec![scout(near_id, "Near"), scout(u32::MAX, "Far")],
+            ..Default::default()
+        };
+        resolve_turn(&mut g, &BTreeMap::from([(1, ord)]));
+
+        let id_of = |name: &str| {
+            g.empires[&1]
+                .designs
+                .iter()
+                .find(|d| d.name == name)
+                .expect("design added")
+                .id
+        };
+        assert_eq!(id_of("Near"), near_id);
+        assert_eq!(id_of("Far"), near_id + 1);
+        assert_eq!(g.next_design_id, near_id + 2);
+    }
 }

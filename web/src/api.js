@@ -559,6 +559,11 @@ export function escHtml(str) {
     .replace(/'/g, "&#39;");
 }
 
+/** Timeline header note. `branchName` is player-controlled, so it must stay escaped. */
+export function timelineViewingNoteHtml(year, branchName) {
+  return ` • Viewing Yr ${escHtml(year)} (${escHtml(branchName || "Main")})`;
+}
+
 export function armTwoClickConfirm(btn, confirmLabel = "Confirm?", timeoutMs = 3500) {
   if (!btn) return true;
   if (btn.dataset.armed === "1") {

@@ -126,6 +126,7 @@ async function main() {
     estimatePlanetPopDelta,
     evaluateStargateJump,
     extractEmpireScoreMetric,
+    timelineViewingNoteHtml,
     fleetCanColonize,
     fleetCloakPct,
     fleetFreeWarp,
@@ -1152,6 +1153,12 @@ async function main() {
     assert.equal(buildTimelineNavigation(forkDag, 2, "Main").nextTurnId, 3);
     assert.equal(buildTimelineNavigation(forkDag, 2, "Fork 1").nextTurnId, 5);
     assert.equal(buildTimelineNavigation(forkDag, 1, "Main").prevTurnId, null);
+    // Branch names are player-controlled and shown to spectators, so markup must stay inert
+    assert.equal(
+      timelineViewingNoteHtml(2401, "<img src=x onerror=alert(1)>"),
+      " • Viewing Yr 2401 (&lt;img src=x onerror=alert(1)&gt;)"
+    );
+    assert.equal(timelineViewingNoteHtml(2401, null), " • Viewing Yr 2401 (Main)");
 
     // 96-99. Planet & Remote Mining Rate parity (surface cap, Homeworld 30% floor, AR orbital & unowned RemoteMine)
     const miningGs = {

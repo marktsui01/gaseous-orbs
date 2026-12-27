@@ -30,6 +30,7 @@ import {
   resolveLogEntryTarget,
   setActiveAuthToken,
   spectateShareUrl,
+  timelineViewingNoteHtml,
   upsertSavedAccount,
 } from "./api.js";
 import { ArenaModalController } from "./arena.js";
@@ -2477,7 +2478,7 @@ function renderTimelineModal() {
       <div class="row-between" style="flex-wrap:wrap;gap:8px;margin-bottom:6px;">
         <div>
           <strong>Branch: ${escHtml(nav.activeBranch)}</strong>
-          <span class="muted small-note"> • Viewing Yr ${gs.game_status.year} (${gs.timeline?.branch_name || "Main"})</span>
+          <span class="muted small-note">${timelineViewingNoteHtml(gs.game_status.year, gs.timeline?.branch_name)}</span>
         </div>
         <div class="row-actions" style="gap:6px;">
           <button type="button" id="btn-modal-scores" class="btn btn-sm" title="Open SC2 Power &amp; Economy Graphs + Turning-Point Battle (F10)">${chartIconSvg()}Graphs (F10)</button>
@@ -4461,6 +4462,9 @@ async function handleEndTurn() {
   if (state.replayActive) stopReplay(false);
   const prevVictoryState = state.gameState.game_status?.victory_state || "Playing";
   const isMp = state.gameState.mode === "multi";
+  // Captured before any await so a turn that resolves meanwhile is rejected, not submitted to.
+  const turnId = state.gameState.timeline?.current_turn_id ?? null;
+  let turnMovedOn = false;
   state.resolvingTurn = true;
   els.btnEndTurn.disabled = true;
   setSync(isMp ? "Submitting..." : "Resolving...", "dirty");
@@ -4470,6 +4474,7 @@ async function handleEndTurn() {
       const wantSub = !state.gameState.viewer_submitted;
       const res = await api.submitTurn(state.gameState.game_id, {
         submitted: wantSub,
+        turn_id: turnId,
         orders: wantSub ? state.gameState.staged_orders : undefined,
       });
       if (res.resolved && res.state) {
@@ -4499,12 +4504,20 @@ async function handleEndTurn() {
     );
     handleTurnResolvedNotifications(prevVictoryState, nextState);
   } catch (err) {
-    setSync("Error", "error");
-    toast(`Turn failed: ${err.message}`, true);
+    if (isMp && err?.status === 409) {
+      turnMovedOn = true;
+      setSync("Out of date", "error");
+      toast("This turn has already been resolved — your orders were not submitted. Loading the new year...", true);
+    } else {
+      setSync("Error", "error");
+      toast(`Turn failed: ${err.message}`, true);
+    }
   } finally {
     state.resolvingTurn = false;
     els.btnEndTurn.disabled = false;
   }
+  // Polling is suppressed while resolvingTurn is set, so refresh only once it has cleared.
+  if (turnMovedOn) await pollMpTurnStatus();
 }
 
 function wireStaticControls() {

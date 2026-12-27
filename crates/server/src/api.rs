@@ -7,8 +7,9 @@ use crate::db::{
 };
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, State};
+use axum::http::header::CONTENT_SECURITY_POLICY;
 use axum::http::request::Parts;
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -49,6 +50,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tower_http::services::ServeDir;
+use tower_http::set_header::SetResponseHeaderLayer;
+
+/// Scripts load only from our own origin and never inline, so injected markup cannot run code.
+/// Inline `style=""` attributes are used throughout the UI and stay allowed.
+const WEB_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+     img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'self'; \
+     frame-ancestors 'none'";
 
 #[derive(Clone)]
 pub struct AppState {
@@ -506,6 +514,9 @@ pub struct UpdateLobbySeatRequest {
 
 #[derive(Deserialize, Default)]
 pub struct SubmitTurnRequest {
+    /// Turn these orders were written for; a mismatch with the current turn is a 409.
+    #[serde(default)]
+    pub turn_id: Option<i64>,
     #[serde(default)]
     pub submitted: Option<bool>,
     #[serde(default)]
@@ -770,6 +781,10 @@ pub fn build_router_with_arena(
         .route("/api/games/:id/branches/rename", put(rename_branch_handler))
         .route("/api/games/:id/export", get(export_game))
         .fallback_service(serve_dir)
+        .layer(SetResponseHeaderLayer::if_not_present(
+            CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(WEB_CSP),
+        ))
         .with_state(state)
 }
 
@@ -1445,6 +1460,45 @@ fn validate_and_normalize_race(race: &mut RaceConfig) -> Result<(), ApiError> {
 
 pub(crate) fn validate_orders_strings(orders: &EmpireOrders) -> Result<(), ApiError> {
     arena_core::validate_orders_strings(orders).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))
+}
+
+/// Rejects orders containing ship designs the empire may not build.
+fn validate_order_designs(
+    universe: &UniverseState,
+    empire_id: EmpireId,
+    orders: &EmpireOrders,
+) -> Result<(), ApiError> {
+    if orders.new_designs.is_empty() {
+        return Ok(());
+    }
+    let emp = universe.empires.get(&empire_id).ok_or_else(|| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Empire {} missing", empire_id),
+        )
+    })?;
+    for design in &orders.new_designs {
+        validate_design_strict_for_empire(design, emp)
+            .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+    }
+    Ok(())
+}
+
+/// `validate_order_designs` against the stored game, loaded only when the orders add designs.
+fn validate_staged_order_designs(
+    db: &Db,
+    game_id: i64,
+    user_id: crate::auth::UserId,
+    orders: &EmpireOrders,
+) -> Result<(), ApiError> {
+    if orders.new_designs.is_empty() {
+        return Ok(());
+    }
+    let stored = db
+        .load_game(game_id, user_id)
+        .map_err(map_db_error)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id)))?;
+    validate_order_designs(&stored.universe, stored.human_empire_id, orders)
 }
 
 fn generate_invite_code() -> String {
@@ -2666,6 +2720,16 @@ pub struct PutOrdersQuery {
     pub turn_id: Option<i64>,
 }
 
+fn stale_turn_error(expected: i64, actual: Option<i64>) -> ApiError {
+    ApiError(
+        StatusCode::CONFLICT,
+        format!(
+            "Stale turn_id {} (current HEAD turn is {:?})",
+            expected, actual
+        ),
+    )
+}
+
 async fn put_orders(
     State(state): State<AppState>,
     AuthUser(user): AuthUser,
@@ -2678,6 +2742,7 @@ async fn put_orders(
     if let Some(rp) = orders.research_pct.as_mut() {
         *rp = (*rp).min(100);
     }
+    validate_staged_order_designs(&state.db, game_id, user.id, &orders)?;
     let outcome = state
         .db
         .save_staged_orders(game_id, user.id, query.turn_id, &orders)
@@ -2695,13 +2760,9 @@ async fn put_orders(
             StatusCode::CONFLICT,
             "Game is still in lobby".to_string(),
         )),
-        crate::db::SaveOrdersOutcome::TurnMismatch { expected, actual } => Err(ApiError(
-            StatusCode::CONFLICT,
-            format!(
-                "Stale turn_id {} (current HEAD turn is {:?})",
-                expected, actual
-            ),
-        )),
+        crate::db::SaveOrdersOutcome::TurnMismatch { expected, actual } => {
+            Err(stale_turn_error(expected, actual))
+        }
     }
 }
 
@@ -3196,23 +3257,14 @@ fn resolve_game_turn_sync(
     let mut all_orders: BTreeMap<EmpireId, EmpireOrders> = BTreeMap::new();
     for seat in &stored.seats {
         if seat.is_human {
-            let orders = staged_by_empire.remove(&seat.empire_id).unwrap_or_default();
+            let mut orders = staged_by_empire.remove(&seat.empire_id).unwrap_or_default();
             validate_orders_strings(&orders)?;
-            if !orders.new_designs.is_empty() {
-                let emp = stored
-                    .universe
-                    .empires
-                    .get(&seat.empire_id)
-                    .ok_or_else(|| {
-                        ApiError(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            format!("Empire {} missing", seat.empire_id),
-                        )
-                    })?;
-                for nd in &orders.new_designs {
-                    validate_design_strict_for_empire(nd, emp)
-                        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
-                }
+            // Designs are checked when orders are submitted. Drop any that are still illegal
+            // instead of failing, so one seat can never block the turn for everyone else.
+            if let Some(emp) = stored.universe.empires.get(&seat.empire_id) {
+                orders
+                    .new_designs
+                    .retain(|d| validate_design_strict_for_empire(d, emp).is_ok());
             }
             all_orders.insert(seat.empire_id, orders);
         } else if let Some(ai_view) = build_player_view(&stored.universe, seat.empire_id) {
@@ -3298,6 +3350,7 @@ async fn advance_turn(
             ));
         }
         let orders = body_orders.unwrap_or_else(|| stored.staged_orders.clone());
+        validate_order_designs(&stored.universe, stored.human_empire_id, &orders)?;
         resolve_game_turn_sync(
             &db,
             game_id,
@@ -3339,12 +3392,26 @@ async fn submit_turn_handler(
     let db = state.db.clone();
     let viewer_uid = user.id;
     let resp = tokio::task::spawn_blocking(move || -> Result<SubmitTurnResponse, ApiError> {
+        // The game lock is held, so the turn cannot move between this check and the writes below.
+        if let Some(expected) = req.turn_id {
+            let current = db
+                .get_turn_status(game_id, viewer_uid)
+                .map_err(map_db_error)?
+                .ok_or_else(|| {
+                    ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id))
+                })?
+                .current_turn_id;
+            if current != Some(expected) {
+                return Err(stale_turn_error(expected, current));
+            }
+        }
         if let Some(mut orders) = req.orders {
             if let Some(rp) = orders.research_pct.as_mut() {
                 *rp = (*rp).min(100);
             }
+            validate_staged_order_designs(&db, game_id, viewer_uid, &orders)?;
             match db
-                .save_staged_orders(game_id, viewer_uid, None, &orders)
+                .save_staged_orders(game_id, viewer_uid, req.turn_id, &orders)
                 .map_err(map_db_error)?
             {
                 crate::db::SaveOrdersOutcome::Saved => {}
@@ -3360,7 +3427,9 @@ async fn submit_turn_handler(
                         "Game is still in lobby".to_string(),
                     ));
                 }
-                crate::db::SaveOrdersOutcome::TurnMismatch { .. } => {}
+                crate::db::SaveOrdersOutcome::TurnMismatch { expected, actual } => {
+                    return Err(stale_turn_error(expected, actual));
+                }
             }
         }
 
