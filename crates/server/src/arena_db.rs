@@ -2,10 +2,10 @@ use arena_core::{
     anchor_rating_for_game, calibration_pair_specs, constant_time_eq, evaluate_tier_change,
     hex_encode, house_anchor_by_name, mirrored_pair_score, summarize_series_games,
     ArenaScorePoint, ArenaTurnBattleSummary, ArenaTurnRecord, BotCategory, ClaimJobResponse,
-    FaultEvent, GameResultSummary, GauntletTier, Glicko2Rating, RunSeriesJobPayload,
-    SeriesScoreSummary, SubmitGameResultRequest, SubmitValidationRequest, ValidateBotJobPayload,
-    ValidationReport, WorkerEmpireMap, WorkerFailCode, WorkerGameSpec, WorkerLimits,
-    WorkerSeatSpec, DEFAULT_MAX_ARENA_TURNS, HOUSE_ANCHORS,
+    FaultEvent, GameResultSummary, GauntletTier, Glicko2Rating, HumanTurnJobPayload,
+    RunSeriesJobPayload, SeriesScoreSummary, SubmitGameResultRequest, SubmitValidationRequest,
+    ValidateBotJobPayload, ValidationReport, WorkerEmpireMap, WorkerFailCode, WorkerGameSpec,
+    WorkerLimits, WorkerSeatSpec, DEFAULT_MAX_ARENA_TURNS, HOUSE_ANCHORS,
     MAX_ARENA_BATTLE_SUMMARIES_PER_TURN, TURN_CHUNK_SIZE,
 };
 use rand::rngs::OsRng;
@@ -34,10 +34,54 @@ type ExpiredJobRow = (i64, String, Option<i64>, Option<i64>, u32);
 type ClaimableJobRow = (i64, String, Option<i64>, Option<i64>, String, u32);
 type JobLeaseRow = (String, Option<String>, Option<i64>, Option<i64>, u32);
 
+pub const PRIORITY_HUMAN_TURN: i64 = 500;
 pub const PRIORITY_VALIDATE_BOT: i64 = 400;
 pub const PRIORITY_CALIBRATION: i64 = 300;
 pub const PRIORITY_GAUNTLET: i64 = 200;
 pub const PRIORITY_LEAGUE_1V1: i64 = 100;
+const MAX_ACTIVE_HUMAN_TURNS_PER_USER: i64 = 4;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlayableWasmBotRow {
+    pub id: i64,
+    pub name: String,
+    pub version: i64,
+    pub lineage_id: i64,
+    pub owner_username: String,
+    pub prt: String,
+    pub category: String,
+    pub current_tier: String,
+    pub rating_1v1: f64,
+    pub rd_1v1: f64,
+    pub provisional: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum ResolvedWasmBot {
+    Exact {
+        bot_id: i64,
+        name: String,
+        wasm_sha256: String,
+    },
+    UpgradedLineage {
+        bot_id: i64,
+        name: String,
+        version: i64,
+        wasm_sha256: String,
+    },
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HumanTurnEnvelope {
+    pub worker: HumanTurnJobPayload,
+    pub viewer_user_id: i64,
+    pub branch_name: Option<String>,
+    #[serde(default)]
+    pub notices: Vec<(String, String)>,
+    #[serde(default)]
+    pub fallback_empires: Vec<sim_core::state::EmpireId>,
+}
 
 pub struct ArenaDb {
     conn: Mutex<Connection>,
@@ -2825,13 +2869,38 @@ impl ArenaDb {
         Ok(pending)
     }
 
-    pub fn claim_next_job(&self, worker_id: &str) -> Result<Option<ClaimJobResponse>, String> {
+    pub fn claim_next_job(
+        &self,
+        worker_id: &str,
+        kind_filter: Option<&str>,
+    ) -> Result<Option<ClaimJobResponse>, String> {
         let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let tx = conn.transaction().map_err(|e| format!("Begin tx: {}", e))?;
         Self::sweep_expired_leases_tx(&tx)?;
 
-        let row: Option<ClaimableJobRow> = tx
-            .query_row(
+        let row: Option<ClaimableJobRow> = if let Some(kf) = kind_filter {
+            tx.query_row(
+                "SELECT id, kind, series_id, bot_id, payload_json, attempt
+                 FROM arena_jobs
+                 WHERE status = 'pending' AND kind = ?1
+                 ORDER BY priority DESC, id ASC
+                 LIMIT 1",
+                params![kf],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get::<_, i64>(5)?.max(0) as u32,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| format!("Select next pending job (filtered): {}", e))?
+        } else {
+            tx.query_row(
                 "SELECT id, kind, series_id, bot_id, payload_json, attempt
                  FROM arena_jobs
                  WHERE status = 'pending'
@@ -2850,7 +2919,8 @@ impl ArenaDb {
                 },
             )
             .optional()
-            .map_err(|e| format!("Select next pending job: {}", e))?;
+            .map_err(|e| format!("Select next pending job: {}", e))?
+        };
 
         let Some((job_id, kind, series_id_opt, _bot_id_opt, payload_json, prev_attempt)) = row else {
             tx.commit().map_err(|e| format!("Commit empty claim: {}", e))?;
@@ -2867,10 +2937,14 @@ impl ArenaDb {
         tx.execute(&update_sql, params![attempt as i64, lease_token, worker_id, job_id])
             .map_err(|e| format!("Lease job: {}", e))?;
 
-        let (validate_bot, run_series) = if kind == "validate_bot" {
+        let (validate_bot, run_series, human_turn) = if kind == "validate_bot" {
             let payload: ValidateBotJobPayload = serde_json::from_str(&payload_json)
                 .map_err(|e| format!("Corrupt validate_bot payload: {}", e))?;
-            (Some(payload), None)
+            (Some(payload), None, None)
+        } else if kind == "human_turn" {
+            let env: HumanTurnEnvelope = serde_json::from_str(&payload_json)
+                .map_err(|e| format!("Corrupt human_turn payload: {}", e))?;
+            (None, None, Some(env.worker))
         } else {
             let sid = series_id_opt.ok_or_else(|| "run_series job missing series_id".to_string())?;
             tx.execute(
@@ -2952,12 +3026,13 @@ impl ArenaDb {
                     games: worker_games,
                     completed_game_indices,
                 }),
+                None,
             )
         };
 
         tx.commit().map_err(|e| format!("Commit claim_next_job: {}", e))?;
         let mut limits = WorkerLimits::default();
-        if kind == "run_series" {
+        if kind == "run_series" || kind == "human_turn" {
             limits.compile_timeout_secs = arena_core::DEFAULT_SERIES_COMPILE_TIMEOUT_SECS;
         }
         Ok(Some(ClaimJobResponse {
@@ -2969,6 +3044,7 @@ impl ArenaDb {
             limits,
             validate_bot,
             run_series,
+            human_turn,
         }))
     }
 
@@ -3045,7 +3121,25 @@ impl ArenaDb {
             )
             .map_err(|e| WorkerDbError::Internal(format!("Check wasm job auth: {}", e)))?
         } else {
-            false
+            let job_row: Option<(String, String)> = conn
+                .query_row(
+                    "SELECT kind, payload_json FROM arena_jobs WHERE id = ?1",
+                    params![job_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| WorkerDbError::Internal(format!("Load job for wasm auth: {}", e)))?;
+            if let Some((kind, payload_json)) = job_row {
+                if kind == "human_turn" {
+                    serde_json::from_str::<HumanTurnEnvelope>(&payload_json)
+                        .map(|env| env.worker.seats.iter().any(|s| s.bot_id == bot_id))
+                        .unwrap_or(false)
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
         };
         if !allowed {
             return Err(WorkerDbError::Forbidden(
@@ -4226,5 +4320,292 @@ impl ArenaDb {
             |r| r.get::<_, i64>(0),
         )
         .is_ok_and(|v| v != 0)
+    }
+
+    pub fn list_playable_wasm_bots(&self) -> Result<Vec<PlayableWasmBotRow>, String> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn
+            .prepare(
+                "SELECT b.id, b.name, b.version, COALESCE(b.lineage_id, b.id), b.owner_username,
+                        b.prt, b.category, b.current_tier, b.rating_1v1, b.rd_1v1
+                 FROM arena_bots b
+                 INNER JOIN arena_bot_artifacts a ON a.bot_id = b.id
+                 WHERE b.kind = 'wasm_v1' AND b.status = 'active' AND a.wasm_blob_zst IS NOT NULL
+                 ORDER BY b.rating_1v1 DESC, b.id ASC",
+            )
+            .map_err(|e| format!("Prepare playable wasm bots: {}", e))?;
+        let rows = stmt
+            .query_map([], |r| {
+                let rd: f64 = r.get(9)?;
+                Ok(PlayableWasmBotRow {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    version: r.get(2)?,
+                    lineage_id: r.get(3)?,
+                    owner_username: r.get(4)?,
+                    prt: r.get(5)?,
+                    category: r.get(6)?,
+                    current_tier: r.get(7)?,
+                    rating_1v1: r.get(8)?,
+                    rd_1v1: rd,
+                    provisional: rd >= PROVISIONAL_RD_THRESHOLD,
+                })
+            })
+            .map_err(|e| format!("Query playable wasm bots: {}", e))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("Read playable wasm bot row: {}", e))?;
+        Ok(rows)
+    }
+
+    pub fn get_playable_wasm_bot(&self, bot_id: i64) -> Result<Option<PlayableWasmBotRow>, String> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.query_row(
+            "SELECT b.id, b.name, b.version, COALESCE(b.lineage_id, b.id), b.owner_username,
+                    b.prt, b.category, b.current_tier, b.rating_1v1, b.rd_1v1
+             FROM arena_bots b
+             INNER JOIN arena_bot_artifacts a ON a.bot_id = b.id
+             WHERE b.id = ?1 AND b.kind = 'wasm_v1' AND b.status = 'active' AND a.wasm_blob_zst IS NOT NULL",
+            params![bot_id],
+            |r| {
+                let rd: f64 = r.get(9)?;
+                Ok(PlayableWasmBotRow {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    version: r.get(2)?,
+                    lineage_id: r.get(3)?,
+                    owner_username: r.get(4)?,
+                    prt: r.get(5)?,
+                    category: r.get(6)?,
+                    current_tier: r.get(7)?,
+                    rating_1v1: r.get(8)?,
+                    rd_1v1: rd,
+                    provisional: rd >= PROVISIONAL_RD_THRESHOLD,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| format!("Get playable wasm bot {}: {}", bot_id, e))
+    }
+
+    pub fn resolve_playable_wasm_bot(
+        &self,
+        bot_id: i64,
+        lineage_id: Option<i64>,
+        expected_prt: &str,
+    ) -> Result<ResolvedWasmBot, String> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let exact: Option<(i64, String, String)> = conn
+            .query_row(
+                "SELECT b.id, b.name, a.wasm_sha256
+                 FROM arena_bots b
+                 INNER JOIN arena_bot_artifacts a ON a.bot_id = b.id
+                 WHERE b.id = ?1 AND b.kind = 'wasm_v1' AND b.status = 'active' AND a.wasm_blob_zst IS NOT NULL",
+                params![bot_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| format!("Resolve exact wasm bot {}: {}", bot_id, e))?;
+        if let Some((id, name, sha)) = exact {
+            return Ok(ResolvedWasmBot::Exact {
+                bot_id: id,
+                name,
+                wasm_sha256: sha,
+            });
+        }
+        let lin_id = match lineage_id {
+            Some(l) => Some(l),
+            None => conn
+                .query_row(
+                    "SELECT COALESCE(lineage_id, id) FROM arena_bots WHERE id = ?1",
+                    params![bot_id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()
+                .map_err(|e| format!("Lookup bot lineage {}: {}", bot_id, e))?,
+        };
+        if let Some(lid) = lin_id {
+            let upgraded: Option<(i64, String, i64, String)> = conn
+                .query_row(
+                    "SELECT b.id, b.name, b.version, a.wasm_sha256
+                     FROM arena_bots b
+                     INNER JOIN arena_bot_artifacts a ON a.bot_id = b.id
+                     WHERE COALESCE(b.lineage_id, b.id) = ?1
+                       AND b.kind = 'wasm_v1' AND b.status = 'active'
+                       AND b.prt = ?2 AND a.wasm_blob_zst IS NOT NULL
+                     ORDER BY b.version DESC, b.id DESC
+                     LIMIT 1",
+                    params![lid, expected_prt],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()
+                .map_err(|e| format!("Resolve lineage wasm bot {}: {}", lid, e))?;
+            if let Some((id, name, version, sha)) = upgraded {
+                return Ok(ResolvedWasmBot::UpgradedLineage {
+                    bot_id: id,
+                    name,
+                    version,
+                    wasm_sha256: sha,
+                });
+            }
+        }
+        Ok(ResolvedWasmBot::Unavailable)
+    }
+
+    pub fn enqueue_human_turn_job(
+        &self,
+        user_id: i64,
+        envelope: &HumanTurnEnvelope,
+        max_daily_human_turns: i64,
+    ) -> Result<i64, WorkerDbError> {
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn
+            .transaction()
+            .map_err(|e| WorkerDbError::Internal(format!("Begin tx: {}", e)))?;
+        Self::sweep_expired_leases_tx(&tx).map_err(WorkerDbError::Internal)?;
+
+        let existing: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM arena_jobs
+                 WHERE kind = 'human_turn' AND status IN ('pending', 'leased')
+                   AND json_extract(payload_json, '$.worker.game_id') = ?1
+                   AND json_extract(payload_json, '$.worker.turn_id') = ?2
+                 ORDER BY id DESC LIMIT 1",
+                params![envelope.worker.game_id, envelope.worker.turn_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| WorkerDbError::Internal(format!("Check duplicate human_turn: {}", e)))?;
+        if let Some(jid) = existing {
+            tx.commit()
+                .map_err(|e| WorkerDbError::Internal(format!("Commit dup human_turn: {}", e)))?;
+            return Ok(jid);
+        }
+
+        let user_active: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM arena_jobs
+                 WHERE kind = 'human_turn' AND status IN ('pending', 'leased')
+                   AND json_extract(payload_json, '$.viewer_user_id') = ?1",
+                params![user_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| WorkerDbError::Internal(format!("Count user human_turns: {}", e)))?;
+        if user_active >= MAX_ACTIVE_HUMAN_TURNS_PER_USER {
+            return Err(WorkerDbError::Conflict(
+                "Too many active WASM bot turns in flight for your account; wait for one to finish."
+                    .to_string(),
+            ));
+        }
+
+        let daily_cnt: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM arena_jobs
+                 WHERE kind = 'human_turn' AND created_at >= datetime('now', '-24 hours')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| WorkerDbError::Internal(format!("Count daily human_turns: {}", e)))?;
+        if daily_cnt >= max_daily_human_turns {
+            return Err(WorkerDbError::Conflict(
+                "Daily WASM bot turn quota reached; try again later.".to_string(),
+            ));
+        }
+
+        let payload_json = serde_json::to_string(envelope)
+            .map_err(|e| WorkerDbError::Internal(format!("Serialize human_turn envelope: {}", e)))?;
+        tx.execute(
+            "INSERT INTO arena_jobs (kind, priority, status, series_id, bot_id, payload_json)
+             VALUES ('human_turn', ?1, 'pending', NULL, NULL, ?2)",
+            params![PRIORITY_HUMAN_TURN, payload_json],
+        )
+        .map_err(|e| WorkerDbError::Internal(format!("Insert human_turn job: {}", e)))?;
+        let job_id = tx.last_insert_rowid();
+        tx.commit()
+            .map_err(|e| WorkerDbError::Internal(format!("Commit enqueue human_turn: {}", e)))?;
+        Ok(job_id)
+    }
+
+    pub fn get_human_turn_job_status(
+        &self,
+        game_id: i64,
+        turn_id: i64,
+    ) -> Result<Option<(String, Option<String>)>, String> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let row: Option<(String, Option<String>)> = conn
+            .query_row(
+                "SELECT status, fail_code FROM arena_jobs
+                 WHERE kind = 'human_turn'
+                   AND json_extract(payload_json, '$.worker.game_id') = ?1
+                   AND json_extract(payload_json, '$.worker.turn_id') = ?2
+                 ORDER BY id DESC LIMIT 1",
+                params![game_id, turn_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| format!("Query human_turn status: {}", e))?;
+        Ok(row.map(|(st, fc)| {
+            let mapped = match st.as_str() {
+                "leased" => "running",
+                "done" => "completed",
+                other => other,
+            };
+            (mapped.to_string(), fc)
+        }))
+    }
+
+    pub fn load_leased_human_turn_envelope(
+        &self,
+        job_id: i64,
+        lease_token: &str,
+    ) -> Result<HumanTurnEnvelope, WorkerDbError> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = Self::verify_active_lease_tx(&conn, job_id, lease_token)?;
+        let (kind, payload_json): (String, String) = conn
+            .query_row(
+                "SELECT kind, payload_json FROM arena_jobs WHERE id = ?1",
+                params![job_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|e| WorkerDbError::Internal(format!("Load human_turn job: {}", e)))?;
+        if kind != "human_turn" {
+            return Err(WorkerDbError::BadRequest("Job is not human_turn".to_string()));
+        }
+        serde_json::from_str(&payload_json)
+            .map_err(|e| WorkerDbError::Internal(format!("Parse human_turn envelope: {}", e)))
+    }
+
+    pub fn complete_human_turn_job(
+        &self,
+        job_id: i64,
+        lease_token: &str,
+    ) -> Result<(), WorkerDbError> {
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn
+            .transaction()
+            .map_err(|e| WorkerDbError::Internal(format!("Begin tx: {}", e)))?;
+        let _ = Self::verify_active_lease_tx(&tx, job_id, lease_token)?;
+        tx.execute(
+            "UPDATE arena_jobs SET status = 'done', lease_expires_at = NULL, updated_at = datetime('now') WHERE id = ?1",
+            params![job_id],
+        )
+        .map_err(|e| WorkerDbError::Internal(format!("Complete human_turn job: {}", e)))?;
+        tx.commit()
+            .map_err(|e| WorkerDbError::Internal(format!("Commit complete_human_turn_job: {}", e)))?;
+        Ok(())
+    }
+
+    pub fn lookup_human_turn_target(&self, job_id: i64) -> Option<(i64, i64)> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.query_row(
+            "SELECT json_extract(payload_json, '$.worker.game_id'),
+                    json_extract(payload_json, '$.worker.turn_id')
+             FROM arena_jobs
+             WHERE id = ?1 AND kind = 'human_turn'",
+            params![job_id],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .optional()
+        .ok()
+        .flatten()
     }
 }

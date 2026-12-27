@@ -693,3 +693,86 @@ fn effective_compile_limits_applies_series_floor_and_env_override() {
     };
     assert_eq!(effective_compile_limits(&higher, true, None).compile_timeout_secs, 120);
 }
+
+#[test]
+fn worker_runtime_mem_cache_and_execute_human_turn_seats() {
+    use arena_core::{HumanTurnJobPayload, HumanTurnSeatRequest};
+    use arena_worker::cache::CwasmCache;
+    use arena_worker::runner::{execute_human_turn_seats, WorkerRuntime};
+    use arena_worker::sandbox::{compile_in_subprocess_with_exe, engine_fingerprint};
+    use std::collections::HashMap;
+
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_arena_worker"));
+    let dir = std::env::temp_dir().join(format!("arena_rt_human_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let limits = WorkerLimits::default();
+    let fp = engine_fingerprint(&limits);
+    let cache = CwasmCache::new(dir.join("cache"), 16 * 1024 * 1024);
+    let mut rt = WorkerRuntime::new(&limits, cache).expect("init WorkerRuntime");
+
+    // Compile valid synthetic bot + faulting synthetic bot locally.
+    let ok_wasm = wat::parse_str(wat_write_const(r#"{"orders":{},"bot_state":"turn1"}"#)).unwrap();
+    let ok_sha = arena_core::crypto::sha256_hex(&ok_wasm);
+    let ok_wasm_p = dir.join("ok.wasm");
+    let ok_cwasm_p = dir.join("ok.cwasm");
+    std::fs::write(&ok_wasm_p, &ok_wasm).unwrap();
+    compile_in_subprocess_with_exe(exe, &ok_wasm_p, &ok_cwasm_p, &limits, &AtomicBool::new(false))
+        .expect("compile ok bot");
+    let ok_mod = rt.sandbox.load_compiled_module(&ok_cwasm_p).expect("load ok");
+    rt.mem_insert(&ok_sha, &fp, ok_mod.clone());
+    assert_eq!(rt.mem_len(), 1);
+    assert!(rt.mem_get(&ok_sha, &fp).is_some());
+
+    let bad_wasm = wat::parse_str(r#"(module (memory (export "memory") 1) (func (export "_start") unreachable))"#).unwrap();
+    let bad_wasm_p = dir.join("bad.wasm");
+    let bad_cwasm_p = dir.join("bad.cwasm");
+    std::fs::write(&bad_wasm_p, &bad_wasm).unwrap();
+    compile_in_subprocess_with_exe(exe, &bad_wasm_p, &bad_cwasm_p, &limits, &AtomicBool::new(false))
+        .expect("compile bad bot");
+    let bad_mod = rt.sandbox.load_compiled_module(&bad_cwasm_p).expect("load bad");
+
+    let mut mods = HashMap::new();
+    mods.insert(10i64, ok_mod);
+    mods.insert(11i64, bad_mod);
+
+    let payload = HumanTurnJobPayload {
+        game_id: 99,
+        turn_id: 2400,
+        year: 2400,
+        seats: vec![
+            HumanTurnSeatRequest {
+                empire_id: 2,
+                bot_id: 10,
+                bot_name: "SynthOk".to_string(),
+                wasm_sha256: ok_sha,
+                turn_request: sample_request(),
+            },
+            HumanTurnSeatRequest {
+                empire_id: 3,
+                bot_id: 11,
+                bot_name: "SynthFault".to_string(),
+                wasm_sha256: arena_core::crypto::sha256_hex(&bad_wasm),
+                turn_request: sample_request(),
+            },
+        ],
+    };
+
+    let res = execute_human_turn_seats(&rt.sandbox, &payload, &limits, b"sec", &mods, &AtomicBool::new(false))
+        .expect("execute_human_turn_seats succeeds even when one bot faults");
+    assert_eq!(res.results.len(), 2);
+    assert!(res.results[0].fault_code.is_none());
+    assert_eq!(res.results[0].bot_state.as_deref(), Some("turn1"));
+    assert_eq!(res.results[1].fault_code, Some(BotFaultCode::TrapWasmFault));
+    assert!(res.results[1].bot_state.is_none());
+
+    // Bounded in-memory LRU eviction keeps <= 16 modules.
+    for i in 0..20usize {
+        let m = rt.sandbox.load_compiled_module(&ok_cwasm_p).unwrap();
+        rt.mem_insert(&format!("{:064x}", i + 1), &fp, m);
+    }
+    assert_eq!(rt.mem_len(), 16);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

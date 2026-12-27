@@ -124,6 +124,12 @@ pub struct TurnStatusResponse {
     pub is_host: bool,
     pub viewer_empire_id: EmpireId,
     pub seats: Vec<TurnStatusSeat>,
+    #[serde(default)]
+    pub has_wasm_bots: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wasm_turn_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wasm_turn_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -719,6 +725,9 @@ fn build_turn_status_tx(
         is_host: owner_user_id == viewer_user_id,
         viewer_empire_id: viewer_eid as EmpireId,
         seats,
+        has_wasm_bots: false,
+        wasm_turn_status: None,
+        wasm_turn_error: None,
     }))
 }
 

@@ -109,7 +109,9 @@ pub fn event_category(event: &TurnEvent) -> TurnEventCategory {
         | TurnEvent::WormholeJump { .. }
         | TurnEvent::MysteryTraderArrived { .. }
         | TurnEvent::MysteryTraderDeparted { .. } => TurnEventCategory::Info,
-        TurnEvent::WormholeCollapsed { .. } => TurnEventCategory::Warning,
+        TurnEvent::WormholeCollapsed { .. } | TurnEvent::WasmBotNotice { .. } => {
+            TurnEventCategory::Warning
+        }
         TurnEvent::MysteryTraderTrade { .. } => TurnEventCategory::Success,
     }
 }
@@ -144,7 +146,7 @@ pub fn event_target(
         | TurnEvent::MysteryTraderArrived { x, y, .. } => {
             Some(TurnEventTarget::Coords { x: *x, y: *y })
         }
-        TurnEvent::MysteryTraderDeparted { .. } => None,
+        TurnEvent::MysteryTraderDeparted { .. } | TurnEvent::WasmBotNotice { .. } => None,
         TurnEvent::BattleSummary {
             planet_id, x, y, ..
         } => planet_id
@@ -1103,6 +1105,10 @@ pub fn format_turn_event(
         TurnEvent::MysteryTraderDeparted { .. } => {
             "The Mystery Trader has departed the galaxy.".to_string()
         }
+        TurnEvent::WasmBotNotice {
+            ref empire_name,
+            ref message,
+        } => format!("{}: {}", empire_name, message),
     }
 }
 

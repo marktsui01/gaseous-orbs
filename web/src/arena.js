@@ -236,7 +236,10 @@ export function fmtWinnerBadge(game) {
 }
 
 export class ArenaModalController {
-  constructor(root, { getAuthUser, onWatchGame, onOpenScoreGraph, onRequireAuth, onToast, onCopyText }) {
+  constructor(
+    root,
+    { getAuthUser, onWatchGame, onOpenScoreGraph, onRequireAuth, onToast, onCopyText, onPlayVsBot }
+  ) {
     this.root = root;
     this.getAuthUser = getAuthUser;
     this.onWatchGame = onWatchGame;
@@ -244,6 +247,9 @@ export class ArenaModalController {
     this.onRequireAuth = onRequireAuth;
     this.onToast = onToast;
     this.onCopyText = onCopyText;
+    this.onPlayVsBot = onPlayVsBot;
+    this.workerEnabled = false;
+    this.playableBotIds = new Set();
 
     this.tab = "leaderboard";
     this.seriesId = null;
@@ -346,16 +352,23 @@ export class ArenaModalController {
     this.error = "";
     this.render();
     try {
-      const res = await api.arenaLeaderboard({
-        division: this.division,
-        tier: this.division === "gauntlet" ? this.filterTier : "all",
-        prt: this.filterPrt,
-        category: this.filterCategory,
-        kind: this.filterKind,
-      });
+      const [res, playableRes] = await Promise.all([
+        api.arenaLeaderboard({
+          division: this.division,
+          tier: this.division === "gauntlet" ? this.filterTier : "all",
+          prt: this.filterPrt,
+          category: this.filterCategory,
+          kind: this.filterKind,
+        }),
+        api.arenaPlayableBots().catch(() => null),
+      ]);
       if (seq !== this.reqSeq) return;
       this.leaderboardBots = res?.bots || [];
       this.replayStorageBytes = Number(res?.replay_storage_bytes || 0);
+      if (playableRes) {
+        this.workerEnabled = Boolean(playableRes.worker_enabled);
+        this.playableBotIds = new Set((playableRes.bots || []).map((b) => Number(b.id)));
+      }
     } catch (err) {
       if (seq !== this.reqSeq) return;
       this.error = err.message || "Failed to load leaderboard";
@@ -405,9 +418,16 @@ export class ArenaModalController {
     this.botProfileDetail = null;
     this.render();
     try {
-      const res = await api.arenaGetBot(botId);
+      const [res, playableRes] = await Promise.all([
+        api.arenaGetBot(botId),
+        api.arenaPlayableBots().catch(() => null),
+      ]);
       if (seq !== this.reqSeq) return;
       this.botProfileDetail = res;
+      if (playableRes) {
+        this.workerEnabled = Boolean(playableRes.worker_enabled);
+        this.playableBotIds = new Set((playableRes.bots || []).map((b) => Number(b.id)));
+      }
     } catch (err) {
       if (seq !== this.reqSeq) return;
       this.error = err.message || "Failed to load bot profile";
@@ -524,6 +544,13 @@ export class ArenaModalController {
           const inspectBtn = targetSeries
             ? `<button type="button" class="btn btn-secondary btn-sm" data-arena-series="${targetSeries.id}">Inspect</button>`
             : `<button type="button" class="btn btn-secondary btn-sm" data-arena-bot="${b.id}">History</button>`;
+          const playBtn =
+            this.onPlayVsBot &&
+            this.workerEnabled &&
+            b.kind === "wasm_v1" &&
+            this.playableBotIds.has(Number(b.id))
+              ? `<button type="button" class="btn btn-primary btn-sm" data-arena-play-bot="${b.id}" data-arena-play-name="${escHtml(b.name)}">Play</button>`
+              : "";
           return `
             <tr>
               <td class="mono">${idx + 1}</td>
@@ -544,7 +571,7 @@ export class ArenaModalController {
               <td class="mono">${b.series_played}</td>
               ${isLeague ? "" : `<td class="mono">${b.series_played > 0 ? fmtPct(b.best_series_score) : "—"}</td>`}
               ${isLeague ? "" : `<td class="mono">${b.series_played > 0 ? fmtMargin(b.best_margin) : "—"}</td>`}
-              <td class="arena-action-cell">${inspectBtn}</td>
+              <td class="arena-action-cell"><div class="row-actions arena-row-actions">${playBtn}${inspectBtn}</div></td>
             </tr>
           `;
         })
@@ -1008,6 +1035,14 @@ export class ArenaModalController {
             ${provPill}
           </div>
           <span class="muted small-note">Author: ${escHtml(bot.owner_username)} • ${escHtml(bot.prt)} • ${escHtml(fmtCategory(bot.category))}</span>
+          ${
+            this.onPlayVsBot &&
+            this.workerEnabled &&
+            bot.kind === "wasm_v1" &&
+            this.playableBotIds.has(Number(bot.id))
+              ? `<button type="button" class="btn btn-primary btn-sm" data-arena-play-bot="${bot.id}" data-arena-play-name="${escHtml(bot.name)}">Play vs Bot</button>`
+              : ""
+          }
         </div>
         <div class="arena-series-stats mono">
           <span>Rating: <strong>${Math.round(bot.rating_1v1)} ±${Math.round(bot.rd_1v1)}</strong></span>
@@ -1256,6 +1291,19 @@ export class ArenaModalController {
       this.includeRetired = Boolean(e.target.checked);
       this.loadMyBots();
     });
+    this.root.querySelectorAll("[data-arena-refresh]").forEach((btn) =>
+      btn.addEventListener("click", () => this.refreshCurrentTab())
+    );
+    this.root.querySelectorAll("[data-arena-play-bot]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const bid = Number(btn.dataset.arenaPlayBot);
+        if (!Number.isInteger(bid) || bid <= 0) return;
+        this.onPlayVsBot?.({
+          id: bid,
+          name: btn.dataset.arenaPlayName || `Bot #${bid}`,
+        });
+      })
+    );
     this.root.querySelectorAll("[data-arena-series]").forEach((btn) =>
       btn.addEventListener("click", () => {
         const sid = Number(btn.dataset.arenaSeries);
@@ -1495,6 +1543,16 @@ export class ArenaModalController {
       this.botProfileHideEmptyFailed = false;
       this.render();
     });
+    this.root.querySelectorAll("[data-arena-play-bot]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const bid = Number(btn.dataset.arenaPlayBot);
+        if (!Number.isInteger(bid) || bid <= 0) return;
+        this.onPlayVsBot?.({
+          id: bid,
+          name: btn.dataset.arenaPlayName || `Bot #${bid}`,
+        });
+      })
+    );
     this.root.querySelectorAll("[data-arena-profile-series]").forEach((btn) =>
       btn.addEventListener("click", () => {
         const sid = Number(btn.dataset.arenaProfileSeries);

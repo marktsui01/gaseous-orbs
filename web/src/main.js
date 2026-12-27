@@ -152,6 +152,10 @@ const state = {
   lobbyQueue: Promise.resolve(),
   mpPollTimer: null,
   mpPollBusy: false,
+  wasmPollTimer: null,
+  wasmPollBusy: false,
+  playableWasmBots: [],
+  arenaWorkerEnabled: false,
   gamesModalTab: "my",
   renamingGameId: null,
   publicFilterStatus: "all",
@@ -1032,6 +1036,31 @@ const arenaModal = new ArenaModalController(
     },
     onToast: (msg, isErr = false) => toast(msg, isErr),
     onCopyText: (text, btn) => copyTextWithFeedback(text, btn),
+    onPlayVsBot: async (bot) => {
+      if (!state.authUser) {
+        closeModal("modal-arena", { force: true });
+        openAuthModal(
+          loadSavedAccounts().length > 0 ? "choose" : "register",
+          `Sign in to play a game against ${bot.name}.`
+        );
+        return;
+      }
+      try {
+        const lobby = await api.createLobby({
+          name: `vs ${bot.name}`.slice(0, 60),
+          num_planets: 96,
+          universe_size: "small",
+          seats: [
+            { is_human: true, team_id: 1 },
+            { is_human: false, team_id: 2, ai_difficulty: `wasm:${bot.id}` },
+          ],
+        });
+        closeModal("modal-arena", { force: true });
+        await openLobbyModal(lobby.game_id);
+      } catch (err) {
+        toast(`Could not create game vs ${bot.name}: ${err.message}`, true);
+      }
+    },
   }
 );
 
@@ -1993,7 +2022,15 @@ function syncTimelineControls() {
   if (els.btnEndTurn) {
     els.btnEndTurn.classList.toggle("hidden", isSpec);
     if (!isSpec) {
-      if (isMp) {
+      const wasmWaiting =
+        gs.wasm_turn_status === "pending" || gs.wasm_turn_status === "running";
+      if (wasmWaiting) {
+        els.btnEndTurn.disabled = true;
+        els.btnEndTurn.classList.remove("btn-submitted");
+        els.btnEndTurn.textContent = "Bots Thinking…";
+        els.btnEndTurn.title = "Waiting for Arena WASM bot worker to resolve this turn";
+      } else if (isMp) {
+        els.btnEndTurn.disabled = state.resolvingTurn;
         const sub = Boolean(gs.viewer_submitted);
         els.btnEndTurn.textContent = sub ? "Submitted ✓" : "Submit Turn";
         els.btnEndTurn.classList.toggle("btn-submitted", sub);
@@ -2001,6 +2038,7 @@ function syncTimelineControls() {
           ? "Orders submitted — click to unsubmit before turn resolves"
           : "Submit Orders & Mark Turn Ready (Space)";
       } else {
+        els.btnEndTurn.disabled = state.resolvingTurn;
         els.btnEndTurn.classList.remove("btn-submitted");
         els.btnEndTurn.textContent = isPast ? "Fork Turn +" : "End Turn ▶";
         els.btnEndTurn.title = isPast
@@ -3487,6 +3525,15 @@ function applyLoadedGame(
   } else {
     stopMpPolling();
   }
+  if (
+    nextState.wasm_turn_status === "pending" ||
+    nextState.wasm_turn_status === "running"
+  ) {
+    setSync("Bots thinking…", "dirty");
+    startWasmTurnPolling();
+  } else {
+    stopWasmTurnPolling();
+  }
 }
 
 async function refreshScenariosList() {
@@ -3844,6 +3891,73 @@ async function pollMpTurnStatus() {
   }
 }
 
+function stopWasmTurnPolling() {
+  if (state.wasmPollTimer != null) {
+    clearInterval(state.wasmPollTimer);
+    state.wasmPollTimer = null;
+  }
+  state.wasmPollBusy = false;
+}
+
+async function pollWasmTurnStatus() {
+  const gs = state.gameState;
+  if (!gs || gs.status !== "active") {
+    stopWasmTurnPolling();
+    return;
+  }
+  if (state.wasmPollBusy) return;
+  const gid = gs.game_id;
+  const curTurnId = gs.timeline?.current_turn_id ?? null;
+  state.wasmPollBusy = true;
+  try {
+    const ts = await api.getTurnStatus(gid);
+    if (!state.gameState || state.gameState.game_id !== gid) return;
+    if (ts.current_turn_id != null && ts.current_turn_id !== curTurnId) {
+      stopWasmTurnPolling();
+      cancelPendingSave();
+      const prevVictoryState = state.gameState.game_status?.victory_state || "Playing";
+      const nextState = await api.getGame(gid);
+      if (!state.gameState || state.gameState.game_id !== gid) return;
+      handleTurnResolvedNotifications(prevVictoryState, nextState, { fromPoll: true });
+      return;
+    }
+    if (ts.wasm_turn_status === "failed") {
+      stopWasmTurnPolling();
+      state.gameState.wasm_turn_status = "failed";
+      state.gameState.wasm_turn_error = ts.wasm_turn_error || "WorkerError";
+      syncTimelineControls();
+      setSync("Error", "error");
+      toast(
+        `WASM bot turn failed (${ts.wasm_turn_error || "WorkerError"}). You can retry End Turn.`,
+        true
+      );
+      return;
+    }
+    if (!ts.wasm_turn_status || ts.wasm_turn_status === "completed") {
+      stopWasmTurnPolling();
+      state.gameState.wasm_turn_status = null;
+      syncTimelineControls();
+      setSync("Synced", "");
+      return;
+    }
+    state.gameState.wasm_turn_status = ts.wasm_turn_status;
+    syncTimelineControls();
+    setSync("Bots thinking…", "dirty");
+  } catch {
+    // Retry on next tick
+  } finally {
+    state.wasmPollBusy = false;
+  }
+}
+
+function startWasmTurnPolling() {
+  stopWasmTurnPolling();
+  if (!state.gameState || state.gameState.status !== "active") return;
+  state.wasmPollTimer = window.setInterval(() => {
+    pollWasmTurnStatus().catch(() => {});
+  }, 1500);
+}
+
 function startMpPolling() {
   stopMpPolling();
   if (!state.gameState || state.gameState.mode !== "multi" || state.gameState.status !== "active") {
@@ -4000,7 +4114,19 @@ const AI_RACE_PRESET_OPTIONS = [
   { value: "Ar", label: "AR" },
 ];
 
+function parseWasmStrategyBotId(val) {
+  const s = String(val || "");
+  if (!s.startsWith("wasm:")) return null;
+  const id = Number(s.slice(5));
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
 function formatAiStrategyLabel(val) {
+  const bid = parseWasmStrategyBotId(val);
+  if (bid != null) {
+    const hit = (state.playableWasmBots || []).find((b) => Number(b.id) === bid);
+    return hit ? `WASM: ${hit.name} (v${hit.version})` : `WASM Bot #${bid}`;
+  }
   const all = [...AI_STANDARD_STRATEGIES, ...AI_CHEESE_STRATEGIES];
   const hit = all.find((x) => x.value === val);
   return hit ? hit.label : String(val || "Standard");
@@ -4009,6 +4135,11 @@ function formatAiStrategyLabel(val) {
 function lockedPrtForAiStrategy(val) {
   if (val === "PacketSpam") return "Pp";
   if (val === "MineWall") return "Sd";
+  const bid = parseWasmStrategyBotId(val);
+  if (bid != null) {
+    const hit = (state.playableWasmBots || []).find((b) => Number(b.id) === bid);
+    return hit?.prt || "Joat";
+  }
   return null;
 }
 
@@ -4282,8 +4413,23 @@ function renderLobbyModal() {
             const raceSel = !s.is_human
               ? `<select class="input-sm" data-seat-ai-race="${s.empire_id}" aria-label="AI Race for Seat ${s.empire_id}" title="${escHtml(raceTitle)}" ${lockedPrt ? "disabled" : ""}>${AI_RACE_PRESET_OPTIONS.map((r) => `<option value="${r.value}" ${aiRaceVal === r.value ? "selected" : ""}>${r.label}</option>`).join("")}</select>`
               : "";
+            const wasmBots = state.arenaWorkerEnabled ? state.playableWasmBots || [] : [];
+            const wasmCurId = parseWasmStrategyBotId(s.ai_difficulty);
+            const wasmExtraOpt =
+              wasmCurId != null && !wasmBots.some((b) => Number(b.id) === wasmCurId)
+                ? `<option value="wasm:${wasmCurId}" selected>WASM Bot #${wasmCurId} (unavailable)</option>`
+                : "";
+            const wasmGroupHtml =
+              wasmBots.length || wasmExtraOpt
+                ? `<optgroup label="Arena WASM Bots">${wasmBots
+                    .map(
+                      (b) =>
+                        `<option value="wasm:${b.id}" ${s.ai_difficulty === `wasm:${b.id}` ? "selected" : ""}>${escHtml(b.name)} (v${b.version} • ${escHtml(b.prt)})</option>`
+                    )
+                    .join("")}${wasmExtraOpt}</optgroup>`
+                : "";
             const diffSel = !s.is_human
-              ? `<select class="input-sm" data-seat-diff="${s.empire_id}" aria-label="AI Strategy for Seat ${s.empire_id}"><optgroup label="Difficulty">${AI_STANDARD_STRATEGIES.map((d) => `<option value="${d.value}" ${s.ai_difficulty === d.value ? "selected" : ""}>${d.label}</option>`).join("")}</optgroup><optgroup label="Cheese Strategies">${AI_CHEESE_STRATEGIES.map((c) => `<option value="${c.value}" ${s.ai_difficulty === c.value ? "selected" : ""}>${c.label}</option>`).join("")}</optgroup></select>`
+              ? `<select class="input-sm" data-seat-diff="${s.empire_id}" aria-label="AI Strategy for Seat ${s.empire_id}"><optgroup label="Difficulty">${AI_STANDARD_STRATEGIES.map((d) => `<option value="${d.value}" ${s.ai_difficulty === d.value ? "selected" : ""}>${d.label}</option>`).join("")}</optgroup><optgroup label="Cheese Strategies">${AI_CHEESE_STRATEGIES.map((c) => `<option value="${c.value}" ${s.ai_difficulty === c.value ? "selected" : ""}>${c.label}</option>`).join("")}</optgroup>${wasmGroupHtml}</select>`
               : "";
             const canRemove = lobby.seats.length > 2;
             const removeBtn = canRemove
@@ -4334,7 +4480,14 @@ function initializeLobbyModalState(lobby) {
 
 async function openLobbyModal(gameId) {
   setLobbyError("");
-  const lobby = await api.getLobby(gameId);
+  const [lobby, playableRes] = await Promise.all([
+    api.getLobby(gameId),
+    api.arenaPlayableBots().catch(() => null),
+  ]);
+  if (playableRes) {
+    state.arenaWorkerEnabled = Boolean(playableRes.worker_enabled);
+    state.playableWasmBots = playableRes.bots || [];
+  }
   if (lobby.status !== "lobby") {
     state.lobbyState = lobby;
     const gs = await api.getGame(gameId);
@@ -4445,6 +4598,13 @@ async function handleForceTurn(btn) {
     if (res.state) {
       closeModal("modal-mobile-menu");
       handleTurnResolvedNotifications(prevVictoryState, res.state);
+    } else if (res.wasm_resolving) {
+      closeModal("modal-mobile-menu");
+      state.gameState.wasm_turn_status = res.turn_status?.wasm_turn_status || "pending";
+      syncTimelineControls();
+      setSync("Bots thinking…", "dirty");
+      startWasmTurnPolling();
+      toast("WASM bots are computing their turns — the map will refresh automatically.");
     }
   } catch (err) {
     setSync("Error", "error");
@@ -4479,6 +4639,12 @@ async function handleEndTurn() {
       });
       if (res.resolved && res.state) {
         handleTurnResolvedNotifications(prevVictoryState, res.state);
+      } else if (res.wasm_resolving) {
+        state.gameState.wasm_turn_status = res.turn_status?.wasm_turn_status || "pending";
+        syncTimelineControls();
+        setSync("Bots thinking…", "dirty");
+        startWasmTurnPolling();
+        toast("All humans submitted — WASM bots are computing their turns…");
       } else {
         const byEid = new Map(
           (res.turn_status?.seats || []).map((s) => [s.empire_id, Boolean(s.submitted)])
@@ -4502,6 +4668,14 @@ async function handleEndTurn() {
       state.gameState.game_id,
       state.gameState.staged_orders
     );
+    if (nextState?.pending) {
+      state.gameState.wasm_turn_status = nextState.status || "pending";
+      syncTimelineControls();
+      setSync("Bots thinking…", "dirty");
+      startWasmTurnPolling();
+      toast("WASM bots are computing their turns — the map will refresh automatically.");
+      return;
+    }
     handleTurnResolvedNotifications(prevVictoryState, nextState);
   } catch (err) {
     if (isMp && err?.status === 409) {
@@ -4514,7 +4688,10 @@ async function handleEndTurn() {
     }
   } finally {
     state.resolvingTurn = false;
-    els.btnEndTurn.disabled = false;
+    const wasmWaiting =
+      state.gameState?.wasm_turn_status === "pending" ||
+      state.gameState?.wasm_turn_status === "running";
+    if (els.btnEndTurn) els.btnEndTurn.disabled = wasmWaiting;
   }
   // Polling is suppressed while resolvingTurn is set, so refresh only once it has cleared.
   if (turnMovedOn) await pollMpTurnStatus();

@@ -3398,3 +3398,584 @@ async fn arena_bot_detail_series_cap_latest_completed_and_annual_resources() {
         assert!(res > 0, "expected positive annual_resources in {}", emp);
     }
 }
+
+#[tokio::test]
+async fn human_vs_wasm_bot_lobby_turn_preemption_and_lineage_fallback() {
+    let db = Arc::new(Db::open(":memory:").expect("stars memory db"));
+    let arena_db = Arc::new(ArenaDb::open_in_memory().expect("arena memory db"));
+    let arena_mgr = Arc::new(server::arena_api::ArenaRunManager::with_config(
+        arena_db.clone(),
+        server::arena_api::ArenaRunManagerConfig {
+            replay_budget_bytes: 64 * 1024 * 1024,
+            disable_rate_limit: true,
+            worker_secret: Some(TEST_WORKER_SECRET.to_string()),
+            max_wasm_storage_bytes: 128 * 1024 * 1024,
+            max_daily_worker_jobs: 200,
+            fly_wake: None,
+        },
+    ));
+    let state = server::api::AppState {
+        db,
+        arena: arena_mgr,
+        game_locks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+    };
+    let app = server::build_router_with_state(state, "../../web");
+    let tok = register_user(&app, "human_wasm_tester").await;
+
+    let accepted_report = json!({
+        "status": "passed",
+        "reject_code": null,
+        "fault_code": null,
+        "turns_run": 4,
+        "max_fuel_used": 1000,
+        "fuel_limit": 1000000000u64,
+        "peak_memory_bytes": 65536,
+        "memory_limit_bytes": 33554432,
+        "max_stdout_bytes": 16,
+        "stdout_limit_bytes": 524288,
+        "compiled_size_bytes": 4096,
+        "validated_at": "2026-12-27 00:00:00"
+    });
+
+    // 1. Upload & validate ProtoBot v1 (Joat). Validation auto-enqueues a lower-priority calibration run_series job.
+    let bot1_wasm = minimal_wasm_bytes(101);
+    let (st_up1, bot1) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/v1/bots/wasm?name=ProtoBot&prt=Joat",
+        Some(&tok),
+        Some("application/wasm"),
+        &[],
+        bot1_wasm.clone(),
+    )
+    .await;
+    assert_eq!(st_up1, StatusCode::ACCEPTED, "upload v1 failed: {}", bot1);
+    let bot1_id = bot1["id"].as_i64().unwrap();
+
+    let (st_cv1, vj1) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/internal/v1/jobs/claim?kind=validate_bot",
+        Some(TEST_WORKER_SECRET),
+        None,
+        &[("x-arena-worker-id", "test-worker")],
+        vec![],
+    )
+    .await;
+    assert_eq!(st_cv1, StatusCode::OK, "claim validate v1 failed: {}", vj1);
+    assert_eq!(vj1["kind"], "validate_bot");
+    let v1_jid = vj1["job_id"].as_i64().unwrap();
+    let v1_lease = vj1["lease_token"].as_str().unwrap().to_string();
+    let (st_sv1, _) = send_raw(
+        &app,
+        "POST",
+        &format!("/api/arena/internal/v1/jobs/{}/validation", v1_jid),
+        Some(TEST_WORKER_SECRET),
+        Some("application/json"),
+        &[
+            ("x-arena-worker-id", "test-worker"),
+            ("x-arena-lease-token", &v1_lease),
+        ],
+        json!({ "outcome": "accepted", "reject_code": null, "report": accepted_report })
+            .to_string()
+            .into_bytes(),
+    )
+    .await;
+    assert_eq!(st_sv1, StatusCode::OK);
+
+    let (st_pb, pb) = send_json(&app, "GET", "/api/arena/v1/playable-bots", None, None).await;
+    assert_eq!(st_pb, StatusCode::OK, "playable-bots failed: {}", pb);
+    assert_eq!(pb["worker_enabled"], true);
+    let pb_bots = pb["bots"].as_array().unwrap();
+    assert!(
+        pb_bots.iter().any(|b| b["id"] == bot1_id && b["name"] == "ProtoBot" && b["version"] == 1),
+        "expected ProtoBot v1 in playable bots: {}",
+        pb
+    );
+
+    // 2. Create Custom Game lobby (1 human + 1 wasm:<bot1_id>), verify PRT locked to Joat, and start.
+    let (st_lob, lobby) = send_json(
+        &app,
+        "POST",
+        "/api/games/lobby",
+        Some(&tok),
+        Some(json!({
+            "name": "Human vs WASM",
+            "universe_size": "tiny",
+            "num_planets": 24,
+            "public_scores": true,
+            "seats": [
+                { "is_human": true },
+                { "is_human": false, "ai_difficulty": format!("wasm:{}", bot1_id) }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st_lob, StatusCode::CREATED, "create lobby failed: {}", lobby);
+    let game_id = lobby["game_id"].as_i64().unwrap();
+    assert_eq!(lobby["seats"][1]["race"]["prt"], "Joat");
+
+    let (st_start, started) = send_json(
+        &app,
+        "POST",
+        &format!("/api/games/{}/start", game_id),
+        Some(&tok),
+        None,
+    )
+    .await;
+    assert_eq!(st_start, StatusCode::OK, "start lobby failed: {}", started);
+    assert_eq!(started["mode"], "solo");
+    assert_eq!(started["has_wasm_bots"], true);
+    let t1_turn_id = started["timeline"]["current_turn_id"].as_i64().unwrap();
+
+    let (st_sh, sh) = send_json(
+        &app,
+        "GET",
+        &format!("/api/games/{}/score-history", game_id),
+        Some(&tok),
+        None,
+    )
+    .await;
+    assert_eq!(st_sh, StatusCode::OK, "score-history failed: {}", sh);
+    let emp2_name = sh["empires"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == 2)
+        .and_then(|e| e["name"].as_str())
+        .unwrap_or("");
+    assert!(emp2_name.contains("ProtoBot"), "expected empire 2 named ProtoBot, got {}", emp2_name);
+
+    // 3. Turn 1: inline 200 resolution, priority over pending calibration run_series, blob auth, bot_state saved.
+    let app_t1 = app.clone();
+    let tok_t1 = tok.clone();
+    let t1_task = tokio::spawn(async move {
+        send_json(
+            &app_t1,
+            "POST",
+            &format!("/api/games/{}/turn", game_id),
+            Some(&tok_t1),
+            Some(json!({ "orders": {} })),
+        )
+        .await
+    });
+
+    // Wait until the human_turn row is queued, then call unfiltered claim to prove priority over run_series.
+    let wait_start = std::time::Instant::now();
+    loop {
+        if let Ok(Some((st, _))) = arena_db.get_human_turn_job_status(game_id, t1_turn_id) {
+            if st == "pending" {
+                break;
+            }
+        }
+        assert!(
+            wait_start.elapsed() < std::time::Duration::from_secs(5),
+            "timed out waiting for Turn 1 human_turn job to enqueue"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    let (st_c1, j1) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/internal/v1/jobs/claim?wait_secs=0",
+        Some(TEST_WORKER_SECRET),
+        None,
+        &[("x-arena-worker-id", "test-worker")],
+        vec![],
+    )
+    .await;
+    assert_eq!(st_c1, StatusCode::OK, "claim human_turn t1 failed: {}", j1);
+    assert_eq!(j1["kind"], "human_turn");
+    let j1_id = j1["job_id"].as_i64().unwrap();
+    let j1_lease = j1["lease_token"].as_str().unwrap().to_string();
+    let seats1 = j1["human_turn"]["seats"].as_array().unwrap();
+    assert_eq!(seats1.len(), 1);
+    assert_eq!(seats1[0]["bot_id"], bot1_id);
+    assert!(seats1[0]["turn_request"]["bot_state"].is_null());
+
+    let wasm_req = Request::builder()
+        .method("GET")
+        .uri(format!("/api/arena/internal/v1/bots/{}/wasm?job_id={}", bot1_id, j1_id))
+        .header("authorization", format!("Bearer {}", TEST_WORKER_SECRET))
+        .header("x-arena-worker-id", "test-worker")
+        .header("x-arena-lease-token", &j1_lease)
+        .body(Body::empty())
+        .unwrap();
+    let wasm_resp = app.clone().oneshot(wasm_req).await.unwrap();
+    assert_eq!(wasm_resp.status(), StatusCode::OK);
+    let fetched_wasm = to_bytes(wasm_resp.into_body(), 1024 * 1024).await.unwrap();
+    assert_eq!(fetched_wasm.as_ref(), bot1_wasm.as_slice());
+
+    let (st_sub1, sub1) = send_raw(
+        &app,
+        "POST",
+        &format!("/api/arena/internal/v1/jobs/{}/human-turn", j1_id),
+        Some(TEST_WORKER_SECRET),
+        Some("application/json"),
+        &[
+            ("x-arena-worker-id", "test-worker"),
+            ("x-arena-lease-token", &j1_lease),
+        ],
+        json!({
+            "results": [{
+                "empire_id": 2,
+                "bot_id": bot1_id,
+                "orders": {},
+                "bot_state": "state_t1",
+                "fault_code": null,
+                "fuel_used": 500,
+                "peak_memory_bytes": 65536,
+                "elapsed_ms": 5
+            }]
+        })
+        .to_string()
+        .into_bytes(),
+    )
+    .await;
+    assert_eq!(st_sub1, StatusCode::OK, "submit human_turn t1 failed: {}", sub1);
+    assert_eq!(sub1["resolved"], true);
+
+    let (st_t1, t1_state) = t1_task.await.unwrap();
+    assert_eq!(st_t1, StatusCode::OK, "turn 1 failed: {}", t1_state);
+    assert_eq!(t1_state["game_status"]["year"], 2401);
+    assert_eq!(t1_state["has_wasm_bots"], true);
+
+    // 4. Turn 2: receives state_t1; bot fault skips orders, preserves state_t1, emits WasmBotNotice.
+    let app_t2 = app.clone();
+    let tok_t2 = tok.clone();
+    let t2_task = tokio::spawn(async move {
+        send_json(
+            &app_t2,
+            "POST",
+            &format!("/api/games/{}/turn", game_id),
+            Some(&tok_t2),
+            Some(json!({ "orders": {} })),
+        )
+        .await
+    });
+
+    let (st_c2, j2) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/internal/v1/jobs/claim?kind=human_turn&wait_secs=5",
+        Some(TEST_WORKER_SECRET),
+        None,
+        &[("x-arena-worker-id", "test-worker")],
+        vec![],
+    )
+    .await;
+    assert_eq!(st_c2, StatusCode::OK, "claim human_turn t2 failed: {}", j2);
+    assert_eq!(j2["human_turn"]["seats"][0]["turn_request"]["bot_state"], "state_t1");
+    let j2_id = j2["job_id"].as_i64().unwrap();
+    let j2_lease = j2["lease_token"].as_str().unwrap().to_string();
+    let (st_sub2, _) = send_raw(
+        &app,
+        "POST",
+        &format!("/api/arena/internal/v1/jobs/{}/human-turn", j2_id),
+        Some(TEST_WORKER_SECRET),
+        Some("application/json"),
+        &[
+            ("x-arena-worker-id", "test-worker"),
+            ("x-arena-lease-token", &j2_lease),
+        ],
+        json!({
+            "results": [{
+                "empire_id": 2,
+                "bot_id": bot1_id,
+                "orders": {},
+                "bot_state": null,
+                "fault_code": "TrapOutOfFuel",
+                "fuel_used": 1000000000u64,
+                "peak_memory_bytes": 65536,
+                "elapsed_ms": 50
+            }]
+        })
+        .to_string()
+        .into_bytes(),
+    )
+    .await;
+    assert_eq!(st_sub2, StatusCode::OK);
+
+    let (st_t2, t2_state) = t2_task.await.unwrap();
+    assert_eq!(st_t2, StatusCode::OK, "turn 2 failed: {}", t2_state);
+    assert_eq!(t2_state["game_status"]["year"], 2402);
+    let t2_logs = t2_state["view"]["turn_log"].as_array().unwrap();
+    assert!(
+        t2_logs.iter().any(|e| {
+            e["event"].get("WasmBotNotice").is_some()
+                && e["message"].as_str().is_some_and(|m| m.contains("TrapOutOfFuel"))
+        }),
+        "expected WasmBotNotice for fault in {:?}",
+        t2_logs
+    );
+
+    // 5. Timeline rewind to 2401 + fork branch "Alt" preserves bot_state == "state_t1".
+    let (st_hist, hist) = send_json(
+        &app,
+        "GET",
+        &format!("/api/games/{}/history", game_id),
+        Some(&tok),
+        None,
+    )
+    .await;
+    assert_eq!(st_hist, StatusCode::OK, "history failed: {}", hist);
+    let turn_2401_id = hist["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["year"] == 2401)
+        .and_then(|n| n["id"].as_i64())
+        .expect("missing 2401 history node");
+
+    let (st_co, co_state) = send_json(
+        &app,
+        "POST",
+        &format!("/api/games/{}/checkout", game_id),
+        Some(&tok),
+        Some(json!({ "turn_id": turn_2401_id })),
+    )
+    .await;
+    assert_eq!(st_co, StatusCode::OK, "checkout failed: {}", co_state);
+    assert_eq!(co_state["game_status"]["year"], 2401);
+
+    let app_alt = app.clone();
+    let tok_alt = tok.clone();
+    let alt_task = tokio::spawn(async move {
+        send_json(
+            &app_alt,
+            "POST",
+            &format!("/api/games/{}/turn", game_id),
+            Some(&tok_alt),
+            Some(json!({ "orders": {}, "branch_name": "Alt" })),
+        )
+        .await
+    });
+
+    let (st_ca, ja) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/internal/v1/jobs/claim?kind=human_turn&wait_secs=5",
+        Some(TEST_WORKER_SECRET),
+        None,
+        &[("x-arena-worker-id", "test-worker")],
+        vec![],
+    )
+    .await;
+    assert_eq!(st_ca, StatusCode::OK, "claim human_turn Alt failed: {}", ja);
+    assert_eq!(ja["human_turn"]["seats"][0]["turn_request"]["bot_state"], "state_t1");
+    let ja_id = ja["job_id"].as_i64().unwrap();
+    let ja_lease = ja["lease_token"].as_str().unwrap().to_string();
+    let (st_suba, _) = send_raw(
+        &app,
+        "POST",
+        &format!("/api/arena/internal/v1/jobs/{}/human-turn", ja_id),
+        Some(TEST_WORKER_SECRET),
+        Some("application/json"),
+        &[
+            ("x-arena-worker-id", "test-worker"),
+            ("x-arena-lease-token", &ja_lease),
+        ],
+        json!({
+            "results": [{
+                "empire_id": 2,
+                "bot_id": bot1_id,
+                "orders": {},
+                "bot_state": "state_alt",
+                "fault_code": null,
+                "fuel_used": 450,
+                "peak_memory_bytes": 65536,
+                "elapsed_ms": 4
+            }]
+        })
+        .to_string()
+        .into_bytes(),
+    )
+    .await;
+    assert_eq!(st_suba, StatusCode::OK);
+    let (st_alt, alt_state) = alt_task.await.unwrap();
+    assert_eq!(st_alt, StatusCode::OK, "Alt turn failed: {}", alt_state);
+    assert_eq!(alt_state["game_status"]["year"], 2402);
+
+    // 6. Upload & validate v2 in same lineage -> auto-retires v1 & upgrades next turn with WasmBotNotice.
+    let (st_up2, bot2) = send_raw(
+        &app,
+        "POST",
+        &format!("/api/arena/v1/bots/{}/versions", bot1_id),
+        Some(&tok),
+        Some("application/wasm"),
+        &[],
+        minimal_wasm_bytes(202),
+    )
+    .await;
+    assert_eq!(st_up2, StatusCode::ACCEPTED, "upload v2 failed: {}", bot2);
+    let bot2_id = bot2["id"].as_i64().unwrap();
+
+    let (st_cv2, vj2) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/internal/v1/jobs/claim?kind=validate_bot",
+        Some(TEST_WORKER_SECRET),
+        None,
+        &[("x-arena-worker-id", "test-worker")],
+        vec![],
+    )
+    .await;
+    assert_eq!(st_cv2, StatusCode::OK, "claim validate v2 failed: {}", vj2);
+    let v2_jid = vj2["job_id"].as_i64().unwrap();
+    let v2_lease = vj2["lease_token"].as_str().unwrap().to_string();
+    let (st_sv2, _) = send_raw(
+        &app,
+        "POST",
+        &format!("/api/arena/internal/v1/jobs/{}/validation", v2_jid),
+        Some(TEST_WORKER_SECRET),
+        Some("application/json"),
+        &[
+            ("x-arena-worker-id", "test-worker"),
+            ("x-arena-lease-token", &v2_lease),
+        ],
+        json!({ "outcome": "accepted", "reject_code": null, "report": accepted_report })
+            .to_string()
+            .into_bytes(),
+    )
+    .await;
+    assert_eq!(st_sv2, StatusCode::OK);
+    assert_eq!(arena_db.get_bot(bot1_id).unwrap().unwrap().status, "retired");
+    assert_eq!(arena_db.get_bot(bot2_id).unwrap().unwrap().status, "active");
+
+    let app_t3 = app.clone();
+    let tok_t3 = tok.clone();
+    let t3_task = tokio::spawn(async move {
+        send_json(
+            &app_t3,
+            "POST",
+            &format!("/api/games/{}/turn", game_id),
+            Some(&tok_t3),
+            Some(json!({ "orders": {} })),
+        )
+        .await
+    });
+
+    let (st_c3, j3) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/internal/v1/jobs/claim?kind=human_turn&wait_secs=5",
+        Some(TEST_WORKER_SECRET),
+        None,
+        &[("x-arena-worker-id", "test-worker")],
+        vec![],
+    )
+    .await;
+    assert_eq!(st_c3, StatusCode::OK, "claim human_turn t3 failed: {}", j3);
+    assert_eq!(j3["human_turn"]["seats"][0]["bot_id"], bot2_id);
+    assert_eq!(j3["human_turn"]["seats"][0]["turn_request"]["bot_state"], "state_alt");
+    let j3_id = j3["job_id"].as_i64().unwrap();
+    let j3_lease = j3["lease_token"].as_str().unwrap().to_string();
+    let (st_sub3, _) = send_raw(
+        &app,
+        "POST",
+        &format!("/api/arena/internal/v1/jobs/{}/human-turn", j3_id),
+        Some(TEST_WORKER_SECRET),
+        Some("application/json"),
+        &[
+            ("x-arena-worker-id", "test-worker"),
+            ("x-arena-lease-token", &j3_lease),
+        ],
+        json!({
+            "results": [{
+                "empire_id": 2,
+                "bot_id": bot2_id,
+                "orders": {},
+                "bot_state": null,
+                "fault_code": null,
+                "fuel_used": 400,
+                "peak_memory_bytes": 65536,
+                "elapsed_ms": 4
+            }]
+        })
+        .to_string()
+        .into_bytes(),
+    )
+    .await;
+    assert_eq!(st_sub3, StatusCode::OK);
+    let (st_t3, t3_state) = t3_task.await.unwrap();
+    assert_eq!(st_t3, StatusCode::OK, "turn 3 failed: {}", t3_state);
+    assert_eq!(t3_state["game_status"]["year"], 2403);
+    let t3_logs = t3_state["view"]["turn_log"].as_array().unwrap();
+    assert!(
+        t3_logs.iter().any(|e| {
+            e["event"].get("WasmBotNotice").is_some()
+                && e["message"].as_str().is_some_and(|m| m.contains("lineage") && m.contains("v2"))
+        }),
+        "expected lineage upgrade WasmBotNotice in {:?}",
+        t3_logs
+    );
+
+    // Confirm v2's calibration run_series job stayed queued while human_turn jobs ran ahead of it.
+    assert!(
+        arena_db.has_pending_worker_jobs(),
+        "expected v2 calibration run_series job to remain pending before v2 retirement"
+    );
+
+    // 7. Retire v2 with no active replacement -> cancels queued calibration & falls back synchronously on House Hard AI.
+    let (st_ret, _) = send_json(
+        &app,
+        "POST",
+        &format!("/api/arena/v1/bots/{}/retire", bot2_id),
+        Some(&tok),
+        None,
+    )
+    .await;
+    assert_eq!(st_ret, StatusCode::OK);
+
+    let (st_t4, t4_state) = send_json(
+        &app,
+        "POST",
+        &format!("/api/games/{}/turn", game_id),
+        Some(&tok),
+        Some(json!({ "orders": {} })),
+    )
+    .await;
+    assert_eq!(st_t4, StatusCode::OK, "turn 4 sync fallback failed: {}", t4_state);
+    assert_eq!(t4_state["game_status"]["year"], 2404);
+    assert_eq!(t4_state["has_wasm_bots"], false);
+    let t4_logs = t4_state["view"]["turn_log"].as_array().unwrap();
+    assert!(
+        t4_logs.iter().any(|e| {
+            e["event"].get("WasmBotNotice").is_some()
+                && e["message"].as_str().is_some_and(|m| m.contains("House Hard AI"))
+        }),
+        "expected House Hard AI fallback WasmBotNotice in {:?}",
+        t4_logs
+    );
+
+    // Verify no spurious human_turn job was queued and retiring v2 cancelled its queued calibration run_series job.
+    let (st_none, _) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/internal/v1/jobs/claim?kind=human_turn&wait_secs=0",
+        Some(TEST_WORKER_SECRET),
+        None,
+        &[("x-arena-worker-id", "test-worker")],
+        vec![],
+    )
+    .await;
+    assert_eq!(st_none, StatusCode::NO_CONTENT);
+
+    let (st_rs, rs_job) = send_raw(
+        &app,
+        "POST",
+        "/api/arena/internal/v1/jobs/claim?kind=run_series&wait_secs=0",
+        Some(TEST_WORKER_SECRET),
+        None,
+        &[("x-arena-worker-id", "test-worker")],
+        vec![],
+    )
+    .await;
+    assert_eq!(
+        st_rs,
+        StatusCode::NO_CONTENT,
+        "expected retiring v2 to cancel queued calibration run_series, got: {}",
+        rs_job
+    );
+}

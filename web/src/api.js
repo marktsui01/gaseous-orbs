@@ -386,6 +386,7 @@ export const api = {
       auth: false,
     });
   },
+  arenaPlayableBots: () => requestJson("/api/arena/v1/playable-bots", { auth: false }),
   arenaGetSeries: (seriesId, { signal = null } = {}) =>
     requestJson(`/api/arena/v1/series/${seriesId}`, {
       auth: false,

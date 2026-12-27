@@ -28,12 +28,13 @@ pub use gauntlet::{
 pub use protocol::{
     validate_bot_state, validate_orders_strings, validate_single_line_str, BotCategory,
     BotFaultCode, BotTurnRequest, BotTurnResponse, ClaimJobResponse, FailJobRequest, FaultEvent,
-    GameResultSummary, HeartbeatResponse, RejectCode, RunSeriesJobPayload, SubmitGameResultRequest,
-    SubmitValidationRequest, ValidateBotJobPayload, ValidationReport, WorkerEmpireMap,
-    WorkerFailCode, WorkerGameSpec, WorkerLimits, WorkerSeatSpec, ARENA_PROTOCOL_VERSION,
-    DEFAULT_COMPILE_TIMEOUT_SECS, DEFAULT_MAX_ARENA_TURNS, DEFAULT_SERIES_COMPILE_TIMEOUT_SECS,
-    DEFAULT_TIME_BUDGET_MS, MAX_BOT_STATE_BYTES, MAX_ORDER_NAME_CHARS, TURN_CHUNK_SIZE,
-    WASM_MAGIC_V1,
+    GameResultSummary, HeartbeatResponse, HumanTurnJobPayload, HumanTurnSeatRequest,
+    HumanTurnSeatResult, RejectCode, RunSeriesJobPayload, SubmitGameResultRequest,
+    SubmitHumanTurnRequest, SubmitValidationRequest, ValidateBotJobPayload, ValidationReport,
+    WorkerEmpireMap, WorkerFailCode, WorkerGameSpec, WorkerLimits, WorkerSeatSpec,
+    ARENA_PROTOCOL_VERSION, DEFAULT_COMPILE_TIMEOUT_SECS, DEFAULT_MAX_ARENA_TURNS,
+    DEFAULT_SERIES_COMPILE_TIMEOUT_SECS, DEFAULT_TIME_BUDGET_MS, MAX_BOT_STATE_BYTES,
+    MAX_ORDER_NAME_CHARS, TURN_CHUNK_SIZE, WASM_MAGIC_V1,
 };
 pub use scoring::{
     evaluate_arena_game_over, mirrored_pair_score, normalized_margin, resource_dominance_winner,
