@@ -8,7 +8,7 @@ use crate::arena_db::{
     NewSeriesGameSeed, NewSeriesSpec, WasmUploadParams, WorkerDbError,
 };
 use crate::auth::{extract_bearer_token, hash_token, UserInfo};
-use crate::db::{SeatInfo, StoredGame, TimelineState, TurnBattleSiteMeta, TurnBattleSummary, TurnNodeMeta};
+use crate::db::{DbError, SeatInfo, StoredGame, TimelineState, TurnBattleSiteMeta, TurnBattleSummary, TurnNodeMeta};
 use arena_core::{
     collect_full_chunks, compress_bytes_zstd, compress_turn_chunk, compress_universe,
     compute_house_ai_orders, constant_time_eq, count_empire_planets,
@@ -92,6 +92,18 @@ impl ArenaApiError {
     }
 }
 
+impl From<DbError> for ArenaApiError {
+    fn from(e: DbError) -> Self {
+        match e {
+            DbError::NotFound(m) => Self::new(StatusCode::NOT_FOUND, "NOT_FOUND", m),
+            DbError::Forbidden(m) => Self::new(StatusCode::FORBIDDEN, "FORBIDDEN", m),
+            DbError::Conflict(m) => Self::new(StatusCode::CONFLICT, "CONFLICT", m),
+            DbError::BadRequest(m) => Self::new(StatusCode::BAD_REQUEST, "VALIDATION", m),
+            DbError::Internal(m) => Self::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", m),
+        }
+    }
+}
+
 impl IntoResponse for ArenaApiError {
     fn into_response(self) -> Response {
         (
@@ -116,8 +128,7 @@ fn require_user(state: &AppState, headers: &HeaderMap) -> Result<UserInfo, Arena
     let hash = hash_token(token);
     state
         .db
-        .find_user_by_token_hash(&hash)
-        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?
+        .find_user_by_token_hash(&hash)?
         .ok_or_else(|| {
             ArenaApiError::new(
                 StatusCode::UNAUTHORIZED,

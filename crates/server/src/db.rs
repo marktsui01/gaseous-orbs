@@ -285,6 +285,24 @@ pub struct Db {
     conn: Mutex<Connection>,
 }
 
+/// Why a database operation failed, so the API can pick a status without reading the message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DbError {
+    NotFound(String),
+    Forbidden(String),
+    /// The request is valid but the game is in the wrong state for it.
+    Conflict(String),
+    BadRequest(String),
+    Internal(String),
+}
+
+/// SQLite and serialization failures reach callers as plain messages via `?`.
+impl From<String> for DbError {
+    fn from(msg: String) -> Self {
+        Self::Internal(msg)
+    }
+}
+
 fn parse_staged_orders_json(raw: &str) -> Result<EmpireOrders, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "{}" {
@@ -1131,7 +1149,7 @@ impl Db {
         .map_err(|e| CreateUserError::Db(format!("Load created user error: {}", e)))
     }
 
-    pub fn find_user_by_token_hash(&self, token_hash: &str) -> Result<Option<UserInfo>, String> {
+    pub fn find_user_by_token_hash(&self, token_hash: &str) -> Result<Option<UserInfo>, DbError> {
         let conn = self
             .conn
             .lock()
@@ -1148,10 +1166,10 @@ impl Db {
             },
         )
         .optional()
-        .map_err(|e| format!("Lookup user by token error: {}", e))
+        .map_err(|e| format!("Lookup user by token error: {}", e).into())
     }
 
-    pub fn list_games(&self, viewer_user_id: UserId) -> Result<Vec<GameSummary>, String> {
+    pub fn list_games(&self, viewer_user_id: UserId) -> Result<Vec<GameSummary>, DbError> {
         let conn = self
             .conn
             .lock()
@@ -1221,7 +1239,7 @@ impl Db {
         human_empire_id: EmpireId,
         staged_orders: &EmpireOrders,
         public_spectate: bool,
-    ) -> Result<(i64, TimelineState), String> {
+    ) -> Result<(i64, TimelineState), DbError> {
         let universe_json =
             serde_json::to_string(universe).map_err(|e| format!("Serialize universe: {}", e))?;
         let staged_json =
@@ -1327,9 +1345,9 @@ impl Db {
         invite_code: &str,
         config: &LobbyConfig,
         seats: &[NewLobbySeat],
-    ) -> Result<LobbyState, String> {
+    ) -> Result<LobbyState, DbError> {
         if !(2..=16).contains(&seats.len()) {
-            return Err("Multiplayer lobby requires 2 to 16 seats".to_string());
+            return Err(DbError::BadRequest("Multiplayer lobby requires 2 to 16 seats".to_string()));
         }
         let cfg_json =
             serde_json::to_string(config).map_err(|e| format!("Serialize lobby config: {}", e))?;
@@ -1393,10 +1411,10 @@ impl Db {
         &self,
         invite_code: &str,
         user_id: UserId,
-    ) -> Result<JoinLobbyOutcome, String> {
+    ) -> Result<JoinLobbyOutcome, DbError> {
         let code_norm = invite_code.trim().to_ascii_uppercase();
         if code_norm.is_empty() {
-            return Err("Invite code is required".to_string());
+            return Err(DbError::BadRequest("Invite code is required".to_string()));
         }
         let mut conn = self
             .conn
@@ -1415,10 +1433,10 @@ impl Db {
             .optional()
             .map_err(|e| format!("Lookup invite code error: {}", e))?;
         let Some((game_id, mode, status)) = found else {
-            return Err("No multiplayer lobby matches that invite code".to_string());
+            return Err(DbError::NotFound("No multiplayer lobby matches that invite code".to_string()));
         };
         if mode != "multi" {
-            return Err("Game is not a multiplayer lobby".to_string());
+            return Err(DbError::BadRequest("Game is not a multiplayer lobby".to_string()));
         }
 
         let already_seated: Option<i64> = tx
@@ -1432,7 +1450,7 @@ impl Db {
         if already_seated.is_some() {
             if status == "lobby" {
                 let lobby = load_lobby_tx(&tx, game_id, user_id)?
-                    .ok_or_else(|| "Lobby not found".to_string())?;
+                    .ok_or_else(|| DbError::NotFound("Lobby not found".to_string()))?;
                 tx.commit().map_err(|e| format!("Commit error: {}", e))?;
                 return Ok(JoinLobbyOutcome::Joined(Box::new(lobby)));
             }
@@ -1441,7 +1459,7 @@ impl Db {
         }
 
         if status != "lobby" {
-            return Err("That multiplayer game has already started".to_string());
+            return Err(DbError::BadRequest("That multiplayer game has already started".to_string()));
         }
 
         let open_seat: Option<i64> = tx
@@ -1455,7 +1473,7 @@ impl Db {
             .optional()
             .map_err(|e| format!("Find open seat error: {}", e))?;
         let Some(open_eid) = open_seat else {
-            return Err("Multiplayer lobby has no open human seats".to_string());
+            return Err(DbError::BadRequest("Multiplayer lobby has no open human seats".to_string()));
         };
 
         tx.execute(
@@ -1482,12 +1500,12 @@ impl Db {
         &self,
         game_id: i64,
         viewer_user_id: UserId,
-    ) -> Result<Option<LobbyState>, String> {
+    ) -> Result<Option<LobbyState>, DbError> {
         let conn = self
             .conn
             .lock()
             .map_err(|_| "DB lock poisoned".to_string())?;
-        load_lobby_tx(&conn, game_id, viewer_user_id)
+        Ok(load_lobby_tx(&conn, game_id, viewer_user_id)?)
     }
 
     pub fn update_lobby_seat(
@@ -1495,7 +1513,7 @@ impl Db {
         game_id: i64,
         viewer_user_id: UserId,
         action: LobbySeatAction,
-    ) -> Result<Option<LobbyState>, String> {
+    ) -> Result<Option<LobbyState>, DbError> {
         let mut conn = self
             .conn
             .lock()
@@ -1527,7 +1545,7 @@ impl Db {
             return Ok(None);
         };
         if mode != "multi" || status != "lobby" {
-            return Err("Lobby can only be edited before the game starts".to_string());
+            return Err(DbError::BadRequest("Lobby can only be edited before the game starts".to_string()));
         }
         let is_host = owner_user_id == viewer_user_id;
 
@@ -1562,11 +1580,11 @@ impl Db {
                 race,
             } => {
                 if !is_host {
-                    return Err("Forbidden: only host can add seats".to_string());
+                    return Err(DbError::Forbidden("Forbidden: only host can add seats".to_string()));
                 }
                 let seats = load_seats_for_game(&tx, game_id, None)?;
                 if seats.len() >= 16 {
-                    return Err("Maximum of 16 seats reached".to_string());
+                    return Err(DbError::BadRequest("Maximum of 16 seats reached".to_string()));
                 }
                 let new_eid = (seats.len() + 1) as EmpireId;
                 let assigned_team = if let Some(tid) = team_id {
@@ -1613,27 +1631,27 @@ impl Db {
             }
             LobbySeatAction::RemoveSeat { empire_id } => {
                 if !is_host {
-                    return Err("Forbidden: only host can remove seats".to_string());
+                    return Err(DbError::Forbidden("Forbidden: only host can remove seats".to_string()));
                 }
                 if empire_id == 1 {
-                    return Err("Cannot remove the host seat".to_string());
+                    return Err(DbError::BadRequest("Cannot remove the host seat".to_string()));
                 }
                 let seats = load_seats_for_game(&tx, game_id, None)?;
                 if seats.len() <= 2 {
-                    return Err("Custom game requires at least 2 seats".to_string());
+                    return Err(DbError::BadRequest("Custom game requires at least 2 seats".to_string()));
                 }
                 let Some(target) = seats.iter().find(|s| s.empire_id == empire_id) else {
-                    return Err(format!("Seat #{} not found", empire_id));
+                    return Err(DbError::NotFound(format!("Seat #{} not found", empire_id)));
                 };
                 if target.user_id.is_some() {
-                    return Err("Kick the seated player before removing this seat".to_string());
+                    return Err(DbError::BadRequest("Kick the seated player before removing this seat".to_string()));
                 }
                 let remaining_humans = seats
                     .iter()
                     .filter(|s| s.empire_id != empire_id && s.is_human)
                     .count();
                 if remaining_humans < 1 {
-                    return Err("Custom game requires at least 1 human seat".to_string());
+                    return Err(DbError::BadRequest("Custom game requires at least 1 human seat".to_string()));
                 }
                 tx.execute(
                     "DELETE FROM game_players WHERE game_id = ?1 AND empire_id = ?2",
@@ -1669,15 +1687,15 @@ impl Db {
                 kick,
             } => {
                 if !is_host {
-                    return Err("Forbidden: only host can configure other seats".to_string());
+                    return Err(DbError::Forbidden("Forbidden: only host can configure other seats".to_string()));
                 }
                 let seats = load_seats_for_game(&tx, game_id, None)?;
                 let Some(target) = seats.iter().find(|s| s.empire_id == empire_id).cloned() else {
-                    return Err(format!("Seat #{} not found", empire_id));
+                    return Err(DbError::NotFound(format!("Seat #{} not found", empire_id)));
                 };
                 if kick {
                     if empire_id == 1 {
-                        return Err("Cannot kick the host".to_string());
+                        return Err(DbError::BadRequest("Cannot kick the host".to_string()));
                     }
                     tx.execute(
                         "UPDATE game_players SET user_id = NULL, race_json = NULL, ready = 0
@@ -1688,10 +1706,10 @@ impl Db {
                 }
                 let next_is_human = is_human.unwrap_or(target.is_human);
                 if empire_id == 1 && !next_is_human {
-                    return Err("Host seat must remain human".to_string());
+                    return Err(DbError::BadRequest("Host seat must remain human".to_string()));
                 }
                 if !next_is_human && !kick && target.user_id.is_some() {
-                    return Err("Kick the seated player before converting seat to AI".to_string());
+                    return Err(DbError::BadRequest("Kick the seated player before converting seat to AI".to_string()));
                 }
                 if target.is_human && !next_is_human {
                     let rem_humans = seats
@@ -1699,7 +1717,7 @@ impl Db {
                         .filter(|s| s.empire_id != empire_id && s.is_human)
                         .count();
                     if rem_humans < 1 {
-                        return Err("Custom game requires at least 1 human seat".to_string());
+                        return Err(DbError::BadRequest("Custom game requires at least 1 human seat".to_string()));
                     }
                 }
                 let next_diff = ai_difficulty.unwrap_or(target.ai_difficulty);
@@ -1763,7 +1781,7 @@ impl Db {
         name: &str,
         config: &LobbyConfig,
         reset_guest_ready: bool,
-    ) -> Result<Option<LobbyState>, String> {
+    ) -> Result<Option<LobbyState>, DbError> {
         let cfg_json =
             serde_json::to_string(config).map_err(|e| format!("Serialize lobby config: {}", e))?;
         let mut conn = self
@@ -1786,10 +1804,10 @@ impl Db {
             return Ok(None);
         };
         if owner_user_id != viewer_user_id {
-            return Err("Forbidden: only host can edit sector settings".to_string());
+            return Err(DbError::Forbidden("Forbidden: only host can edit sector settings".to_string()));
         }
         if mode != "multi" || status != "lobby" {
-            return Err("Lobby can only be edited before the game starts".to_string());
+            return Err(DbError::BadRequest("Lobby can only be edited before the game starts".to_string()));
         }
 
         tx.execute(
@@ -1818,7 +1836,7 @@ impl Db {
         Ok(updated)
     }
 
-    pub fn leave_lobby(&self, game_id: i64, user_id: UserId) -> Result<bool, String> {
+    pub fn leave_lobby(&self, game_id: i64, user_id: UserId) -> Result<bool, DbError> {
         let mut conn = self
             .conn
             .lock()
@@ -1839,10 +1857,10 @@ impl Db {
             return Ok(false);
         };
         if mode != "multi" || status != "lobby" {
-            return Err("Cannot leave a game that has already started".to_string());
+            return Err(DbError::BadRequest("Cannot leave a game that has already started".to_string()));
         }
         if owner_user_id == user_id {
-            return Err("Cannot leave a lobby you host; delete it instead".to_string());
+            return Err(DbError::BadRequest("Cannot leave a lobby you host; delete it instead".to_string()));
         }
 
         let changed = tx
@@ -1872,7 +1890,7 @@ impl Db {
         game_id: i64,
         owner_user_id: UserId,
         new_code: &str,
-    ) -> Result<Option<LobbyState>, String> {
+    ) -> Result<Option<LobbyState>, DbError> {
         let mut conn = self
             .conn
             .lock()
@@ -1893,10 +1911,10 @@ impl Db {
             return Ok(None);
         };
         if game_owner != owner_user_id {
-            return Err("Forbidden: only host can regenerate invite code".to_string());
+            return Err(DbError::Forbidden("Forbidden: only host can regenerate invite code".to_string()));
         }
         if mode != "multi" || status != "lobby" {
-            return Err("Lobby can only be edited before the game starts".to_string());
+            return Err(DbError::BadRequest("Lobby can only be edited before the game starts".to_string()));
         }
 
         tx.execute(
@@ -1916,7 +1934,7 @@ impl Db {
         game_id: i64,
         owner_user_id: UserId,
         universe: &UniverseState,
-    ) -> Result<TimelineState, String> {
+    ) -> Result<TimelineState, DbError> {
         let universe_json =
             serde_json::to_string(universe).map_err(|e| format!("Serialize universe: {}", e))?;
         let replays_json = serde_json::to_string(&universe.replays)
@@ -1943,10 +1961,10 @@ impl Db {
             .optional()
             .map_err(|e| format!("Start lobby lookup error: {}", e))?;
         let Some(st) = status else {
-            return Err(format!("Lobby {} not found or forbidden", game_id));
+            return Err(DbError::NotFound(format!("Lobby {} not found or forbidden", game_id)));
         };
         if st != "lobby" {
-            return Err("Lobby has already started".to_string());
+            return Err(DbError::BadRequest("Lobby has already started".to_string()));
         }
 
         tx.execute(
@@ -1967,13 +1985,13 @@ impl Db {
         let seats_now = load_seats_for_game(&tx, game_id, None)?;
         let human_seats_now: Vec<&SeatInfo> = seats_now.iter().filter(|s| s.is_human).collect();
         if human_seats_now.is_empty() {
-            return Err("Custom game requires at least 1 human seat".to_string());
+            return Err(DbError::BadRequest("Custom game requires at least 1 human seat".to_string()));
         }
         if human_seats_now.iter().any(|s| s.user_id.is_none()) {
-            return Err("All human seats must be filled before starting".to_string());
+            return Err(DbError::BadRequest("All human seats must be filled before starting".to_string()));
         }
         if human_seats_now.iter().any(|s| s.empire_id != 1 && !s.ready) {
-            return Err("All joined players must be Ready before starting".to_string());
+            return Err(DbError::BadRequest("All joined players must be Ready before starting".to_string()));
         }
         let human_eids: Vec<EmpireId> = human_seats_now.into_iter().map(|s| s.empire_id).collect();
         let final_mode = if human_eids.len() >= 2 {
@@ -2039,7 +2057,7 @@ impl Db {
         &self,
         game_id: i64,
         viewer_user_id: UserId,
-    ) -> Result<Option<StoredGame>, String> {
+    ) -> Result<Option<StoredGame>, DbError> {
         let conn = self
             .conn
             .lock()
@@ -2088,7 +2106,7 @@ impl Db {
             return Ok(None);
         };
         if status == "lobby" {
-            return Err("Game is still in lobby".to_string());
+            return Err(DbError::Conflict("Game is still in lobby".to_string()));
         }
 
         let viewer_eid = viewer_eid_i64 as EmpireId;
@@ -2141,7 +2159,7 @@ impl Db {
         viewer_user_id: UserId,
         expected_turn_id: Option<i64>,
         orders: &EmpireOrders,
-    ) -> Result<SaveOrdersOutcome, String> {
+    ) -> Result<SaveOrdersOutcome, DbError> {
         let staged_json =
             serde_json::to_string(orders).map_err(|e| format!("Serialize orders: {}", e))?;
         let mut conn = self
@@ -2209,7 +2227,7 @@ impl Db {
         &self,
         game_id: i64,
         turn_id: i64,
-    ) -> Result<BTreeMap<EmpireId, EmpireOrders>, String> {
+    ) -> Result<BTreeMap<EmpireId, EmpireOrders>, DbError> {
         let conn = self
             .conn
             .lock()
@@ -2238,12 +2256,12 @@ impl Db {
         &self,
         game_id: i64,
         viewer_user_id: UserId,
-    ) -> Result<Option<TurnStatusResponse>, String> {
+    ) -> Result<Option<TurnStatusResponse>, DbError> {
         let conn = self
             .conn
             .lock()
             .map_err(|_| "DB lock poisoned".to_string())?;
-        build_turn_status_tx(&conn, game_id, viewer_user_id)
+        Ok(build_turn_status_tx(&conn, game_id, viewer_user_id)?)
     }
 
     pub fn set_seat_submitted(
@@ -2251,7 +2269,7 @@ impl Db {
         game_id: i64,
         viewer_user_id: UserId,
         submitted: bool,
-    ) -> Result<Option<(bool, TurnStatusResponse)>, String> {
+    ) -> Result<Option<(bool, TurnStatusResponse)>, DbError> {
         let mut conn = self
             .conn
             .lock()
@@ -2275,10 +2293,10 @@ impl Db {
             return Ok(None);
         };
         if status == "lobby" {
-            return Err("Game is still in lobby".to_string());
+            return Err(DbError::Conflict("Game is still in lobby".to_string()));
         }
         let Some(cur_tid) = cur_tid_opt else {
-            return Err("Game has no active turn".to_string());
+            return Err(DbError::Conflict("Game has no active turn".to_string()));
         };
 
         let next_sub: Option<i64> = if submitted { Some(cur_tid) } else { None };
@@ -2310,7 +2328,7 @@ impl Db {
         replays_for_history: Option<&[BattleReplay]>,
         branch_name_override: Option<&str>,
         next_status: Option<&str>,
-    ) -> Result<TimelineState, String> {
+    ) -> Result<TimelineState, DbError> {
         let universe_json =
             serde_json::to_string(universe).map_err(|e| format!("Serialize universe: {}", e))?;
         let staged_json = serde_json::to_string(viewer_staged_orders)
@@ -2336,13 +2354,13 @@ impl Db {
             .optional()
             .map_err(|e| format!("Load HEAD error: {}", e))?;
         let Some((cur_tid, cur_status, viewer_eid_i64)) = game_row else {
-            return Err(format!(
+            return Err(DbError::NotFound(format!(
                 "Game {} not found for user {}",
                 game_id, viewer_user_id
-            ));
+            )));
         };
         if cur_status == "lobby" {
-            return Err("Game is still in lobby".to_string());
+            return Err(DbError::Conflict("Game is still in lobby".to_string()));
         }
 
         let score_stats_json = serde_json::to_string(&compute_empire_turn_stats(universe))
@@ -2380,13 +2398,11 @@ impl Db {
 
             if let Some(raw) = branch_name_override {
                 if raw.chars().any(|c| c.is_control()) {
-                    return Err(
-                        "Branch name must not contain newlines or control characters".to_string(),
-                    );
+                    return Err(DbError::BadRequest("Branch name must not contain newlines or control characters".to_string()));
                 }
                 let trimmed = raw.trim();
                 if !trimmed.is_empty() && trimmed.chars().count() > 48 {
-                    return Err("Branch name must be 1..48 characters".to_string());
+                    return Err(DbError::BadRequest("Branch name must be 1..48 characters".to_string()));
                 }
             }
 
@@ -2525,7 +2541,7 @@ impl Db {
         &self,
         game_id: i64,
         viewer_user_id: UserId,
-    ) -> Result<Option<(i64, Vec<TurnNodeMeta>)>, String> {
+    ) -> Result<Option<(i64, Vec<TurnNodeMeta>)>, DbError> {
         let mut conn = self
             .conn
             .lock()
@@ -2545,7 +2561,7 @@ impl Db {
             return Ok(None);
         };
         if status == "lobby" {
-            return Err("Game is still in lobby".to_string());
+            return Err(DbError::Conflict("Game is still in lobby".to_string()));
         }
         let viewer_empire_id = viewer_eid_i64 as EmpireId;
 
@@ -2651,7 +2667,7 @@ impl Db {
         game_id: i64,
         viewer_user_id: UserId,
         turn_id: i64,
-    ) -> Result<Option<(u32, Vec<BattleReplay>)>, String> {
+    ) -> Result<Option<(u32, Vec<BattleReplay>)>, DbError> {
         let conn = self
             .conn
             .lock()
@@ -2671,7 +2687,7 @@ impl Db {
             return Ok(None);
         };
         if status == "lobby" {
-            return Err("Game is still in lobby".to_string());
+            return Err(DbError::Conflict("Game is still in lobby".to_string()));
         }
         let viewer_empire_id = viewer_i64 as EmpireId;
 
@@ -2684,10 +2700,10 @@ impl Db {
             .optional()
             .map_err(|e| format!("Turn replays lookup error: {}", e))?;
         let Some((year_i, replays_json)) = turn_row else {
-            return Err(format!(
+            return Err(DbError::NotFound(format!(
                 "Turn snapshot {} not found for game {}",
                 turn_id, game_id
-            ));
+            )));
         };
         let trimmed = replays_json.trim();
         let all_replays: Vec<BattleReplay> = if trimmed.is_empty() || trimmed == "[]" {
@@ -2720,7 +2736,7 @@ impl Db {
             String,
             Vec<(TurnNodeMeta, Vec<EmpireTurnStats>)>,
         )>,
-        String,
+        DbError,
     > {
         let Some(stored) = self.load_game(game_id, viewer_user_id)? else {
             return Ok(None);
@@ -2937,7 +2953,7 @@ impl Db {
         game_id: i64,
         viewer_user_id: UserId,
         turn_id: i64,
-    ) -> Result<Option<StoredGame>, String> {
+    ) -> Result<Option<StoredGame>, DbError> {
         let mut conn = self
             .conn
             .lock()
@@ -2982,10 +2998,10 @@ impl Db {
             return Ok(None);
         };
         if mode == "multi" {
-            return Err("Timeline checkout is disabled in multiplayer games".to_string());
+            return Err(DbError::Forbidden("Timeline checkout is disabled in multiplayer games".to_string()));
         }
         if status == "lobby" {
-            return Err("Game is still in lobby".to_string());
+            return Err(DbError::Conflict("Game is still in lobby".to_string()));
         }
         let viewer_eid = viewer_i64 as EmpireId;
 
@@ -2998,10 +3014,10 @@ impl Db {
             .optional()
             .map_err(|e| format!("Checkout turn lookup error: {}", e))?;
         let Some(universe_json) = turn_u_json else {
-            return Err(format!(
+            return Err(DbError::NotFound(format!(
                 "Turn snapshot {} not found for game {}",
                 turn_id, game_id
-            ));
+            )));
         };
 
         let child_cnt: i64 = tx
@@ -3085,9 +3101,9 @@ impl Db {
         viewer_user_id: UserId,
         old_name: &str,
         new_name: &str,
-    ) -> Result<Option<usize>, String> {
+    ) -> Result<Option<usize>, DbError> {
         if old_name.chars().any(|c| c.is_control()) || new_name.chars().any(|c| c.is_control()) {
-            return Err("Branch name must not contain newlines or control characters".to_string());
+            return Err(DbError::BadRequest("Branch name must not contain newlines or control characters".to_string()));
         }
         let old_trimmed = old_name.trim();
         let new_trimmed = new_name.trim();
@@ -3096,7 +3112,7 @@ impl Db {
             || old_trimmed.chars().count() > 48
             || new_trimmed.chars().count() > 48
         {
-            return Err("Branch name must be 1..48 characters".to_string());
+            return Err(DbError::BadRequest("Branch name must be 1..48 characters".to_string()));
         }
         let conn = self
             .conn
@@ -3117,10 +3133,10 @@ impl Db {
             return Ok(None);
         };
         if owner_user_id != viewer_user_id {
-            return Err("Forbidden: only the host can rename branches".to_string());
+            return Err(DbError::Forbidden("Forbidden: only the host can rename branches".to_string()));
         }
         if mode == "multi" {
-            return Err("Timeline branching is disabled in multiplayer games".to_string());
+            return Err(DbError::Forbidden("Timeline branching is disabled in multiplayer games".to_string()));
         }
         if old_trimmed == new_trimmed {
             let cnt: i64 = conn
@@ -3140,7 +3156,7 @@ impl Db {
             )
             .map_err(|e| format!("Branch clash check error: {}", e))?;
         if clash > 0 {
-            return Err(format!("Branch '{}' already exists", new_trimmed));
+            return Err(DbError::BadRequest(format!("Branch '{}' already exists", new_trimmed)));
         }
         let changed = conn
             .execute(
@@ -3149,12 +3165,12 @@ impl Db {
             )
             .map_err(|e| format!("Rename branch error: {}", e))?;
         if changed == 0 {
-            return Err(format!("Branch '{}' not found", old_trimmed));
+            return Err(DbError::NotFound(format!("Branch '{}' not found", old_trimmed)));
         }
         Ok(Some(changed))
     }
 
-    pub fn delete_game(&self, game_id: i64, owner_user_id: UserId) -> Result<bool, String> {
+    pub fn delete_game(&self, game_id: i64, owner_user_id: UserId) -> Result<bool, DbError> {
         let conn = self
             .conn
             .lock()
@@ -3173,7 +3189,7 @@ impl Db {
         game_id: i64,
         user_id: UserId,
         new_name: &str,
-    ) -> Result<RenameGameOutcome, String> {
+    ) -> Result<RenameGameOutcome, DbError> {
         let conn = self
             .conn
             .lock()
@@ -3215,7 +3231,7 @@ impl Db {
         game_id: i64,
         user_id: UserId,
         public_spectate: bool,
-    ) -> Result<SetSpectateOutcome, String> {
+    ) -> Result<SetSpectateOutcome, DbError> {
         let mut conn = self
             .conn
             .lock()
@@ -3316,7 +3332,7 @@ impl Db {
         &self,
         status_filter: Option<&str>,
         game_type_filter: Option<&str>,
-    ) -> Result<Vec<PublicGameSummary>, String> {
+    ) -> Result<Vec<PublicGameSummary>, DbError> {
         let conn = self
             .conn
             .lock()
@@ -3425,7 +3441,7 @@ impl Db {
     pub fn load_public_game_status(
         &self,
         game_id: i64,
-    ) -> Result<Option<PublicGameStatus>, String> {
+    ) -> Result<Option<PublicGameStatus>, DbError> {
         let conn = self
             .conn
             .lock()
@@ -3464,7 +3480,7 @@ impl Db {
         &self,
         game_id: i64,
         turn_id: Option<i64>,
-    ) -> Result<Option<StoredGame>, String> {
+    ) -> Result<Option<StoredGame>, DbError> {
         let conn = self
             .conn
             .lock()
@@ -3538,7 +3554,7 @@ impl Db {
         &self,
         game_id: i64,
         pov_empire_id: Option<EmpireId>,
-    ) -> Result<Option<(i64, Vec<TurnNodeMeta>)>, String> {
+    ) -> Result<Option<(i64, Vec<TurnNodeMeta>)>, DbError> {
         let mut conn = self
             .conn
             .lock()
@@ -3667,7 +3683,7 @@ impl Db {
         game_id: i64,
         turn_id: i64,
         pov_empire_id: Option<EmpireId>,
-    ) -> Result<Option<(u32, Vec<BattleReplay>)>, String> {
+    ) -> Result<Option<(u32, Vec<BattleReplay>)>, DbError> {
         let conn = self
             .conn
             .lock()
@@ -3730,7 +3746,7 @@ impl Db {
             String,
             Vec<(TurnNodeMeta, Vec<EmpireTurnStats>)>,
         )>,
-        String,
+        DbError,
     > {
         let Some(stored) = self.load_public_game_snapshot(game_id, turn_id_override)? else {
             return Ok(None);
@@ -4006,6 +4022,48 @@ mod tests {
         assert!(err_v2_from_v3.contains("SCHEMA_VERSION = 2"));
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn lobby_errors_carry_a_kind_the_api_can_map() {
+        let db = Db::open(":memory:").unwrap();
+        let host = db.create_user("host", "host", "hash_host").unwrap();
+        let cfg: LobbyConfig = serde_json::from_value(serde_json::json!({
+            "seed": 1, "universe_size": "tiny", "universe_density": "normal",
+            "name_theme": "astronomical", "num_planets": 12, "width": 200.0, "height": 200.0,
+            "public_scores": true, "public_spectate": false,
+            "enable_wormholes": false, "enable_mystery_trader": false,
+        }))
+        .unwrap();
+        let seat = |eid: EmpireId| NewLobbySeat {
+            empire_id: eid,
+            user_id: (eid == 1).then_some(host.id),
+            is_human: true,
+            team_id: eid as u8,
+            ai_difficulty: "Standard".to_string(),
+            race: None,
+            ready: false,
+        };
+
+        let too_few = db.create_lobby(host.id, "L", "CODE01", &cfg, &[seat(1)]);
+        assert!(matches!(too_few, Err(DbError::BadRequest(_))));
+
+        let lobby = db
+            .create_lobby(host.id, "L", "CODE02", &cfg, &[seat(1), seat(2)])
+            .unwrap();
+        let gid = lobby.game_id;
+        assert!(matches!(
+            db.finalize_lobby_start(gid, host.id, &generate_galaxy(1, 12, 2)),
+            Err(DbError::BadRequest(m)) if m.contains("must be filled")
+        ));
+        assert!(matches!(
+            db.load_game(gid, host.id),
+            Err(DbError::Conflict(_))
+        ));
+        assert!(matches!(
+            db.join_lobby_by_code("NOPE", host.id),
+            Err(DbError::NotFound(_))
+        ));
     }
 
     #[test]
