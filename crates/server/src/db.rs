@@ -1,6 +1,7 @@
 use crate::auth::{UserId, UserInfo};
+use arena_core::chunks::{compress_bytes_zstd, decompress_bytes_zstd_bounded};
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension};
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sim_core::rules::{
     compute_empire_turn_stats, design_combat_tonnage_kt, race_preset, same_team_map,
 };
@@ -301,6 +302,21 @@ impl From<String> for DbError {
     fn from(msg: String) -> Self {
         Self::Internal(msg)
     }
+}
+
+/// Largest JSON document `unpack_json` will inflate. Big late games reach a few MB.
+const MAX_STORED_JSON_BYTES: usize = 64 * 1024 * 1024;
+
+/// Serializes a snapshot for the zstd-compressed `*_zst` columns.
+fn pack_json<T: Serialize + ?Sized>(value: &T, what: &str) -> Result<Vec<u8>, String> {
+    let raw = serde_json::to_vec(value).map_err(|e| format!("Serialize {}: {}", what, e))?;
+    compress_bytes_zstd(&raw)
+}
+
+fn unpack_json<T: DeserializeOwned>(packed: &[u8], what: &str) -> Result<T, String> {
+    let raw = decompress_bytes_zstd_bounded(packed, MAX_STORED_JSON_BYTES)
+        .map_err(|e| format!("Decompress {}: {}", what, e))?;
+    serde_json::from_slice(&raw).map_err(|e| format!("Deserialize {}: {}", what, e))
 }
 
 fn parse_staged_orders_json(raw: &str) -> Result<EmpireOrders, String> {
@@ -742,7 +758,7 @@ struct LoadedGameRow {
     status: String,
     invite_code: Option<String>,
     seed_i64: i64,
-    universe_json: String,
+    universe_zst: Vec<u8>,
     current_turn_id: Option<i64>,
     viewer_eid_i64: i64,
     public_spectate_i64: i64,
@@ -754,7 +770,7 @@ struct HistoryRawRow {
     year: u32,
     branch_name: String,
     sum_opt: Option<String>,
-    raw_replays_opt: Option<String>,
+    raw_replays_opt: Option<Vec<u8>>,
     created_at: String,
     stats_raw: String,
 }
@@ -934,7 +950,7 @@ fn ensure_galaxy_battle_summary_for_turn(
 /// Expected SQLite `PRAGMA user_version` for this server release.
 /// Bump this constant whenever persisted SQL tables/columns or serialized JSON
 /// state require an external migration (see `MIGRATIONS.md`).
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 3;
 
 impl Db {
     pub fn open(path: &str) -> Result<Self, String> {
@@ -1007,7 +1023,7 @@ impl Db {
                 year INTEGER NOT NULL,
                 num_empires INTEGER NOT NULL,
                 lobby_config_json TEXT,
-                universe_json TEXT NOT NULL,
+                universe_zst BLOB NOT NULL,
                 current_turn_id INTEGER,
                 public_spectate INTEGER NOT NULL DEFAULT 1,
                 updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -1029,8 +1045,8 @@ impl Db {
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
                 year INTEGER NOT NULL,
-                universe_json TEXT NOT NULL,
-                replays_json TEXT NOT NULL,
+                universe_zst BLOB NOT NULL,
+                replays_zst BLOB NOT NULL,
                 parent_id INTEGER,
                 branch_name TEXT NOT NULL DEFAULT 'Main',
                 created_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -1254,12 +1270,10 @@ impl Db {
         staged_orders: &EmpireOrders,
         public_spectate: bool,
     ) -> Result<(i64, TimelineState), DbError> {
-        let universe_json =
-            serde_json::to_string(universe).map_err(|e| format!("Serialize universe: {}", e))?;
+        let universe_zst = pack_json(universe, "universe")?;
         let staged_json =
             serde_json::to_string(staged_orders).map_err(|e| format!("Serialize orders: {}", e))?;
-        let replays_json = serde_json::to_string(&universe.replays)
-            .map_err(|e| format!("Serialize replays: {}", e))?;
+        let replays_zst = pack_json(&universe.replays, "replays")?;
         let battle_summary_json = serde_json::to_string(&summarize_replays_for_empire(
             &universe.replays,
             human_empire_id,
@@ -1278,7 +1292,7 @@ impl Db {
             .map_err(|e| format!("DB tx error: {}", e))?;
 
         tx.execute(
-            "INSERT INTO games (owner_user_id, name, mode, status, invite_code, seed, year, num_empires, lobby_config_json, universe_json, public_spectate)
+            "INSERT INTO games (owner_user_id, name, mode, status, invite_code, seed, year, num_empires, lobby_config_json, universe_zst, public_spectate)
              VALUES (?1, ?2, 'solo', 'active', NULL, ?3, ?4, ?5, NULL, ?6, ?7)",
             params![
                 owner_user_id,
@@ -1286,7 +1300,7 @@ impl Db {
                 universe.seed as i64,
                 universe.year as i64,
                 universe.empires.len() as i64,
-                universe_json,
+                universe_zst,
                 i64::from(public_spectate),
             ],
         )
@@ -1313,9 +1327,9 @@ impl Db {
         }
 
         tx.execute(
-            "INSERT INTO turn_history (game_id, year, universe_json, replays_json, parent_id, branch_name)
+            "INSERT INTO turn_history (game_id, year, universe_zst, replays_zst, parent_id, branch_name)
              VALUES (?1, ?2, ?3, ?4, NULL, 'Main')",
-            params![game_id, universe.year as i64, universe_json, replays_json],
+            params![game_id, universe.year as i64, universe_zst, replays_zst],
         )
         .map_err(|e| format!("Insert turn history error: {}", e))?;
         let root_id = tx.last_insert_rowid();
@@ -1376,8 +1390,8 @@ impl Db {
             .map_err(|e| format!("Create lobby tx error: {}", e))?;
 
         tx.execute(
-            "INSERT INTO games (owner_user_id, name, mode, status, invite_code, seed, year, num_empires, lobby_config_json, universe_json, current_turn_id, public_spectate)
-             VALUES (?1, ?2, 'multi', 'lobby', ?3, ?4, 2400, ?5, ?6, '', NULL, ?7)",
+            "INSERT INTO games (owner_user_id, name, mode, status, invite_code, seed, year, num_empires, lobby_config_json, universe_zst, current_turn_id, public_spectate)
+             VALUES (?1, ?2, 'multi', 'lobby', ?3, ?4, 2400, ?5, ?6, X'', NULL, ?7)",
             params![
                 owner_user_id,
                 name,
@@ -1995,10 +2009,8 @@ impl Db {
         owner_user_id: UserId,
         universe: &UniverseState,
     ) -> Result<TimelineState, DbError> {
-        let universe_json =
-            serde_json::to_string(universe).map_err(|e| format!("Serialize universe: {}", e))?;
-        let replays_json = serde_json::to_string(&universe.replays)
-            .map_err(|e| format!("Serialize replays: {}", e))?;
+        let universe_zst = pack_json(universe, "universe")?;
+        let replays_zst = pack_json(&universe.replays, "replays")?;
         let score_stats_json = serde_json::to_string(&compute_empire_turn_stats(universe))
             .map_err(|e| format!("Serialize turn score stats: {}", e))?;
         let empty_orders_json = serde_json::to_string(&EmpireOrders::default())
@@ -2031,9 +2043,9 @@ impl Db {
         }
 
         tx.execute(
-            "INSERT INTO turn_history (game_id, year, universe_json, replays_json, parent_id, branch_name)
+            "INSERT INTO turn_history (game_id, year, universe_zst, replays_zst, parent_id, branch_name)
              VALUES (?1, ?2, ?3, ?4, NULL, 'Main')",
-            params![game_id, universe.year as i64, universe_json, replays_json],
+            params![game_id, universe.year as i64, universe_zst, replays_zst],
         )
         .map_err(|e| format!("Insert lobby root history error: {}", e))?;
         let root_id = tx.last_insert_rowid();
@@ -2101,7 +2113,7 @@ impl Db {
              SET mode = ?1,
                  invite_code = CASE WHEN ?2 = 1 THEN NULL ELSE invite_code END,
                  status = 'active', seed = ?3, year = ?4, num_empires = ?5,
-                 universe_json = ?6, current_turn_id = ?7, updated_at = datetime('now')
+                 universe_zst = ?6, current_turn_id = ?7, updated_at = datetime('now')
              WHERE id = ?8",
             params![
                 final_mode,
@@ -2109,7 +2121,7 @@ impl Db {
                 universe.seed as i64,
                 universe.year as i64,
                 universe.empires.len() as i64,
-                universe_json,
+                universe_zst,
                 root_id,
                 game_id,
             ],
@@ -2134,7 +2146,7 @@ impl Db {
         let row: Option<LoadedGameRow> = conn
             .query_row(
                 "SELECT g.id, g.owner_user_id, g.name, g.mode, g.status, g.invite_code,
-                        g.seed, g.universe_json, g.current_turn_id, gp.empire_id, g.public_spectate
+                        g.seed, g.universe_zst, g.current_turn_id, gp.empire_id, g.public_spectate
                  FROM games g
                  JOIN game_players gp ON gp.game_id = g.id AND gp.user_id = ?2
                  WHERE g.id = ?1",
@@ -2148,7 +2160,7 @@ impl Db {
                         status: r.get(4)?,
                         invite_code: r.get(5)?,
                         seed_i64: r.get(6)?,
-                        universe_json: r.get(7)?,
+                        universe_zst: r.get(7)?,
                         current_turn_id: r.get(8)?,
                         viewer_eid_i64: r.get(9)?,
                         public_spectate_i64: r.get(10)?,
@@ -2166,7 +2178,7 @@ impl Db {
             status,
             invite_code,
             seed_i64,
-            universe_json,
+            universe_zst,
             current_turn_id,
             viewer_eid_i64,
             public_spectate_i64,
@@ -2202,8 +2214,7 @@ impl Db {
 
         // Parsing a large game takes far longer than the queries; do not hold up other requests.
         drop(conn);
-        let universe: UniverseState = serde_json::from_str(&universe_json)
-            .map_err(|e| format!("Deserialize universe: {}", e))?;
+        let universe: UniverseState = unpack_json(&universe_zst, "universe")?;
 
         Ok(Some(StoredGame {
             id,
@@ -2400,8 +2411,7 @@ impl Db {
         branch_name_override: Option<&str>,
         next_status: Option<&str>,
     ) -> Result<TimelineState, DbError> {
-        let universe_json =
-            serde_json::to_string(universe).map_err(|e| format!("Serialize universe: {}", e))?;
+        let universe_zst = pack_json(universe, "universe")?;
         let staged_json = serde_json::to_string(viewer_staged_orders)
             .map_err(|e| format!("Serialize orders: {}", e))?;
 
@@ -2439,8 +2449,7 @@ impl Db {
         let effective_status = next_status.unwrap_or(&cur_status);
 
         let new_head_id = if let Some(replays) = replays_for_history {
-            let replays_json =
-                serde_json::to_string(replays).map_err(|e| format!("Serialize replays: {}", e))?;
+            let replays_zst = pack_json(replays, "replays")?;
             let (parent_id, parent_branch): (Option<i64>, String) = if let Some(pid) = cur_tid {
                 let p_branch = tx
                     .query_row(
@@ -2493,13 +2502,13 @@ impl Db {
             };
 
             tx.execute(
-                "INSERT INTO turn_history (game_id, year, universe_json, replays_json, parent_id, branch_name)
+                "INSERT INTO turn_history (game_id, year, universe_zst, replays_zst, parent_id, branch_name)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     game_id,
                     universe.year as i64,
-                    universe_json,
-                    replays_json,
+                    universe_zst,
+                    replays_zst,
                     parent_id,
                     branch_name,
                 ],
@@ -2543,12 +2552,12 @@ impl Db {
 
             tx.execute(
                 "UPDATE games
-                 SET year = ?1, num_empires = ?2, universe_json = ?3, current_turn_id = ?4, status = ?5, updated_at = datetime('now')
+                 SET year = ?1, num_empires = ?2, universe_zst = ?3, current_turn_id = ?4, status = ?5, updated_at = datetime('now')
                  WHERE id = ?6",
                 params![
                     universe.year as i64,
                     universe.empires.len() as i64,
-                    universe_json,
+                    universe_zst,
                     inserted_id,
                     effective_status,
                     game_id,
@@ -2559,12 +2568,12 @@ impl Db {
         } else {
             tx.execute(
                 "UPDATE games
-                 SET year = ?1, num_empires = ?2, universe_json = ?3, updated_at = datetime('now')
+                 SET year = ?1, num_empires = ?2, universe_zst = ?3, updated_at = datetime('now')
                  WHERE id = ?4",
                 params![
                     universe.year as i64,
                     universe.empires.len() as i64,
-                    universe_json,
+                    universe_zst,
                     game_id,
                 ],
             )
@@ -2592,8 +2601,8 @@ impl Db {
                     .map_err(|e| format!("Leaf check error: {}", e))?;
                 if child_cnt == 0 {
                     tx.execute(
-                        "UPDATE turn_history SET universe_json = ?1 WHERE id = ?2",
-                        params![universe_json, tid],
+                        "UPDATE turn_history SET universe_zst = ?1 WHERE id = ?2",
+                        params![universe_zst, tid],
                     )
                     .map_err(|e| format!("Sync leaf snapshot error: {}", e))?;
                     tx.execute(
@@ -2644,7 +2653,7 @@ impl Db {
             let mut stmt = conn
                 .prepare(
                     "SELECT th.id, th.parent_id, th.year, th.branch_name, tbs.summary_json,
-                            CASE WHEN tbs.summary_json IS NULL THEN th.replays_json ELSE NULL END,
+                            CASE WHEN tbs.summary_json IS NULL THEN th.replays_zst ELSE NULL END,
                             th.created_at
                      FROM turn_history th
                      LEFT JOIN turn_battle_summaries tbs
@@ -2698,7 +2707,7 @@ impl Db {
                 let parsed: Vec<BattleReplay> = row
                     .raw_replays_opt
                     .as_deref()
-                    .and_then(|rj| serde_json::from_str(rj).ok())
+                    .and_then(|z| unpack_json(z, "replays").ok())
                     .unwrap_or_default();
                 if let Some(ref tx) = tx_opt {
                     ensure_battle_summary_for_turn(
@@ -2766,27 +2775,21 @@ impl Db {
         }
         let viewer_empire_id = viewer_i64 as EmpireId;
 
-        let turn_row: Option<(i64, String)> = conn
+        let turn_row: Option<(i64, Vec<u8>)> = conn
             .query_row(
-                "SELECT year, replays_json FROM turn_history WHERE id = ?1 AND game_id = ?2",
+                "SELECT year, replays_zst FROM turn_history WHERE id = ?1 AND game_id = ?2",
                 params![turn_id, game_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
             .map_err(|e| format!("Turn replays lookup error: {}", e))?;
-        let Some((year_i, replays_json)) = turn_row else {
+        let Some((year_i, replays_zst)) = turn_row else {
             return Err(DbError::NotFound(format!(
                 "Turn snapshot {} not found for game {}",
                 turn_id, game_id
             )));
         };
-        let trimmed = replays_json.trim();
-        let all_replays: Vec<BattleReplay> = if trimmed.is_empty() || trimmed == "[]" {
-            Vec::new()
-        } else {
-            serde_json::from_str(trimmed)
-                .map_err(|e| format!("Deserialize turn replays {}: {}", turn_id, e))?
-        };
+        let all_replays: Vec<BattleReplay> = unpack_json(&replays_zst, "replays")?;
         let teams = load_game_teams(&conn, game_id)?;
         let visible: Vec<BattleReplay> = all_replays
             .into_iter()
@@ -2824,10 +2827,10 @@ impl Db {
             .map_err(|_| "DB lock poisoned".to_string())?;
 
         // Lazily backfill any uncached score stats for this game only.
-        let missing: Vec<(i64, String)> = {
+        let missing: Vec<(i64, Vec<u8>)> = {
             let mut stmt = conn
                 .prepare(
-                    "SELECT th.id, th.universe_json
+                    "SELECT th.id, th.universe_zst
                      FROM turn_history th
                      LEFT JOIN turn_score_cache sc ON sc.turn_id = th.id
                      WHERE th.game_id = ?1 AND sc.turn_id IS NULL
@@ -2847,9 +2850,8 @@ impl Db {
             let tx = conn
                 .transaction()
                 .map_err(|e| format!("Score cache backfill tx error: {}", e))?;
-            for (tid, u_json) in missing {
-                let u: UniverseState = serde_json::from_str(&u_json)
-                    .map_err(|e| format!("Deserialize universe for score cache {}: {}", tid, e))?;
+            for (tid, u_zst) in missing {
+                let u: UniverseState = unpack_json(&u_zst, "universe")?;
                 let s_json = serde_json::to_string(&compute_empire_turn_stats(&u))
                     .map_err(|e| format!("Serialize score cache {}: {}", tid, e))?;
                 tx.execute(
@@ -2867,7 +2869,7 @@ impl Db {
             let mut stmt = conn
                 .prepare(
                     "SELECT th.id, th.parent_id, th.year, th.branch_name, tbs.summary_json,
-                            CASE WHEN tbs.summary_json IS NULL THEN th.replays_json ELSE NULL END,
+                            CASE WHEN tbs.summary_json IS NULL THEN th.replays_zst ELSE NULL END,
                             th.created_at, sc.stats_json
                      FROM turn_history th
                      JOIN turn_score_cache sc ON sc.turn_id = th.id
@@ -2918,7 +2920,7 @@ impl Db {
                 let parsed: Vec<BattleReplay> = row
                     .raw_replays_opt
                     .as_deref()
-                    .and_then(|rj| serde_json::from_str(rj).ok())
+                    .and_then(|z| unpack_json(z, "replays").ok())
                     .unwrap_or_default();
                 if let Some(ref tx) = tx_opt {
                     ensure_battle_summary_for_turn(
@@ -3082,15 +3084,15 @@ impl Db {
         }
         let viewer_eid = viewer_i64 as EmpireId;
 
-        let turn_u_json: Option<String> = tx
+        let turn_u_zst: Option<Vec<u8>> = tx
             .query_row(
-                "SELECT universe_json FROM turn_history WHERE id = ?1 AND game_id = ?2",
+                "SELECT universe_zst FROM turn_history WHERE id = ?1 AND game_id = ?2",
                 params![turn_id, game_id],
                 |row| row.get(0),
             )
             .optional()
             .map_err(|e| format!("Checkout turn lookup error: {}", e))?;
-        let Some(universe_json) = turn_u_json else {
+        let Some(universe_zst) = turn_u_zst else {
             return Err(DbError::NotFound(format!(
                 "Turn snapshot {} not found for game {}",
                 turn_id, game_id
@@ -3105,8 +3107,7 @@ impl Db {
             )
             .map_err(|e| format!("Checkout children query error: {}", e))?;
 
-        let universe: UniverseState = serde_json::from_str(&universe_json)
-            .map_err(|e| format!("Deserialize snapshot universe: {}", e))?;
+        let universe: UniverseState = unpack_json(&universe_zst, "universe")?;
         let staged_orders = if child_cnt == 0 {
             let leaf_raw: Option<String> = tx
                 .query_row(
@@ -3136,12 +3137,12 @@ impl Db {
 
         tx.execute(
             "UPDATE games
-             SET year = ?1, num_empires = ?2, universe_json = ?3, current_turn_id = ?4, updated_at = datetime('now')
+             SET year = ?1, num_empires = ?2, universe_zst = ?3, current_turn_id = ?4, updated_at = datetime('now')
              WHERE id = ?5",
             params![
                 universe.year as i64,
                 universe.empires.len() as i64,
-                universe_json,
+                universe_zst,
                 turn_id,
                 game_id,
             ],
@@ -3604,23 +3605,22 @@ impl Db {
             None => resolve_active_branch_tip_tx(&conn, game_id, current_turn_id)?.0,
         };
 
-        let turn_u_json: Option<String> = conn
+        let turn_u_zst: Option<Vec<u8>> = conn
             .query_row(
-                "SELECT universe_json FROM turn_history WHERE id = ?1 AND game_id = ?2",
+                "SELECT universe_zst FROM turn_history WHERE id = ?1 AND game_id = ?2",
                 params![target_tid, game_id],
                 |r| r.get(0),
             )
             .optional()
             .map_err(|e| format!("Public snapshot turn lookup error: {}", e))?;
-        let Some(universe_json) = turn_u_json else {
+        let Some(universe_zst) = turn_u_zst else {
             return Ok(None);
         };
 
         let timeline = compute_timeline_state(&conn, game_id, Some(target_tid))?;
         let seats = load_seats_for_game(&conn, game_id, None)?;
         drop(conn);
-        let universe: UniverseState = serde_json::from_str(&universe_json)
-            .map_err(|e| format!("Deserialize public snapshot universe: {}", e))?;
+        let universe: UniverseState = unpack_json(&universe_zst, "universe")?;
         let default_emp_id = universe.empires.keys().next().copied().unwrap_or(1);
 
         Ok(Some(StoredGame {
@@ -3674,7 +3674,7 @@ impl Db {
             let mut stmt = conn
                 .prepare(
                     "SELECT th.id, th.parent_id, th.year, th.branch_name, tbs.summary_json,
-                            CASE WHEN tbs.summary_json IS NULL THEN th.replays_json ELSE NULL END,
+                            CASE WHEN tbs.summary_json IS NULL THEN th.replays_zst ELSE NULL END,
                             th.created_at
                      FROM turn_history th
                      LEFT JOIN turn_battle_summaries tbs
@@ -3728,7 +3728,7 @@ impl Db {
                 let parsed: Vec<BattleReplay> = row
                     .raw_replays_opt
                     .as_deref()
-                    .and_then(|rj| serde_json::from_str(rj).ok())
+                    .and_then(|z| unpack_json(z, "replays").ok())
                     .unwrap_or_default();
                 if let Some(ref tx) = tx_opt {
                     if let Some(eid) = pov_empire_id {
@@ -3792,24 +3792,18 @@ impl Db {
             return Ok(None);
         }
 
-        let turn_row: Option<(i64, String)> = conn
+        let turn_row: Option<(i64, Vec<u8>)> = conn
             .query_row(
-                "SELECT year, replays_json FROM turn_history WHERE id = ?1 AND game_id = ?2",
+                "SELECT year, replays_zst FROM turn_history WHERE id = ?1 AND game_id = ?2",
                 params![turn_id, game_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
             .map_err(|e| format!("Public turn replays lookup error: {}", e))?;
-        let Some((year_i, replays_json)) = turn_row else {
+        let Some((year_i, replays_zst)) = turn_row else {
             return Ok(None);
         };
-        let trimmed = replays_json.trim();
-        let all_replays: Vec<BattleReplay> = if trimmed.is_empty() || trimmed == "[]" {
-            Vec::new()
-        } else {
-            serde_json::from_str(trimmed)
-                .map_err(|e| format!("Deserialize public turn replays {}: {}", turn_id, e))?
-        };
+        let all_replays: Vec<BattleReplay> = unpack_json(&replays_zst, "replays")?;
         let visible = if let Some(eid) = pov_empire_id {
             let teams = load_game_teams(&conn, game_id)?;
             all_replays
@@ -3850,10 +3844,10 @@ impl Db {
             .map_err(|_| "DB lock poisoned".to_string())?;
 
         // Lazily backfill any uncached score stats for this game only.
-        let missing: Vec<(i64, String)> = {
+        let missing: Vec<(i64, Vec<u8>)> = {
             let mut stmt = conn
                 .prepare(
-                    "SELECT th.id, th.universe_json
+                    "SELECT th.id, th.universe_zst
                      FROM turn_history th
                      LEFT JOIN turn_score_cache sc ON sc.turn_id = th.id
                      WHERE th.game_id = ?1 AND sc.turn_id IS NULL
@@ -3873,9 +3867,8 @@ impl Db {
             let tx = conn
                 .transaction()
                 .map_err(|e| format!("Public score cache backfill tx error: {}", e))?;
-            for (tid, u_json) in missing {
-                let u: UniverseState = serde_json::from_str(&u_json)
-                    .map_err(|e| format!("Deserialize universe for score cache {}: {}", tid, e))?;
+            for (tid, u_zst) in missing {
+                let u: UniverseState = unpack_json(&u_zst, "universe")?;
                 let s_json = serde_json::to_string(&compute_empire_turn_stats(&u))
                     .map_err(|e| format!("Serialize score cache {}: {}", tid, e))?;
                 tx.execute(
@@ -3893,7 +3886,7 @@ impl Db {
             let mut stmt = conn
                 .prepare(
                     "SELECT th.id, th.parent_id, th.year, th.branch_name, tbs.summary_json,
-                            CASE WHEN tbs.summary_json IS NULL THEN th.replays_json ELSE NULL END,
+                            CASE WHEN tbs.summary_json IS NULL THEN th.replays_zst ELSE NULL END,
                             th.created_at, sc.stats_json
                      FROM turn_history th
                      JOIN turn_score_cache sc ON sc.turn_id = th.id
@@ -3944,7 +3937,7 @@ impl Db {
                 let parsed: Vec<BattleReplay> = row
                     .raw_replays_opt
                     .as_deref()
-                    .and_then(|rj| serde_json::from_str(rj).ok())
+                    .and_then(|z| unpack_json(z, "replays").ok())
                     .unwrap_or_default();
                 if let Some(ref tx) = tx_opt {
                     ensure_galaxy_battle_summary_for_turn(tx, game_id, row.id, &parsed)?
@@ -4058,60 +4051,29 @@ mod tests {
             .as_nanos();
         let path = format!("/tmp/stars_schema_ver_{}.db", ts);
 
-        // 1. Brand-new DB stamps PRAGMA user_version = SCHEMA_VERSION (2).
         {
             let db = Db::open(&path).unwrap();
             assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
-            assert_eq!(SCHEMA_VERSION, 2);
             db.create_user("tunky", "tunky", "hash_tunky").unwrap();
         }
 
-        // 2. Server rejects an older v1 DB and an unstamped v0 DB with existing tables.
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch("PRAGMA user_version = 1;").unwrap();
+        // Unstamped, older and newer databases are all refused.
+        for found in [0, SCHEMA_VERSION - 1, SCHEMA_VERSION + 1] {
+            {
+                let conn = Connection::open(&path).unwrap();
+                conn.pragma_update(None, "user_version", found).unwrap();
+            }
+            let err = match Db::open(&path) {
+                Ok(_) => panic!("opened a database at user_version {found}"),
+                Err(e) => e,
+            };
+            assert!(err.contains(&format!("user_version = {found}")), "{err}");
+            assert!(
+                err.contains(&format!("SCHEMA_VERSION = {SCHEMA_VERSION}")),
+                "{err}"
+            );
+            assert!(err.contains("MIGRATIONS.md"), "{err}");
         }
-        let err_v2_from_v1 = match Db::open(&path) {
-            Ok(_) => panic!("expected v2 server to reject unmigrated v1 db"),
-            Err(e) => e,
-        };
-        assert!(err_v2_from_v1.contains("user_version = 1"));
-        assert!(err_v2_from_v1.contains("SCHEMA_VERSION = 2"));
-        assert!(err_v2_from_v1.contains("MIGRATIONS.md"));
-
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch("PRAGMA user_version = 0;").unwrap();
-        }
-        let err_v2_from_v0 = match Db::open(&path) {
-            Ok(_) => panic!("expected v2 server to reject unstamped existing db"),
-            Err(e) => e,
-        };
-        assert!(err_v2_from_v0.contains("user_version = 0"));
-        assert!(err_v2_from_v0.contains("SCHEMA_VERSION = 2"));
-
-        // 3. Future server expecting SCHEMA_VERSION = 3 rejects a v2 DB, and v2 rejects a newer v3 DB.
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch("PRAGMA user_version = 2;").unwrap();
-        }
-        let err_v3_from_v2 = match Db::open_with_expected_version(&path, 3) {
-            Ok(_) => panic!("expected v3 server to reject unmigrated v2 db"),
-            Err(e) => e,
-        };
-        assert!(err_v3_from_v2.contains("user_version = 2"));
-        assert!(err_v3_from_v2.contains("SCHEMA_VERSION = 3"));
-
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch("PRAGMA user_version = 3;").unwrap();
-        }
-        let err_v2_from_v3 = match Db::open(&path) {
-            Ok(_) => panic!("expected v2 server to reject newer v3 db"),
-            Err(e) => e,
-        };
-        assert!(err_v2_from_v3.contains("user_version = 3"));
-        assert!(err_v2_from_v3.contains("SCHEMA_VERSION = 2"));
 
         let _ = std::fs::remove_file(&path);
     }

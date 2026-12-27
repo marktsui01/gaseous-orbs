@@ -19,7 +19,7 @@ This document defines how persisted SQLite state (`stars.db` locally and `/data/
 | --- | --- | --- |
 | **Purely additive Rust struct field** with `#[serde(default)]` (existing JSON snapshots deserialize cleanly with the default; no SQL column changes) | **No** | Normal `git push && fly deploy --ha=false` |
 | **SQLite table / column / index constraint change** in `crates/server/src/db.rs` | **Yes (`N -> N + 1`)** | Update `CREATE TABLE` in `Db::open` for fresh installs, bump `SCHEMA_VERSION`, and run an external SQL/Python migration setting `PRAGMA user_version = N + 1` |
-| **Breaking persisted JSON change** (renaming/removing enum variants or reshaping structs stored in `games.universe_json`, `turn_history.universe_json`, `turn_history.replays_json`, `game_players.race_json`, or `empire_staged_orders.orders_json`) | **Yes (`N -> N + 1`)** | Bump `SCHEMA_VERSION` and run an external Python script that rewrites the JSON columns transactionally and sets `PRAGMA user_version = N + 1` |
+| **Breaking persisted JSON change** (renaming/removing enum variants or reshaping structs stored in `games.universe_zst`, `turn_history.universe_zst`, `turn_history.replays_zst` (zstd-compressed JSON), `game_players.race_json`, or `empire_staged_orders.orders_json`) | **Yes (`N -> N + 1`)** | Bump `SCHEMA_VERSION` and run an external Python script that rewrites the JSON columns transactionally and sets `PRAGMA user_version = N + 1` |
 
 *(If a cached derived table such as `turn_battle_summaries` or `turn_score_cache` changes format, your migration script can either transform its rows or `DELETE FROM` the cache table if the server recomputes entries on demand — check `db.rs` readers first.)*
 
@@ -60,10 +60,11 @@ def migrate(db_path: str) -> None:
         # conn.execute("ALTER TABLE games ADD COLUMN example_col INTEGER NOT NULL DEFAULT 0")
 
         # 2. Persisted JSON transforms (example):
-        # for row_id, raw in conn.execute("SELECT id, universe_json FROM games").fetchall():
-        #     u = json.loads(raw)
+        # (*_zst columns hold zstd-compressed JSON; see scripts/migrate_v3_compress.py)
+        # for row_id, packed in conn.execute("SELECT id, universe_zst FROM games").fetchall():
+        #     u = json.loads(decompress(packed)) if packed else None
         #     ...
-        #     conn.execute("UPDATE games SET universe_json = ? WHERE id = ?", (json.dumps(u), row_id))
+        #     conn.execute("UPDATE games SET universe_zst = ? WHERE id = ?", (compress(json.dumps(u).encode()), row_id))
 
         fk_errors = conn.execute("PRAGMA foreign_key_check").fetchall()
         if fk_errors:
@@ -175,3 +176,4 @@ fly deploy --ha=false
 | --- | --- | --- |
 | **`1`** | `2026-12-18` | Initial public baseline: `users`, `games`, `game_players`, `turn_history`, `empire_staged_orders`, `turn_battle_summaries`, `turn_score_cache`. |
 | **`2`** | `2026-12-20` | Adds `games.public_spectate` and its index; existing games migrate as private (`scripts/migrate_v2_spectate.py`). |
+| **`3`** | `2026-12-27` | Stores universe and replay snapshots as zstd blobs (`universe_zst`, `replays_zst`) instead of JSON text (`scripts/migrate_v3_compress.py`; follow Step 3B, and use the write-freeze in Step 2 because the whole file is replaced). |
