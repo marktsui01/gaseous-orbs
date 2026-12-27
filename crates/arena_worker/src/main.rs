@@ -19,7 +19,7 @@ fn print_usage() {
   arena_worker --compile-only <in.wasm> <out.cwasm>
   arena_worker validate <bot.wasm> --prt <prt> [--turns 4] [--seed 42]
   arena_worker local <bot.wasm> --prt <prt> [--tier silver] [--pairs N] [--max-turns 500] [--seed N] [--stderr]
-  arena_worker run [--server URL] [--secret SECRET] [--hmac-secret SECRET] [--worker-id ID] [--once] [--max-jobs N]"
+  arena_worker run [--server URL] [--secret SECRET] [--hmac-secret SECRET] [--worker-id ID] [--once] [--max-jobs N] [--idle-secs N]"
     );
 }
 
@@ -145,30 +145,70 @@ fn main() {
             let max_jobs: usize = flag_value(&args, "--max-jobs")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(50);
+            let idle_secs: u64 = if once {
+                0
+            } else {
+                flag_value(&args, "--idle-secs")
+                    .or_else(|| env::var("ARENA_WORKER_IDLE_SECS").ok())
+                    .and_then(|s| s.trim().parse().ok())
+                    .unwrap_or(300)
+            };
 
             eprintln!(
-                "Arena worker '{}' starting (server={}, max_jobs={}, once={}, hmac={})",
-                worker_id, server_url, max_jobs, once, hmac_source
+                "Arena worker '{}' starting (server={}, max_jobs={}, idle_secs={}, once={}, hmac={})",
+                worker_id, server_url, max_jobs, idle_secs, once, hmac_source
             );
 
+            let disk_cache = cache::CwasmCache::from_env();
+            let mut runtime = match runner::WorkerRuntime::new(&WorkerLimits::default(), disk_cache)
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    eprintln!("Failed to initialize WorkerRuntime: {}", e);
+                    std::process::exit(1);
+                }
+            };
+
             let client = WorkerClient::new(server_url, secret, worker_id);
+            let idle_dur = std::time::Duration::from_secs(idle_secs);
+            let mut last_active = std::time::Instant::now();
             let mut processed = 0usize;
-            while processed < max_jobs {
-                match client.claim_job() {
+            let mut human_turns_processed = 0usize;
+            while processed < max_jobs && human_turns_processed < 500 {
+                let remaining = idle_dur.saturating_sub(last_active.elapsed());
+                let wait_secs = if once || idle_secs == 0 {
+                    0
+                } else {
+                    remaining.as_secs().min(25)
+                };
+                match client.claim_job_with_opts(None, wait_secs) {
                     Ok(Some(job)) => {
+                        let is_human = job.kind == "human_turn";
                         eprintln!(
                             "Claimed job #{} (kind={}, attempt={})",
                             job.job_id, job.kind, job.attempt
                         );
-                        runner::run_job(&client, job, &hmac_secret);
-                        processed += 1;
+                        runner::run_job_with_runtime(&client, &mut runtime, job, &hmac_secret);
+                        last_active = std::time::Instant::now();
+                        if is_human {
+                            human_turns_processed += 1;
+                        } else {
+                            processed += 1;
+                        }
                         if once {
                             break;
                         }
                     }
                     Ok(None) => {
-                        eprintln!("Queue empty after {} job(s); exiting cleanly.", processed);
-                        break;
+                        if once || last_active.elapsed() >= idle_dur {
+                            eprintln!(
+                                "Queue idle for {}s after {} job(s) and {} human_turn(s); exiting cleanly.",
+                                last_active.elapsed().as_secs(),
+                                processed,
+                                human_turns_processed
+                            );
+                            break;
+                        }
                     }
                     Err(e) => {
                         eprintln!("claim_job failed: {}", e);
@@ -176,8 +216,11 @@ fn main() {
                     }
                 }
             }
-            if processed >= max_jobs && !once {
-                eprintln!("Batch cap ({}) reached; exiting cleanly.", max_jobs);
+            if (processed >= max_jobs || human_turns_processed >= 500) && !once {
+                eprintln!(
+                    "Batch cap reached (jobs={}, human_turns={}); exiting cleanly.",
+                    processed, human_turns_processed
+                );
             }
         }
         _ => {

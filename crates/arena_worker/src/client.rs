@@ -2,7 +2,7 @@
 
 use arena_core::{
     ClaimJobResponse, FailJobRequest, HeartbeatResponse, SubmitGameResultRequest,
-    SubmitValidationRequest, WorkerFailCode, MAX_WASM_ARTIFACT_BYTES,
+    SubmitHumanTurnRequest, SubmitValidationRequest, WorkerFailCode, MAX_WASM_ARTIFACT_BYTES,
 };
 use std::io::Read;
 use std::time::Duration;
@@ -75,8 +75,32 @@ impl WorkerClient {
         }
     }
 
+    #[allow(dead_code)]
     pub fn claim_job(&self) -> Result<Option<ClaimJobResponse>, ClientError> {
-        let url = format!("{}/api/arena/internal/v1/jobs/claim", self.base_url);
+        self.claim_job_with_opts(None, 0)
+    }
+
+    pub fn claim_job_with_opts(
+        &self,
+        kind: Option<&str>,
+        wait_secs: u64,
+    ) -> Result<Option<ClaimJobResponse>, ClientError> {
+        let mut params = Vec::new();
+        if let Some(k) = kind.filter(|s| !s.is_empty()) {
+            params.push(format!("kind={}", k));
+        }
+        if wait_secs > 0 {
+            params.push(format!("wait_secs={}", wait_secs.min(25)));
+        }
+        let url = if params.is_empty() {
+            format!("{}/api/arena/internal/v1/jobs/claim", self.base_url)
+        } else {
+            format!(
+                "{}/api/arena/internal/v1/jobs/claim?{}",
+                self.base_url,
+                params.join("&")
+            )
+        };
         let resp = self
             .auth_req(self.agent.post(&url), None)
             .call()
@@ -204,6 +228,22 @@ impl WorkerClient {
         );
         self.auth_req(self.agent.post(&url), Some(lease_token))
             .call()
+            .map_err(Self::map_err)?;
+        Ok(())
+    }
+
+    pub fn submit_human_turn(
+        &self,
+        job_id: i64,
+        lease_token: &str,
+        req: &SubmitHumanTurnRequest,
+    ) -> Result<(), ClientError> {
+        let url = format!(
+            "{}/api/arena/internal/v1/jobs/{}/human-turn",
+            self.base_url, job_id
+        );
+        self.auth_req(self.agent.post(&url), Some(lease_token))
+            .send_json(req)
             .map_err(Self::map_err)?;
         Ok(())
     }

@@ -109,7 +109,7 @@ impl AppState {
         }
     }
 
-    async fn lock_game(&self, game_id: i64) -> tokio::sync::OwnedMutexGuard<()> {
+    pub(crate) async fn lock_game(&self, game_id: i64) -> tokio::sync::OwnedMutexGuard<()> {
         let lock = {
             let mut map = self.game_locks.lock().unwrap_or_else(|e| e.into_inner());
             map.retain(|_, weak| weak.strong_count() > 0);
@@ -507,6 +507,12 @@ pub struct GameStateResponse {
     pub spectator_empires: Option<Vec<SpectatorEmpireSummary>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub omniscient: Option<OmniscientSnapshot>,
+    #[serde(default)]
+    pub has_wasm_bots: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wasm_turn_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wasm_turn_error: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -634,6 +640,8 @@ pub struct SubmitTurnRequest {
 #[derive(Serialize)]
 pub struct SubmitTurnResponse {
     pub resolved: bool,
+    #[serde(default)]
+    pub wasm_resolving: bool,
     pub turn_status: TurnStatusResponse,
     pub state: Option<GameStateResponse>,
 }
@@ -803,6 +811,10 @@ pub fn build_router_with_arena(
     let arena = Arc::new(crate::arena_api::ArenaRunManager::new(arena_db));
     arena.start_background_sweeper();
     let state = AppState::new(db, arena);
+    build_router_with_state(state, web_dir)
+}
+
+pub fn build_router_with_state(state: AppState, web_dir: impl Into<PathBuf>) -> Router {
     let serve_dir = ServeDir::new(web_dir.into()).append_index_html_on_directories(true);
 
     Router::new()
@@ -1057,6 +1069,13 @@ fn build_game_state_response(stored: &StoredGame) -> Result<GameStateResponse, A
         spectator_omniscient: false,
         spectator_empires: None,
         omniscient: None,
+        has_wasm_bots: stored
+            .universe
+            .empires
+            .values()
+            .any(|e| e.ai_wasm_bot_id.is_some()),
+        wasm_turn_status: None,
+        wasm_turn_error: None,
     })
 }
 
@@ -1308,6 +1327,13 @@ pub(crate) fn build_spectator_state_response(
             tech_costs_by_empire,
             turn_logs_by_empire,
         }),
+        has_wasm_bots: stored
+            .universe
+            .empires
+            .values()
+            .any(|e| e.ai_wasm_bot_id.is_some()),
+        wasm_turn_status: None,
+        wasm_turn_error: None,
     })
 }
 
@@ -1404,6 +1430,56 @@ fn parse_ai_difficulty_opt(raw: Option<&str>) -> Result<AiDifficulty, ApiError> 
             )),
         },
     }
+}
+
+fn parse_wasm_bot_strategy(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    let rest = trimmed.strip_prefix("wasm:")?;
+    let id = rest.parse::<i64>().ok()?;
+    (id > 0).then_some(id)
+}
+
+fn resolve_lobby_seat_strategy(
+    arena: &crate::arena_api::ArenaRunManager,
+    raw_strategy: Option<&str>,
+    raw_race_prt: Option<&str>,
+) -> Result<(String, Option<RaceConfig>), ApiError> {
+    if let Some(bot_id) = raw_strategy.and_then(parse_wasm_bot_strategy) {
+        if !arena.is_worker_enabled() {
+            return Err(ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "WASM bot games require the Arena worker to be enabled".to_string(),
+            ));
+        }
+        let bot = arena
+            .db
+            .get_playable_wasm_bot(bot_id)
+            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?
+            .ok_or_else(|| {
+                ApiError(
+                    StatusCode::BAD_REQUEST,
+                    format!("WASM bot #{} is not active or has no stored binary", bot_id),
+                )
+            })?;
+        let prt = arena_core::parse_stock_prt(&bot.prt).ok_or_else(|| {
+            ApiError(
+                StatusCode::BAD_REQUEST,
+                format!("WASM bot #{} has invalid PRT '{}'", bot_id, bot.prt),
+            )
+        })?;
+        return Ok((format!("wasm:{}", bot.id), Some(race_preset(prt))));
+    }
+    let (_, cheese, label) = parse_lobby_ai_strategy_opt(raw_strategy)?;
+    let parsed_race = match raw_race_prt {
+        Some(raw) => parse_ai_race_prt_opt(raw)?,
+        None => None,
+    };
+    let effective_race = match cheese {
+        Some(AiCheeseStrategy::PacketSpam) => Some(race_preset(Prt::Pp)),
+        Some(AiCheeseStrategy::MineWall) => Some(race_preset(Prt::Sd)),
+        _ => parsed_race,
+    };
+    Ok((label.to_string(), effective_race))
 }
 
 fn parse_lobby_ai_strategy_opt(
@@ -2124,17 +2200,11 @@ async fn create_lobby_handler(
                     if eid == 1 { host_race.clone() } else { None },
                 )
             } else {
-                let (_, cheese, label) = parse_lobby_ai_strategy_opt(sp.ai_difficulty.as_deref())?;
-                let parsed_race = match sp.ai_race_prt.as_deref() {
-                    Some(raw) => parse_ai_race_prt_opt(raw)?,
-                    None => None,
-                };
-                let effective_race = match cheese {
-                    Some(AiCheeseStrategy::PacketSpam) => Some(race_preset(Prt::Pp)),
-                    Some(AiCheeseStrategy::MineWall) => Some(race_preset(Prt::Sd)),
-                    _ => parsed_race,
-                };
-                (label.to_string(), effective_race)
+                resolve_lobby_seat_strategy(
+                    &state.arena,
+                    sp.ai_difficulty.as_deref(),
+                    sp.ai_race_prt.as_deref(),
+                )?
             };
             let team_id = if let Some(tid) = sp.team_id {
                 tid.clamp(1, 16)
@@ -2247,6 +2317,7 @@ async fn update_lobby_seat_handler(
     Json(req): Json<UpdateLobbySeatRequest>,
 ) -> Result<Json<LobbyState>, ApiError> {
     let guard = state.lock_game(game_id).await;
+    let arena = state.arena.clone();
     state
         .blocking(move |db| {
             let _guard = guard;
@@ -2266,14 +2337,19 @@ async fn update_lobby_seat_handler(
                     }
                 }
                 "add" => {
-                    let (_, _, label) = parse_lobby_ai_strategy_opt(req.ai_difficulty.as_deref())?;
-                    let race = match req.ai_race_prt.as_deref() {
-                        Some(raw) => parse_ai_race_prt_opt(raw)?,
-                        None => None,
+                    let is_human = req.is_human.unwrap_or(false);
+                    let (diff, race) = if is_human {
+                        ("Standard".to_string(), None)
+                    } else {
+                        resolve_lobby_seat_strategy(
+                            &arena,
+                            req.ai_difficulty.as_deref(),
+                            req.ai_race_prt.as_deref(),
+                        )?
                     };
                     LobbySeatAction::AddSeat {
-                        is_human: req.is_human.unwrap_or(false),
-                        ai_difficulty: label.to_string(),
+                        is_human,
+                        ai_difficulty: diff,
                         team_id: req.team_id,
                         race,
                     }
@@ -2294,16 +2370,24 @@ async fn update_lobby_seat_handler(
                             "empire_id is required to configure a seat".to_string(),
                         )
                     })?;
-                    let diff = if req.ai_difficulty.is_some() {
-                        let (_, _, label) =
-                            parse_lobby_ai_strategy_opt(req.ai_difficulty.as_deref())?;
-                        Some(label.to_string())
+                    let wasm_bot = req.ai_difficulty.as_deref().and_then(parse_wasm_bot_strategy);
+                    let (diff, race) = if wasm_bot.is_some() {
+                        let (d, r) =
+                            resolve_lobby_seat_strategy(&arena, req.ai_difficulty.as_deref(), None)?;
+                        (Some(d), Some(r))
                     } else {
-                        None
-                    };
-                    let race = match req.ai_race_prt.as_deref() {
-                        Some(raw) => Some(parse_ai_race_prt_opt(raw)?),
-                        None => None,
+                        let d = if req.ai_difficulty.is_some() {
+                            let (_, _, label) =
+                                parse_lobby_ai_strategy_opt(req.ai_difficulty.as_deref())?;
+                            Some(label.to_string())
+                        } else {
+                            None
+                        };
+                        let r = match req.ai_race_prt.as_deref() {
+                            Some(raw) => Some(parse_ai_race_prt_opt(raw)?),
+                            None => None,
+                        };
+                        (d, r)
                     };
                     LobbySeatAction::ConfigureSeat {
                         empire_id: eid,
@@ -2632,18 +2716,51 @@ async fn start_lobby_handler(
     let mut empire_names: BTreeMap<EmpireId, String> = BTreeMap::new();
 
     // Reserve explicitly chosen/strategy-locked AI PRTs so Random AI seats prefer distinct PRTs.
+    let mut wasm_bots_by_eid: BTreeMap<EmpireId, crate::arena_db::PlayableWasmBotRow> =
+        BTreeMap::new();
+    let mut wasm_name_counts: HashMap<String, usize> = HashMap::new();
     let mut used_ai_prts: Vec<Prt> = Vec::new();
     for s in &lobby.seats {
         if !s.is_human {
-            let (_, cheese, _) = parse_lobby_ai_strategy_opt(Some(&s.ai_difficulty))?;
-            let fixed_prt = match cheese {
-                Some(AiCheeseStrategy::PacketSpam) => Some(Prt::Pp),
-                Some(AiCheeseStrategy::MineWall) => Some(Prt::Sd),
-                _ => s.race.as_ref().map(|r| r.prt),
-            };
-            if let Some(p) = fixed_prt {
-                if !used_ai_prts.contains(&p) {
-                    used_ai_prts.push(p);
+            if let Some(bot_id) = parse_wasm_bot_strategy(&s.ai_difficulty) {
+                if !state.arena.is_worker_enabled() {
+                    return Err(ApiError(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "WASM bot games require the Arena worker to be enabled".to_string(),
+                    ));
+                }
+                let bot = state
+                    .arena
+                    .db
+                    .get_playable_wasm_bot(bot_id)
+                    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?
+                    .ok_or_else(|| {
+                        ApiError(
+                            StatusCode::BAD_REQUEST,
+                            format!(
+                                "WASM bot #{} in seat #{} is no longer active; pick another bot or House AI",
+                                bot_id, s.empire_id
+                            ),
+                        )
+                    })?;
+                if let Some(p) = arena_core::parse_stock_prt(&bot.prt) {
+                    if !used_ai_prts.contains(&p) {
+                        used_ai_prts.push(p);
+                    }
+                }
+                *wasm_name_counts.entry(bot.name.clone()).or_insert(0) += 1;
+                wasm_bots_by_eid.insert(s.empire_id, bot);
+            } else {
+                let (_, cheese, _) = parse_lobby_ai_strategy_opt(Some(&s.ai_difficulty))?;
+                let fixed_prt = match cheese {
+                    Some(AiCheeseStrategy::PacketSpam) => Some(Prt::Pp),
+                    Some(AiCheeseStrategy::MineWall) => Some(Prt::Sd),
+                    _ => s.race.as_ref().map(|r| r.prt),
+                };
+                if let Some(p) = fixed_prt {
+                    if !used_ai_prts.contains(&p) {
+                        used_ai_prts.push(p);
+                    }
                 }
             }
         }
@@ -2683,6 +2800,16 @@ async fn start_lobby_handler(
             if let Some(ref uname) = s.username {
                 empire_names.insert(s.empire_id, uname.clone());
             }
+        } else if let Some(bot) = wasm_bots_by_eid.get(&s.empire_id) {
+            let prt = arena_core::parse_stock_prt(&bot.prt).unwrap_or(Prt::Joat);
+            custom_races.insert(s.empire_id, race_preset(prt));
+            let dup = wasm_name_counts.get(&bot.name).copied().unwrap_or(0) > 1;
+            let disp_name = if dup {
+                format!("{} (#{})", bot.name, s.empire_id)
+            } else {
+                bot.name.clone()
+            };
+            empire_names.insert(s.empire_id, disp_name);
         } else {
             ai_num += 1;
             let (_, cheese, _) = parse_lobby_ai_strategy_opt(Some(&s.ai_difficulty))?;
@@ -2729,9 +2856,17 @@ async fn start_lobby_handler(
         universe.teams.insert(s.empire_id, s.team_id);
         if !s.is_human {
             if let Some(emp) = universe.empires.get_mut(&s.empire_id) {
-                let (diff, cheese, _) = parse_lobby_ai_strategy_opt(Some(&s.ai_difficulty))?;
-                emp.ai_difficulty = diff;
-                emp.ai_cheese = cheese;
+                if let Some(bot) = wasm_bots_by_eid.get(&s.empire_id) {
+                    emp.ai_difficulty = AiDifficulty::Hard;
+                    emp.ai_cheese = None;
+                    emp.ai_wasm_bot_id = Some(bot.id);
+                    emp.ai_wasm_lineage_id = Some(bot.lineage_id);
+                    emp.ai_wasm_bot_name = Some(bot.name.clone());
+                } else {
+                    let (diff, cheese, _) = parse_lobby_ai_strategy_opt(Some(&s.ai_difficulty))?;
+                    emp.ai_difficulty = diff;
+                    emp.ai_cheese = cheese;
+                }
             }
         }
     }
@@ -2766,12 +2901,23 @@ async fn get_game(
     AuthUser(user): AuthUser,
     Path(game_id): Path<i64>,
 ) -> Result<Json<GameStateResponse>, ApiError> {
+    let arena = state.arena.clone();
     state
         .blocking(move |db| {
             let stored = db.load_game(game_id, user.id)?.ok_or_else(|| {
                 ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id))
             })?;
-            Ok(Json(build_game_state_response(&stored)?))
+            let mut resp = build_game_state_response(&stored)?;
+            if resp.has_wasm_bots {
+                if let Ok(Some((st, err))) = arena
+                    .db
+                    .get_human_turn_job_status(game_id, stored.timeline.current_turn_id)
+                {
+                    resp.wasm_turn_status = Some(st);
+                    resp.wasm_turn_error = err;
+                }
+            }
+            Ok(Json(resp))
         })
         .await
 }
@@ -3332,14 +3478,42 @@ async fn transfer_fuel(
         .await
 }
 
-fn resolve_game_turn_sync(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_game_turn_with_bot_orders(
     db: &Db,
     game_id: i64,
     viewer_user_id: crate::auth::UserId,
     mut stored: StoredGame,
     override_viewer_orders: Option<EmpireOrders>,
     branch_name_override: Option<&str>,
+    precomputed_wasm_orders: &BTreeMap<EmpireId, EmpireOrders>,
+    updated_bot_states: &BTreeMap<EmpireId, Option<String>>,
+    seat_meta_updates: &[(EmpireId, Option<i64>, Option<String>)],
+    notices: &[(String, String)],
 ) -> Result<GameStateResponse, ApiError> {
+    for &(eid, bot_id_opt, ref name_opt) in seat_meta_updates {
+        if let Some(emp) = stored.universe.empires.get_mut(&eid) {
+            emp.ai_wasm_bot_id = bot_id_opt;
+            emp.ai_wasm_bot_name = name_opt.clone();
+            if bot_id_opt.is_none() {
+                emp.ai_wasm_lineage_id = None;
+            }
+        }
+        if bot_id_opt.is_none() {
+            stored.universe.wasm_bot_states.remove(&eid);
+        }
+    }
+    for (&eid, st_opt) in updated_bot_states {
+        match st_opt {
+            Some(st) => {
+                stored.universe.wasm_bot_states.insert(eid, st.clone());
+            }
+            None => {
+                stored.universe.wasm_bot_states.remove(&eid);
+            }
+        }
+    }
+
     let mut staged_by_empire =
         db.load_all_staged_orders_for_turn(game_id, stored.timeline.current_turn_id)?;
     if let Some(ord) = override_viewer_orders {
@@ -3359,6 +3533,8 @@ fn resolve_game_turn_sync(
                     .retain(|d| validate_design_strict_for_empire(d, emp).is_ok());
             }
             all_orders.insert(seat.empire_id, orders);
+        } else if let Some(bot_ord) = precomputed_wasm_orders.get(&seat.empire_id) {
+            all_orders.insert(seat.empire_id, bot_ord.clone());
         } else if let Some(ai_view) = build_player_view(&stored.universe, seat.empire_id) {
             let ai_seed = stored.universe.seed
                 ^ ((stored.universe.year as u64) << 16)
@@ -3369,6 +3545,35 @@ fn resolve_game_turn_sync(
     }
 
     let replays = resolve_turn(&mut stored.universe, &all_orders);
+    if !notices.is_empty() {
+        let log_year = stored.universe.year;
+        for seat in &stored.seats {
+            if !seat.is_human {
+                continue;
+            }
+            for (empire_name, message) in notices {
+                let ev = sim_core::state::TurnEvent::WasmBotNotice {
+                    empire_name: empire_name.clone(),
+                    message: message.clone(),
+                };
+                stored
+                    .universe
+                    .turn_logs
+                    .entry(seat.empire_id)
+                    .or_default()
+                    .push(ev.clone());
+                stored
+                    .universe
+                    .log_history
+                    .entry(seat.empire_id)
+                    .or_default()
+                    .push(sim_core::state::TurnLogEntry {
+                        year: log_year,
+                        event: ev,
+                    });
+            }
+        }
+    }
     let mut alive_teams = std::collections::BTreeSet::new();
     for p in &stored.universe.planets {
         if let Some(o) = p.owner {
@@ -3401,12 +3606,310 @@ fn resolve_game_turn_sync(
     build_game_state_response(&stored)
 }
 
+#[derive(Serialize)]
+struct PendingTurnResponse {
+    pending: bool,
+    game_id: i64,
+    turn_id: i64,
+    status: String,
+}
+
+enum TurnDispatchOutcome {
+    Resolved(Box<GameStateResponse>),
+    Pending {
+        game_id: i64,
+        turn_id: i64,
+        status: String,
+    },
+}
+
+fn empire_is_alive(u: &UniverseState, eid: EmpireId) -> bool {
+    u.planets.iter().any(|p| p.owner == Some(eid)) || u.fleets.values().any(|f| f.owner == eid)
+}
+
+/// What the Arena worker must do, and what to change in the game, before a turn with WASM bots
+/// can resolve.
+#[derive(Default)]
+struct WasmTurnPlan {
+    seat_requests: Vec<arena_core::HumanTurnSeatRequest>,
+    seat_meta_updates: Vec<(EmpireId, Option<i64>, Option<String>)>,
+    fallback_empires: Vec<EmpireId>,
+    notices: Vec<(String, String)>,
+}
+
+fn plan_wasm_turn(
+    arena_db: &crate::arena_db::ArenaDb,
+    game_id: i64,
+    stored: &StoredGame,
+) -> Result<WasmTurnPlan, ApiError> {
+    use crate::arena_db::ResolvedWasmBot;
+
+    let limits = arena_core::WorkerLimits::default();
+    let universe = &stored.universe;
+    let mut plan = WasmTurnPlan::default();
+    for seat in &stored.seats {
+        let eid = seat.empire_id;
+        if seat.is_human || !empire_is_alive(universe, eid) {
+            continue;
+        }
+        let Some(emp) = universe.empires.get(&eid) else {
+            continue;
+        };
+        let Some(old_bot_id) = emp.ai_wasm_bot_id else {
+            continue;
+        };
+        let resolved = arena_db
+            .resolve_playable_wasm_bot(
+                old_bot_id,
+                emp.ai_wasm_lineage_id,
+                arena_core::prt_code(emp.race.prt),
+            )
+            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let (bot_id, bot_name, wasm_sha256) = match resolved {
+            ResolvedWasmBot::Exact {
+                bot_id,
+                name,
+                wasm_sha256,
+            } => (bot_id, name, wasm_sha256),
+            ResolvedWasmBot::UpgradedLineage {
+                bot_id,
+                name,
+                version,
+                wasm_sha256,
+            } => {
+                plan.seat_meta_updates.push((eid, Some(bot_id), Some(name.clone())));
+                plan.notices.push((
+                    emp.name.clone(),
+                    format!(
+                        "Prior WASM bot version retired/purged; switched to {} v{} in the same lineage.",
+                        name, version
+                    ),
+                ));
+                (bot_id, name, wasm_sha256)
+            }
+            ResolvedWasmBot::Unavailable => {
+                plan.seat_meta_updates.push((eid, None, None));
+                plan.fallback_empires.push(eid);
+                plan.notices.push((
+                    emp.name.clone(),
+                    "WASM bot is retired/unavailable with no active replacement in its lineage; switched permanently to House Hard AI."
+                        .to_string(),
+                ));
+                continue;
+            }
+        };
+        if let Some(view) = build_player_view(universe, eid) {
+            plan.seat_requests.push(arena_core::HumanTurnSeatRequest {
+                empire_id: eid,
+                bot_id,
+                bot_name,
+                wasm_sha256,
+                turn_request: arena_core::BotTurnRequest {
+                    protocol_version: arena_core::ARENA_PROTOCOL_VERSION,
+                    match_id: format!("human_{}", game_id),
+                    game_index: 0,
+                    total_games: 1,
+                    turn_index: universe.year.saturating_sub(2400),
+                    year: universe.year,
+                    time_budget_ms: limits.wall_ms_per_turn,
+                    fuel_budget: Some(limits.fuel_per_turn),
+                    bot_state: universe.wasm_bot_states.get(&eid).cloned(),
+                    view,
+                },
+            });
+        }
+    }
+    Ok(plan)
+}
+
+enum DispatchStep {
+    Resolved(Box<GameStateResponse>),
+    /// Waiting on the Arena worker to play this turn's WASM bots.
+    Enqueued {
+        turn_id: i64,
+    },
+}
+
+/// Resolves the turn, or queues it for the Arena worker if any living seat is a WASM bot.
+/// The caller must hold the game lock.
+fn resolve_or_enqueue_turn(
+    db: &Db,
+    arena: &crate::arena_api::ArenaRunManager,
+    game_id: i64,
+    viewer_uid: crate::auth::UserId,
+    stored: StoredGame,
+    override_viewer_orders: Option<EmpireOrders>,
+    branch_name: Option<String>,
+) -> Result<DispatchStep, ApiError> {
+    let plan = plan_wasm_turn(&arena.db, game_id, &stored)?;
+    if plan.seat_requests.is_empty() {
+        let state = resolve_game_turn_with_bot_orders(
+            db,
+            game_id,
+            viewer_uid,
+            stored,
+            override_viewer_orders,
+            branch_name.as_deref(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &plan.seat_meta_updates,
+            &plan.notices,
+        )?;
+        return Ok(DispatchStep::Resolved(Box::new(state)));
+    }
+
+    if !arena.is_worker_enabled() {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Arena worker is disabled; cannot resolve WASM bot turns".to_string(),
+        ));
+    }
+
+    let turn_id = stored.timeline.current_turn_id;
+    // The worker's result arrives in a later request, which reads the orders back from the database.
+    if let Some(mut orders) = override_viewer_orders {
+        validate_orders_strings(&orders)?;
+        validate_order_designs(&stored.universe, stored.human_empire_id, &orders)?;
+        if let Some(rp) = orders.research_pct.as_mut() {
+            *rp = (*rp).min(100);
+        }
+        db.save_staged_orders(game_id, viewer_uid, Some(turn_id), &orders)?;
+    }
+
+    let envelope = crate::arena_db::HumanTurnEnvelope {
+        worker: arena_core::HumanTurnJobPayload {
+            game_id,
+            turn_id,
+            year: stored.universe.year,
+            seats: plan.seat_requests,
+        },
+        viewer_user_id: viewer_uid,
+        branch_name,
+        notices: plan.notices,
+        fallback_empires: plan.fallback_empires,
+    };
+    arena
+        .db
+        .enqueue_human_turn_job(viewer_uid, &envelope, arena.max_daily_human_turns)
+        .map_err(|e| match e {
+            crate::arena_db::WorkerDbError::Conflict(m) => ApiError(StatusCode::CONFLICT, m),
+            other => ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Enqueue human_turn failed: {:?}", other),
+            ),
+        })?;
+    Ok(DispatchStep::Enqueued { turn_id })
+}
+
+/// Waits briefly for the Arena worker, so most WASM bot turns still resolve in one request.
+async fn await_dispatched_turn(
+    state: &AppState,
+    game_id: i64,
+    viewer_uid: crate::auth::UserId,
+    step: DispatchStep,
+) -> Result<TurnDispatchOutcome, ApiError> {
+    let turn_id = match step {
+        DispatchStep::Resolved(gs) => return Ok(TurnDispatchOutcome::Resolved(gs)),
+        DispatchStep::Enqueued { turn_id } => turn_id,
+    };
+    let waiter = state.arena.human_turn_waiter(game_id, turn_id);
+    state.arena.maybe_wake_worker_interactive();
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(12);
+    loop {
+        let notified = waiter.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
+        let arena = state.arena.clone();
+        let (fresh, job_status) = state
+            .blocking(move |db| {
+                let current = db
+                    .get_turn_status(game_id, viewer_uid)?
+                    .and_then(|ts| ts.current_turn_id);
+                if current.is_some() && current != Some(turn_id) {
+                    if let Some(stored) = db.load_game(game_id, viewer_uid)? {
+                        return Ok((Some(Box::new(build_game_state_response(&stored)?)), None));
+                    }
+                }
+                let job = arena
+                    .db
+                    .get_human_turn_job_status(game_id, turn_id)
+                    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+                Ok((None, job))
+            })
+            .await?;
+        if let Some(gs) = fresh {
+            return Ok(TurnDispatchOutcome::Resolved(gs));
+        }
+        let status = match job_status {
+            Some((st, code)) if st == "failed" => {
+                return Err(ApiError(
+                    StatusCode::BAD_GATEWAY,
+                    format!(
+                        "WASM bot worker failed to resolve turn ({})",
+                        code.unwrap_or_else(|| "WorkerError".to_string())
+                    ),
+                ))
+            }
+            Some((st, _)) => st,
+            None => "pending".to_string(),
+        };
+
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Ok(TurnDispatchOutcome::Pending {
+                game_id,
+                turn_id,
+                status,
+            });
+        }
+        tokio::select! {
+            _ = &mut notified => (),
+            _ = tokio::time::sleep_until(deadline.min(now + std::time::Duration::from_secs(2))) => (),
+        };
+    }
+}
+
+async fn submit_turn_response(
+    state: &AppState,
+    game_id: i64,
+    viewer_uid: crate::auth::UserId,
+    outcome: TurnDispatchOutcome,
+) -> Result<Json<SubmitTurnResponse>, ApiError> {
+    let mut turn_status = state
+        .blocking(move |db| {
+            db.get_turn_status(game_id, viewer_uid)?.ok_or_else(|| {
+                ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id))
+            })
+        })
+        .await?;
+    Ok(Json(match outcome {
+        TurnDispatchOutcome::Resolved(gs) => SubmitTurnResponse {
+            resolved: true,
+            wasm_resolving: false,
+            turn_status,
+            state: Some(*gs),
+        },
+        TurnDispatchOutcome::Pending { status, .. } => {
+            turn_status.has_wasm_bots = true;
+            turn_status.wasm_turn_status = Some(status);
+            SubmitTurnResponse {
+                resolved: false,
+                wasm_resolving: true,
+                turn_status,
+                state: None,
+            }
+        }
+    }))
+}
+
 async fn advance_turn(
     State(state): State<AppState>,
     AuthUser(user): AuthUser,
     Path(game_id): Path<i64>,
     body: Bytes,
-) -> Result<Json<GameStateResponse>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
     let guard = state.lock_game(game_id).await;
     let (body_orders, branch_name) = if body.is_empty() {
         (None, None)
@@ -3425,8 +3928,9 @@ async fn advance_turn(
     };
 
     let owner_user_id = user.id;
-    let resp = state
-        .blocking(move |db| -> Result<GameStateResponse, ApiError> {
+    let arena = state.arena.clone();
+    let step = state
+        .blocking(move |db| {
             let _guard = guard;
             let stored = db.load_game(game_id, owner_user_id)?.ok_or_else(|| {
                 ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id))
@@ -3439,18 +3943,35 @@ async fn advance_turn(
             }
             let orders = body_orders.unwrap_or_else(|| stored.staged_orders.clone());
             validate_order_designs(&stored.universe, stored.human_empire_id, &orders)?;
-            resolve_game_turn_sync(
+            resolve_or_enqueue_turn(
                 db,
+                &arena,
                 game_id,
                 owner_user_id,
                 stored,
                 Some(orders),
-                branch_name.as_deref(),
+                branch_name,
             )
         })
         .await?;
 
-    Ok(Json(resp))
+    match await_dispatched_turn(&state, game_id, owner_user_id, step).await? {
+        TurnDispatchOutcome::Resolved(gs) => Ok((StatusCode::OK, Json(*gs)).into_response()),
+        TurnDispatchOutcome::Pending {
+            game_id,
+            turn_id,
+            status,
+        } => Ok((
+            StatusCode::ACCEPTED,
+            Json(PendingTurnResponse {
+                pending: true,
+                game_id,
+                turn_id,
+                status,
+            }),
+        )
+            .into_response()),
+    }
 }
 
 async fn submit_turn_handler(
@@ -3472,10 +3993,12 @@ async fn submit_turn_handler(
     }
 
     let viewer_uid = user.id;
-    let resp = state
-        .blocking(move |db| -> Result<SubmitTurnResponse, ApiError> {
+    let arena = state.arena.clone();
+    let step = state
+        .blocking(move |db| {
+            // Held until the turn resolves or is queued: a repeated submit (double-click, retry)
+            // must find the turn already moved on, not resolve a second one.
             let _guard = guard;
-            // The game lock is held, so the turn cannot move between this check and the writes below.
             if let Some(expected) = req.turn_id {
                 let current = db
                     .get_turn_status(game_id, viewer_uid)?
@@ -3518,32 +4041,30 @@ async fn submit_turn_handler(
                 .ok_or_else(|| {
                     ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id))
                 })?;
-
             if !all_submitted {
-                return Ok(SubmitTurnResponse {
-                    resolved: false,
-                    turn_status,
-                    state: None,
-                });
+                return Ok(Err(turn_status));
             }
 
             let stored = db.load_game(game_id, viewer_uid)?.ok_or_else(|| {
                 ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id))
             })?;
-            let game_state = resolve_game_turn_sync(db, game_id, viewer_uid, stored, None, None)?;
-            let fresh_status = db.get_turn_status(game_id, viewer_uid)?.ok_or_else(|| {
-                ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id))
-            })?;
-
-            Ok(SubmitTurnResponse {
-                resolved: true,
-                turn_status: fresh_status,
-                state: Some(game_state),
-            })
+            resolve_or_enqueue_turn(db, &arena, game_id, viewer_uid, stored, None, None).map(Ok)
         })
         .await?;
 
-    Ok(Json(resp))
+    let step = match step {
+        Ok(step) => step,
+        Err(turn_status) => {
+            return Ok(Json(SubmitTurnResponse {
+                resolved: false,
+                wasm_resolving: false,
+                turn_status,
+                state: None,
+            }))
+        }
+    };
+    let outcome = await_dispatched_turn(&state, game_id, viewer_uid, step).await?;
+    submit_turn_response(&state, game_id, viewer_uid, outcome).await
 }
 
 async fn force_turn_handler(
@@ -3553,8 +4074,9 @@ async fn force_turn_handler(
 ) -> Result<Json<SubmitTurnResponse>, ApiError> {
     let guard = state.lock_game(game_id).await;
     let viewer_uid = user.id;
-    let resp = state
-        .blocking(move |db| -> Result<SubmitTurnResponse, ApiError> {
+    let arena = state.arena.clone();
+    let step = state
+        .blocking(move |db| {
             let _guard = guard;
             let stored = db.load_game(game_id, viewer_uid)?.ok_or_else(|| {
                 ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id))
@@ -3565,20 +4087,11 @@ async fn force_turn_handler(
                     "Only the host can force turn generation".to_string(),
                 ));
             }
-            let game_state = resolve_game_turn_sync(db, game_id, viewer_uid, stored, None, None)?;
-            let fresh_status = db.get_turn_status(game_id, viewer_uid)?.ok_or_else(|| {
-                ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id))
-            })?;
-
-            Ok(SubmitTurnResponse {
-                resolved: true,
-                turn_status: fresh_status,
-                state: Some(game_state),
-            })
+            resolve_or_enqueue_turn(db, &arena, game_id, viewer_uid, stored, None, None)
         })
         .await?;
-
-    Ok(Json(resp))
+    let outcome = await_dispatched_turn(&state, game_id, viewer_uid, step).await?;
+    submit_turn_response(&state, game_id, viewer_uid, outcome).await
 }
 
 async fn get_turn_status_handler(
@@ -3586,11 +4099,19 @@ async fn get_turn_status_handler(
     AuthUser(user): AuthUser,
     Path(game_id): Path<i64>,
 ) -> Result<Json<TurnStatusResponse>, ApiError> {
+    let arena = state.arena.clone();
     state
         .blocking(move |db| {
-            let ts = db.get_turn_status(game_id, user.id)?.ok_or_else(|| {
+            let mut ts = db.get_turn_status(game_id, user.id)?.ok_or_else(|| {
                 ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id))
             })?;
+            if let Some(tid) = ts.current_turn_id {
+                if let Ok(Some((st, err))) = arena.db.get_human_turn_job_status(game_id, tid) {
+                    ts.has_wasm_bots = true;
+                    ts.wasm_turn_status = Some(st);
+                    ts.wasm_turn_error = err;
+                }
+            }
             Ok(Json(ts))
         })
         .await
@@ -3603,7 +4124,7 @@ async fn export_game(
 ) -> Result<Json<ExportSavePayload>, ApiError> {
     state
         .blocking(move |db| {
-            let stored = db.load_game(game_id, user.id)?.ok_or_else(|| {
+            let mut stored = db.load_game(game_id, user.id)?.ok_or_else(|| {
                 ApiError(StatusCode::NOT_FOUND, format!("Game {} not found", game_id))
             })?;
 
@@ -3615,6 +4136,7 @@ async fn export_game(
                 ));
             }
 
+            stored.universe.wasm_bot_states.clear();
             Ok(Json(ExportSavePayload {
                 format: "stars-reimagined-save-v1".to_string(),
                 name: stored.name,
@@ -3941,6 +4463,8 @@ async fn import_game(
         validate_optional_single_line(Some(&payload.name), "Game name", MAX_GAME_NAME_CHARS)?
             .unwrap_or_else(|| "Imported Sector".to_string());
     validate_orders_strings(&payload.staged_orders)?;
+    let mut payload = payload;
+    payload.universe.wasm_bot_states.clear();
     validate_import_universe(&payload.universe, payload.human_empire_id)
         .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
 

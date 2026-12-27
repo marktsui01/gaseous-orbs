@@ -4677,3 +4677,50 @@ async fn game_creation_is_rate_limited_and_capped() {
     let (st, _) = json_req(&app, "POST", "/api/games/lobby", Some(new_lobby)).await;
     assert_eq!(st, StatusCode::CREATED);
 }
+
+#[tokio::test]
+async fn repeated_final_submit_resolves_only_one_turn() {
+    let router = test_app();
+    let host = register_client(&router, "double_host").await;
+    let guest = register_client(&router, "double_guest").await;
+    let (_, lob) = json_req(
+        &host,
+        "POST",
+        "/api/games/lobby",
+        Some(json!({
+            "name": "Double Submit", "seed": 77, "num_planets": 28, "num_humans": 2, "num_empires": 2
+        })),
+    )
+    .await;
+    let game = format!("/api/games/{}", lob["game_id"]);
+    json_req(
+        &guest,
+        "POST",
+        "/api/games/join",
+        Some(json!({ "invite_code": lob["invite_code"] })),
+    )
+    .await;
+    json_req(
+        &guest,
+        "PUT",
+        &format!("{game}/lobby/seat"),
+        Some(json!({ "action": "self", "ready": true })),
+    )
+    .await;
+    let (st, g0) = json_req(&host, "POST", &format!("{game}/start"), None).await;
+    assert_eq!(st, StatusCode::OK);
+
+    let submit = json!({ "submitted": true, "turn_id": g0["timeline"]["current_turn_id"] });
+    let uri = format!("{game}/submit-turn");
+    json_req(&host, "POST", &uri, Some(submit.clone())).await;
+    let (first, second) = tokio::join!(
+        json_req(&guest, "POST", &uri, Some(submit.clone())),
+        json_req(&guest, "POST", &uri, Some(submit.clone())),
+    );
+
+    let mut statuses = [first.0, second.0];
+    statuses.sort();
+    let (_, now) = json_req(&host, "GET", &game, None).await;
+    assert_eq!(now["view"]["year"], 2401, "a repeated submit played an extra turn");
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
+}

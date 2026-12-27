@@ -692,6 +692,9 @@ fn generate_galaxy_internal(
                 race,
                 ai_difficulty: AiDifficulty::default(),
                 ai_cheese: None,
+                ai_wasm_bot_id: None,
+                ai_wasm_lineage_id: None,
+                ai_wasm_bot_name: None,
                 tech,
                 research_field: TechField::Weapons,
                 research_pct: 25,
@@ -742,6 +745,7 @@ fn generate_galaxy_internal(
         turn_mine_contacts: BTreeMap::new(),
         fleet_motion: BTreeMap::new(),
         public_scores: true,
+        wasm_bot_states: BTreeMap::new(),
     };
     crate::visibility::refresh_all_intel(&mut universe);
     universe

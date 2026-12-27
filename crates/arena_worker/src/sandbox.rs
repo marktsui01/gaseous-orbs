@@ -71,6 +71,10 @@ pub struct SandboxEngine {
 }
 
 impl SandboxEngine {
+    pub fn new_shared(limits: &WorkerLimits) -> Result<Self, String> {
+        Self::new(limits, Arc::new(AtomicBool::new(false)))
+    }
+
     pub fn new(limits: &WorkerLimits, cancelled: Arc<AtomicBool>) -> Result<Self, String> {
         let cfg = build_engine_config(limits);
         let engine = Engine::new(&cfg).map_err(|e| format!("Init wasmtime engine: {}", e))?;
@@ -565,7 +569,31 @@ pub fn execute_turn(
     limits: &WorkerLimits,
     stderr_passthrough: bool,
 ) -> Result<TurnExecOk, TurnExecError> {
-    if sandbox.is_cancelled() {
+    let cancel_flag = sandbox.cancelled.clone();
+    execute_turn_with_cancel(
+        sandbox,
+        module,
+        req,
+        hmac_secret,
+        empire_id,
+        limits,
+        stderr_passthrough,
+        &cancel_flag,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn execute_turn_with_cancel(
+    sandbox: &SandboxEngine,
+    module: &Module,
+    req: &BotTurnRequest,
+    hmac_secret: &[u8],
+    empire_id: u32,
+    limits: &WorkerLimits,
+    stderr_passthrough: bool,
+    job_cancelled: &AtomicBool,
+) -> Result<TurnExecOk, TurnExecError> {
+    if sandbox.is_cancelled() || job_cancelled.load(Ordering::Relaxed) {
         return Err(TurnExecError::Cancelled);
     }
     let mut stdin_bytes = serde_json::to_vec(req).map_err(|_| TurnExecError::Fault {
@@ -598,7 +626,7 @@ pub fn execute_turn(
     let instance = match sandbox.linker.instantiate(&mut store, module) {
         Ok(inst) => inst,
         Err(err) => {
-            if sandbox.is_cancelled() {
+            if sandbox.is_cancelled() || job_cancelled.load(Ordering::Relaxed) {
                 return Err(TurnExecError::Cancelled);
             }
             let fuel_used = limits
@@ -651,7 +679,7 @@ pub fn execute_turn(
     let stdout_bytes = store.data().stdout.len() as u64;
 
     if let Err(err) = call_res {
-        if sandbox.is_cancelled() {
+        if sandbox.is_cancelled() || job_cancelled.load(Ordering::Relaxed) {
             return Err(TurnExecError::Cancelled);
         }
         // proc_exit(0) is a clean normal exit in WASI preview1.

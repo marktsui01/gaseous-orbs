@@ -183,6 +183,14 @@ Body:
 ### 2.9 `POST /jobs/:job_id/complete`
 - Requires all games in the series to be `completed` (`409` otherwise).
 - **Idempotent** if retried with the same `lease_token` that completed this job (`200` with saved `ArenaSeries`).
+
+### 2.10 Human-vs-WASM Interactive Turns (`kind = "human_turn"`)
+- **Priority:** `PRIORITY_HUMAN_TURN = 500` (preempts `validate_bot = 400`, `calibration = 300`, `gauntlet = 200`, `league_1v1 = 100`).
+- **Claim long-polling:** `POST /jobs/claim` accepts optional `?kind=human_turn` and `?wait_secs=0..25`. The server wakes waiting claims via `tokio::sync::Notify` when jobs are enqueued.
+- **Stay-warm & preemption:** `arena_worker run` keeps a shared `WorkerRuntime` (reusable Wasmtime `Engine` + bounded 16-entry in-memory `Module` LRU cache over `/tmp/arena_cwasm_cache`) alive for `ARENA_WORKER_IDLE_SECS` (default `300s`). Between Arena games inside `execute_series_job`, the worker drains up to `8` pending `human_turn` jobs via `?kind=human_turn&wait_secs=0` while keeping the series heartbeat alive.
+- **Submit:** `POST /jobs/:job_id/human-turn` accepts `{ "results": [HumanTurnSeatResult] }`. Server validates orders, designs, and `bot_state`, persists `wasm_bot_states` inside `UniverseState` (automatic timeline rewind/forking; stripped on export/import), emits `TurnEvent::WasmBotNotice` on bot faults/upgrades/fallbacks, resolves the turn if `current_turn_id` still matches, and marks the job `done`.
+- **Mid-game fallback:** If a bot version is retired/purged, the server prefers the latest active `wasm_v1` version in the same lineage with matching stock PRT; otherwise it permanently downgrades that seat to House Hard AI with a turn-log notice.
+- **Public discovery:** `GET /api/arena/v1/playable-bots` returns `{ worker_enabled, bots }` listing active `wasm_v1` bots with stored binaries.
 - Atomically inside SQLite:
   - Updates Glicko-2 ratings for Bot A (and Bot B if `league_1v1` and non-anchor), stamping `rating_before` and `rating_after`.
   - Applies Gauntlet tier promotion/demotion if `mode LIKE 'gauntlet_%'` and `ranked`.
@@ -256,6 +264,8 @@ Key M4 `arena.db` changes (clean forward schema, no legacy shims):
 | `ARENA_FLY_WORKER_APP`, `ARENA_FLY_WORKER_MACHINE_ID`, `ARENA_FLY_API_TOKEN` | Web | Best-effort Fly Machines wake (`POST /v1/apps/<app>/machines/<id>/start`, debounced 30 s). Unset = no-op for local dev. |
 | `ARENA_MAX_DAILY_WORKER_JOBS` | Web | Global rolling 24 h cap on queued worker jobs (default `200`). |
 | `ARENA_MAX_WASM_STORAGE_MB` | Web | Global cap on stored `wasm_blob_zst` bytes (default `128`). |
+| `ARENA_MAX_DAILY_HUMAN_TURNS` | Web | Global rolling 24 h cap on `human_turn` jobs for interactive games vs WASM bots (default `2000`). |
+| `ARENA_WORKER_IDLE_SECS` | Worker | *(Optional)* Stay-warm idle window after the last job before exiting cleanly (default `300`; `0` or `--once` exits immediately). |
 | `ARENA_COMPILE_TIMEOUT_SECS` | Worker | *(Optional)* Override subprocess compile timeout (`1..=600` s); defaults to server-provided limit (`60 s` validation, `90 s` series). |
 | `ARENA_CWASM_CACHE_DIR`, `ARENA_CWASM_CACHE_MAX_BYTES` | Worker | *(Optional)* Local `0o700` LRU cache dir for compiled `.cwasm` artifacts (default `<tmp>/arena_cwasm_cache`, `128 MiB`; `0` disables). |
 

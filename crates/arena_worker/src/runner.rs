@@ -4,7 +4,7 @@ use crate::cache::CwasmCache;
 use crate::client::{ClientError, WorkerClient};
 use crate::sandbox::{
     compile_in_subprocess, compile_in_subprocess_with_exe, engine_fingerprint, execute_turn,
-    SandboxEngine, TurnExecError,
+    execute_turn_with_cancel, SandboxEngine, TurnExecError,
 };
 use arena_core::crypto::sha256_hex;
 use arena_core::{
@@ -12,9 +12,10 @@ use arena_core::{
     evaluate_arena_game_over, parse_stock_prt, prt_code, spawn_arena_universe,
     summarize_arena_replays, summarize_series_games, tier_pair_specs, ArenaScorePoint,
     ArenaTurnBattleSummary, ArenaTurnRecord, BotTurnRequest, ClaimJobResponse, FaultEvent,
-    GameResultSummary, GauntletTier, RejectCode, RunSeriesJobPayload, SeatSpawnSpec,
-    SubmitGameResultRequest, SubmitValidationRequest, ValidateBotJobPayload, ValidationReport,
-    WorkerFailCode, WorkerLimits, ARENA_PROTOCOL_VERSION, TURN_CHUNK_SIZE,
+    GameResultSummary, GauntletTier, HumanTurnJobPayload, HumanTurnSeatResult, RejectCode,
+    RunSeriesJobPayload, SeatSpawnSpec, SubmitGameResultRequest, SubmitHumanTurnRequest,
+    SubmitValidationRequest, ValidateBotJobPayload, ValidationReport, WorkerFailCode,
+    WorkerLimits, ARENA_PROTOCOL_VERSION, TURN_CHUNK_SIZE,
 };
 use rand::rngs::OsRng;
 use rand::{Rng, RngCore};
@@ -32,6 +33,60 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const HEARTBEAT_INTERVAL_SECS: u64 = 30;
 const MIN_COMPILE_TIMEOUT_SECS: u64 = 1;
 const MAX_COMPILE_TIMEOUT_SECS: u64 = 600;
+const MAX_MEM_MODULES: usize = 16;
+const MAX_PREEMPT_HUMAN_TURNS_PER_GAME: usize = 8;
+
+/// Reusable worker runtime holding a shared Wasmtime `Engine` + epoch ticker,
+/// bounded in-memory compiled `Module` LRU cache, and the on-disk `.cwasm` cache.
+pub struct WorkerRuntime {
+    engine_fp: String,
+    pub sandbox: SandboxEngine,
+    pub disk_cache: CwasmCache,
+    mem_modules: HashMap<(String, String), (Instant, wasmtime::Module)>,
+}
+
+impl WorkerRuntime {
+    pub fn new(limits: &WorkerLimits, disk_cache: CwasmCache) -> Result<Self, String> {
+        let sandbox = SandboxEngine::new_shared(limits)?;
+        Ok(Self {
+            engine_fp: engine_fingerprint(limits),
+            sandbox,
+            disk_cache,
+            mem_modules: HashMap::new(),
+        })
+    }
+
+    pub fn mem_get(&mut self, sha: &str, fp: &str) -> Option<wasmtime::Module> {
+        let key = (sha.to_ascii_lowercase(), fp.to_string());
+        if let Some((last_used, module)) = self.mem_modules.get_mut(&key) {
+            *last_used = Instant::now();
+            return Some(module.clone());
+        }
+        None
+    }
+
+    pub fn mem_insert(&mut self, sha: &str, fp: &str, module: wasmtime::Module) {
+        let key = (sha.to_ascii_lowercase(), fp.to_string());
+        self.mem_modules.insert(key, (Instant::now(), module));
+        while self.mem_modules.len() > MAX_MEM_MODULES {
+            if let Some(oldest_key) = self
+                .mem_modules
+                .iter()
+                .min_by_key(|(_, (t, _))| *t)
+                .map(|(k, _)| k.clone())
+            {
+                self.mem_modules.remove(&oldest_key);
+            } else {
+                break;
+            }
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn mem_len(&self) -> usize {
+        self.mem_modules.len()
+    }
+}
 
 /// Resolves effective compile limits for a job, applying `ARENA_COMPILE_TIMEOUT_SECS` (clamped `1..=600`)
 /// when set, or enforcing the `DEFAULT_SERIES_COMPILE_TIMEOUT_SECS` floor for already-validated series runs.
@@ -745,8 +800,333 @@ fn upload_chunk_slice(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
+fn load_or_compile_bot_module(
+    client: &WorkerClient,
+    runtime: Option<&mut WorkerRuntime>,
+    fallback_sandbox: Option<&SandboxEngine>,
+    job_id: i64,
+    lease_token: &str,
+    bot_id: i64,
+    expected_sha: &str,
+    tmp_dir: &Path,
+    compile_limits: &WorkerLimits,
+    cancelled: &AtomicBool,
+) -> Result<wasmtime::Module, (WorkerFailCode, bool, String)> {
+    let fp = engine_fingerprint(compile_limits);
+    let mut rt_opt = runtime;
+    let use_shared_sandbox = rt_opt
+        .as_ref()
+        .is_some_and(|rt| rt.engine_fp == fp);
+
+    if use_shared_sandbox {
+        if let Some(rt) = rt_opt.as_deref_mut() {
+            if let Some(m) = rt.mem_get(expected_sha, &fp) {
+                eprintln!("Job #{} bot {} module cache HIT (in-memory)", job_id, bot_id);
+                return Ok(m);
+            }
+        }
+    }
+
+    let disk_cache_ref = rt_opt.as_deref().map(|rt| &rt.disk_cache);
+    let owned_disk;
+    let disk_cache = match disk_cache_ref {
+        Some(c) => c,
+        None => {
+            owned_disk = CwasmCache::from_env();
+            &owned_disk
+        }
+    };
+
+    if let Some(cached_path) = disk_cache.get(expected_sha, &fp, compile_limits.cwasm_max_bytes) {
+        let t0 = Instant::now();
+        let loaded = if use_shared_sandbox {
+            rt_opt
+                .as_deref()
+                .expect("rt present")
+                .sandbox
+                .load_compiled_module(&cached_path)
+        } else {
+            fallback_sandbox
+                .ok_or_else(|| {
+                    (
+                        WorkerFailCode::WorkerInternalError,
+                        false,
+                        "missing sandbox".to_string(),
+                    )
+                })?
+                .load_compiled_module(&cached_path)
+        };
+        match loaded {
+            Ok(m) => {
+                eprintln!(
+                    "Job #{} bot {} cwasm cache HIT (deserialize_ms={})",
+                    job_id,
+                    bot_id,
+                    t0.elapsed().as_millis()
+                );
+                if use_shared_sandbox {
+                    if let Some(rt) = rt_opt.as_deref_mut() {
+                        rt.mem_insert(expected_sha, &fp, m.clone());
+                    }
+                }
+                return Ok(m);
+            }
+            Err(e) => {
+                eprintln!(
+                    "Job #{} bot {} cached cwasm failed to load ({}); invalidating and recompiling",
+                    job_id, bot_id, e
+                );
+                disk_cache.invalidate(expected_sha, &fp);
+            }
+        }
+    }
+
+    let cwasm_path = download_and_compile(
+        client,
+        job_id,
+        lease_token,
+        bot_id,
+        expected_sha,
+        tmp_dir,
+        compile_limits,
+        cancelled,
+    )?;
+    let loaded = if use_shared_sandbox {
+        rt_opt
+            .as_deref()
+            .expect("rt present")
+            .sandbox
+            .load_compiled_module(&cwasm_path)
+    } else {
+        fallback_sandbox
+            .ok_or_else(|| {
+                (
+                    WorkerFailCode::WorkerInternalError,
+                    false,
+                    "missing sandbox".to_string(),
+                )
+            })?
+            .load_compiled_module(&cwasm_path)
+    }
+    .map_err(|e| (WorkerFailCode::WorkerInternalError, false, e))?;
+
+    if disk_cache.is_enabled() {
+        if let Err(err) = disk_cache.put_from_file(expected_sha, &fp, &cwasm_path) {
+            eprintln!(
+                "Job #{} bot {} warning: failed to populate cwasm cache: {}",
+                job_id, bot_id, err
+            );
+        }
+    }
+    if use_shared_sandbox {
+        if let Some(rt) = rt_opt {
+            rt.mem_insert(expected_sha, &fp, loaded.clone());
+        }
+    }
+    Ok(loaded)
+}
+
+pub fn execute_human_turn_seats(
+    sandbox: &SandboxEngine,
+    payload: &HumanTurnJobPayload,
+    limits: &WorkerLimits,
+    hmac_secret: &[u8],
+    modules: &HashMap<i64, wasmtime::Module>,
+    cancelled: &AtomicBool,
+) -> Result<SubmitHumanTurnRequest, WorkerFailCode> {
+    let mut results = Vec::with_capacity(payload.seats.len());
+    for seat in &payload.seats {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(WorkerFailCode::WorkerInternalError);
+        }
+        let Some(module) = modules.get(&seat.bot_id) else {
+            return Err(WorkerFailCode::WorkerInternalError);
+        };
+        let t0 = Instant::now();
+        match execute_turn_with_cancel(
+            sandbox,
+            module,
+            &seat.turn_request,
+            hmac_secret,
+            seat.empire_id,
+            limits,
+            false,
+            cancelled,
+        ) {
+            Ok(ok) => {
+                results.push(HumanTurnSeatResult {
+                    empire_id: seat.empire_id,
+                    bot_id: seat.bot_id,
+                    orders: ok.orders,
+                    bot_state: ok.bot_state,
+                    fault_code: None,
+                    fuel_used: ok.fuel_used,
+                    peak_memory_bytes: ok.peak_memory_bytes,
+                    elapsed_ms: t0.elapsed().as_millis() as u64,
+                });
+            }
+            Err(TurnExecError::Fault {
+                code,
+                fuel_used,
+                peak_memory_bytes,
+                ..
+            }) => {
+                results.push(HumanTurnSeatResult {
+                    empire_id: seat.empire_id,
+                    bot_id: seat.bot_id,
+                    orders: EmpireOrders::default(),
+                    bot_state: None,
+                    fault_code: Some(code),
+                    fuel_used,
+                    peak_memory_bytes,
+                    elapsed_ms: t0.elapsed().as_millis() as u64,
+                });
+            }
+            Err(TurnExecError::Cancelled) => {
+                return Err(WorkerFailCode::WorkerInternalError);
+            }
+        }
+    }
+    Ok(SubmitHumanTurnRequest { results })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_human_turn_job(
+    client: &WorkerClient,
+    runtime: &mut WorkerRuntime,
+    job_id: i64,
+    lease_token: &str,
+    payload: &HumanTurnJobPayload,
+    limits: &WorkerLimits,
+    hmac_secret: &[u8],
+    cancelled: Arc<AtomicBool>,
+) {
+    let Ok(tmp) = TempDirGuard::create("arena_job_human") else {
+        let _ = client.fail_job(job_id, lease_token, WorkerFailCode::WorkerInternalError, true);
+        return;
+    };
+    let turn_limits = effective_compile_limits(limits, true, compile_timeout_env_override());
+    let fp = engine_fingerprint(&turn_limits);
+    let owned_sandbox = if runtime.engine_fp != fp {
+        match SandboxEngine::new(limits, cancelled.clone()) {
+            Ok(s) => Some(s),
+            Err(_) => {
+                let _ = client.fail_job(job_id, lease_token, WorkerFailCode::WorkerInternalError, true);
+                return;
+            }
+        }
+    } else {
+        None
+    };
+
+    let mut modules: HashMap<i64, wasmtime::Module> = HashMap::new();
+    for seat in &payload.seats {
+        if modules.contains_key(&seat.bot_id) {
+            continue;
+        }
+        match load_or_compile_bot_module(
+            client,
+            Some(runtime),
+            owned_sandbox.as_ref(),
+            job_id,
+            lease_token,
+            seat.bot_id,
+            &seat.wasm_sha256,
+            tmp.path(),
+            &turn_limits,
+            &cancelled,
+        ) {
+            Ok(m) => {
+                modules.insert(seat.bot_id, m);
+            }
+            Err((code, retryable, msg)) => {
+                if msg != "LEASE_LOST" {
+                    eprintln!("Job #{} human_turn bot {} failed: {}", job_id, seat.bot_id, msg);
+                    let _ = client.fail_job(job_id, lease_token, code, retryable);
+                }
+                return;
+            }
+        }
+    }
+
+    let active_sandbox: &SandboxEngine = match owned_sandbox.as_ref() {
+        Some(s) => s,
+        None => &runtime.sandbox,
+    };
+    let req = match execute_human_turn_seats(
+        active_sandbox,
+        payload,
+        &turn_limits,
+        hmac_secret,
+        &modules,
+        &cancelled,
+    ) {
+        Ok(r) => r,
+        Err(code) => {
+            if !cancelled.load(Ordering::Relaxed) {
+                let _ = client.fail_job(job_id, lease_token, code, true);
+            }
+            return;
+        }
+    };
+    if let Err(err) = client.submit_human_turn(job_id, lease_token, &req) {
+        if !matches!(err, ClientError::LeaseLost) {
+            eprintln!("Job #{} submit_human_turn failed: {}", job_id, err);
+            let _ = client.fail_job(job_id, lease_token, WorkerFailCode::WorkerInternalError, true);
+        }
+        return;
+    }
+    eprintln!(
+        "Job #{} completed human_turn for game {} yr {} ({} seat(s))",
+        job_id,
+        payload.game_id,
+        payload.year,
+        req.results.len()
+    );
+}
+
+fn drain_pending_human_turns(
+    client: &WorkerClient,
+    runtime: &mut WorkerRuntime,
+    hmac_secret: &[u8],
+) {
+    for _ in 0..MAX_PREEMPT_HUMAN_TURNS_PER_GAME {
+        match client.claim_job_with_opts(Some("human_turn"), 0) {
+            Ok(Some(job)) => {
+                eprintln!(
+                    "Preempting between Arena games for human_turn job #{} (attempt={})",
+                    job.job_id, job.attempt
+                );
+                let cancelled = Arc::new(AtomicBool::new(false));
+                let _hb = HeartbeatGuard::start(
+                    client.clone(),
+                    job.job_id,
+                    job.lease_token.clone(),
+                    cancelled.clone(),
+                );
+                if let Some(ref payload) = job.human_turn {
+                    execute_human_turn_job(
+                        client,
+                        runtime,
+                        job.job_id,
+                        &job.lease_token,
+                        payload,
+                        &job.limits,
+                        hmac_secret,
+                        cancelled,
+                    );
+                }
+            }
+            Ok(None) | Err(_) => break,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn execute_series_job(
     client: &WorkerClient,
+    mut runtime: Option<&mut WorkerRuntime>,
     job_id: i64,
     lease_token: &str,
     payload: &RunSeriesJobPayload,
@@ -758,9 +1138,19 @@ fn execute_series_job(
         let _ = client.fail_job(job_id, lease_token, WorkerFailCode::WorkerInternalError, true);
         return;
     };
-    let Ok(sandbox) = SandboxEngine::new(limits, cancelled.clone()) else {
-        let _ = client.fail_job(job_id, lease_token, WorkerFailCode::WorkerInternalError, true);
-        return;
+    let series_limits = effective_compile_limits(limits, true, compile_timeout_env_override());
+    let fp = engine_fingerprint(&series_limits);
+    let use_shared = runtime.as_ref().is_some_and(|rt| rt.engine_fp == fp);
+    let owned_sandbox = if use_shared {
+        None
+    } else {
+        match SandboxEngine::new(limits, cancelled.clone()) {
+            Ok(s) => Some(s),
+            Err(_) => {
+                let _ = client.fail_job(job_id, lease_token, WorkerFailCode::WorkerInternalError, true);
+                return;
+            }
+        }
     };
 
     eprintln!(
@@ -794,37 +1184,14 @@ fn execute_series_job(
             }
         }
     }
-    let series_limits = effective_compile_limits(limits, true, compile_timeout_env_override());
-    let cache = CwasmCache::from_env();
-    let fp = engine_fingerprint(&series_limits);
     for (bid, sha) in needed_bots {
         if cancelled.load(Ordering::Relaxed) {
             return;
         }
-        if let Some(cached_path) = cache.get(&sha, &fp, series_limits.cwasm_max_bytes) {
-            let t0 = Instant::now();
-            match sandbox.load_compiled_module(&cached_path) {
-                Ok(m) => {
-                    eprintln!(
-                        "Job #{} bot {} cwasm cache HIT (deserialize_ms={})",
-                        job_id,
-                        bid,
-                        t0.elapsed().as_millis()
-                    );
-                    modules.insert(bid, m);
-                    continue;
-                }
-                Err(e) => {
-                    eprintln!(
-                        "Job #{} bot {} cached cwasm failed to load ({}); invalidating and recompiling",
-                        job_id, bid, e
-                    );
-                    cache.invalidate(&sha, &fp);
-                }
-            }
-        }
-        let cwasm_path = match download_and_compile(
+        match load_or_compile_bot_module(
             client,
+            runtime.as_deref_mut(),
+            owned_sandbox.as_ref(),
             job_id,
             lease_token,
             bid,
@@ -833,30 +1200,14 @@ fn execute_series_job(
             &series_limits,
             &cancelled,
         ) {
-            Ok(p) => p,
+            Ok(m) => {
+                modules.insert(bid, m);
+            }
             Err((code, retryable, msg)) => {
                 if msg != "LEASE_LOST" {
                     eprintln!("Job #{} bot {} compile/fetch failed: {}", job_id, bid, msg);
                     let _ = client.fail_job(job_id, lease_token, code, retryable);
                 }
-                return;
-            }
-        };
-        match sandbox.load_compiled_module(&cwasm_path) {
-            Ok(m) => {
-                if cache.is_enabled() {
-                    if let Err(err) = cache.put_from_file(&sha, &fp, &cwasm_path) {
-                        eprintln!(
-                            "Job #{} bot {} warning: failed to populate cwasm cache: {}",
-                            job_id, bid, err
-                        );
-                    }
-                }
-                modules.insert(bid, m);
-            }
-            Err(e) => {
-                eprintln!("Job #{} load cwasm failed: {}", job_id, e);
-                let _ = client.fail_job(job_id, lease_token, WorkerFailCode::WorkerInternalError, false);
                 return;
             }
         }
@@ -869,6 +1220,9 @@ fn execute_series_job(
         }
         if payload.completed_game_indices.contains(&game.game_index) {
             continue;
+        }
+        if let Some(rt) = runtime.as_deref_mut() {
+            drain_pending_human_turns(client, rt, hmac_secret);
         }
         let Some(prt_a) = parse_stock_prt(&payload.seat_a.prt) else {
             let _ = client.fail_job(job_id, lease_token, WorkerFailCode::WorkerInternalError, false);
@@ -945,7 +1299,21 @@ fn execute_series_job(
                     bot_state: state_a.clone(),
                     view: view_a,
                 };
-                match execute_turn(&sandbox, mod_a, &req_a, hmac_secret, game.empire_of.a, limits, false) {
+                let active_sandbox: &SandboxEngine = if use_shared {
+                    &runtime.as_deref().expect("shared runtime").sandbox
+                } else {
+                    owned_sandbox.as_ref().expect("owned sandbox")
+                };
+                match execute_turn_with_cancel(
+                    active_sandbox,
+                    mod_a,
+                    &req_a,
+                    hmac_secret,
+                    game.empire_of.a,
+                    limits,
+                    false,
+                    &cancelled,
+                ) {
                     Ok(ok) => {
                         consec_a = 0;
                         state_a = ok.bot_state;
@@ -984,7 +1352,21 @@ fn execute_series_job(
                         bot_state: state_b.clone(),
                         view: view_b,
                     };
-                    match execute_turn(&sandbox, mod_b, &req_b, hmac_secret, game.empire_of.b, limits, false) {
+                    let active_sandbox: &SandboxEngine = if use_shared {
+                        &runtime.as_deref().expect("shared runtime").sandbox
+                    } else {
+                        owned_sandbox.as_ref().expect("owned sandbox")
+                    };
+                    match execute_turn_with_cancel(
+                        active_sandbox,
+                        mod_b,
+                        &req_b,
+                        hmac_secret,
+                        game.empire_of.b,
+                        limits,
+                        false,
+                        &cancelled,
+                    ) {
                         Ok(ok) => {
                             consec_b = 0;
                             state_b = ok.bot_state;
@@ -1137,6 +1519,59 @@ fn execute_series_job(
     }
 }
 
+pub fn run_job_with_runtime(
+    client: &WorkerClient,
+    runtime: &mut WorkerRuntime,
+    job: ClaimJobResponse,
+    hmac_secret: &[u8],
+) {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let _hb = HeartbeatGuard::start(
+        client.clone(),
+        job.job_id,
+        job.lease_token.clone(),
+        cancelled.clone(),
+    );
+    if job.kind == "validate_bot" {
+        if let Some(ref payload) = job.validate_bot {
+            execute_validate_job(
+                client,
+                job.job_id,
+                &job.lease_token,
+                payload,
+                &job.limits,
+                hmac_secret,
+                cancelled,
+            );
+        }
+    } else if job.kind == "human_turn" {
+        if let Some(ref payload) = job.human_turn {
+            execute_human_turn_job(
+                client,
+                runtime,
+                job.job_id,
+                &job.lease_token,
+                payload,
+                &job.limits,
+                hmac_secret,
+                cancelled,
+            );
+        }
+    } else if let Some(ref payload) = job.run_series {
+        execute_series_job(
+            client,
+            Some(runtime),
+            job.job_id,
+            &job.lease_token,
+            payload,
+            &job.limits,
+            hmac_secret,
+            cancelled,
+        );
+    }
+}
+
+#[allow(dead_code)]
 pub fn run_job(client: &WorkerClient, job: ClaimJobResponse, hmac_secret: &[u8]) {
     let cancelled = Arc::new(AtomicBool::new(false));
     let _hb = HeartbeatGuard::start(
@@ -1160,6 +1595,7 @@ pub fn run_job(client: &WorkerClient, job: ClaimJobResponse, hmac_secret: &[u8])
     } else if let Some(ref payload) = job.run_series {
         execute_series_job(
             client,
+            None,
             job.job_id,
             &job.lease_token,
             payload,

@@ -1523,6 +1523,12 @@ pub struct Empire {
     pub ai_difficulty: AiDifficulty,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai_cheese: Option<AiCheeseStrategy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_wasm_bot_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_wasm_lineage_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_wasm_bot_name: Option<String>,
     pub tech: TechLevels,
     pub research_field: TechField,
     pub research_pct: u8,
@@ -1927,6 +1933,10 @@ pub enum TurnEvent {
     MysteryTraderDeparted {
         trader_id: TraderId,
     },
+    WasmBotNotice {
+        empire_name: String,
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1995,6 +2005,8 @@ pub struct UniverseState {
     pub fleet_motion: BTreeMap<FleetId, FleetMotion>,
     #[serde(default = "default_true")]
     pub public_scores: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub wasm_bot_states: BTreeMap<EmpireId, String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

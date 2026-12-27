@@ -2548,7 +2548,7 @@
       ]
     },
     "TurnEvent": {
-      "description": "Externally-tagged Rust enum (53 variants; see crates/sim_core/src/state.rs TurnEvent). Serializes as a single-key object whose key is the variant name.",
+      "description": "Externally-tagged Rust enum (54 variants; see crates/sim_core/src/state.rs TurnEvent). Serializes as a single-key object whose key is the variant name.",
       "type": "object",
       "minProperties": 1,
       "maxProperties": 1,
@@ -2607,7 +2607,8 @@
           "WormholeCollapsed",
           "MysteryTraderArrived",
           "MysteryTraderTrade",
-          "MysteryTraderDeparted"
+          "MysteryTraderDeparted",
+          "WasmBotNotice"
         ]
       },
       "additionalProperties": {

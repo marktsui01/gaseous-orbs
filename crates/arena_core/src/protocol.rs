@@ -239,6 +239,42 @@ pub struct RunSeriesJobPayload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HumanTurnSeatRequest {
+    pub empire_id: EmpireId,
+    pub bot_id: i64,
+    pub bot_name: String,
+    pub wasm_sha256: String,
+    pub turn_request: BotTurnRequest,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HumanTurnJobPayload {
+    pub game_id: i64,
+    pub turn_id: i64,
+    pub year: u32,
+    pub seats: Vec<HumanTurnSeatRequest>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HumanTurnSeatResult {
+    pub empire_id: EmpireId,
+    pub bot_id: i64,
+    pub orders: EmpireOrders,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fault_code: Option<BotFaultCode>,
+    pub fuel_used: u64,
+    pub peak_memory_bytes: u64,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubmitHumanTurnRequest {
+    pub results: Vec<HumanTurnSeatResult>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClaimJobResponse {
     pub job_id: i64,
     pub kind: String,
@@ -248,6 +284,8 @@ pub struct ClaimJobResponse {
     pub limits: WorkerLimits,
     pub validate_bot: Option<ValidateBotJobPayload>,
     pub run_series: Option<RunSeriesJobPayload>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub human_turn: Option<HumanTurnJobPayload>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

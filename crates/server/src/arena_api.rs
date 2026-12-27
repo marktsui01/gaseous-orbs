@@ -1,11 +1,12 @@
 use crate::api::{
-    build_spectator_state_response, parse_pov_empire, AppState, CampaignWarTotals, HistoryResponse,
-    ScoreEmpireInfo, ScoreHistoryResponse, ScoreTurnPoint, TurnReplaysResponse, TurningPointBattle,
-    VictoryState,
+    build_spectator_state_response, parse_pov_empire, resolve_game_turn_with_bot_orders, AppState,
+    CampaignWarTotals, HistoryResponse, ScoreEmpireInfo, ScoreHistoryResponse, ScoreTurnPoint,
+    TurnReplaysResponse, TurningPointBattle, VictoryState,
 };
 use crate::arena_db::{
     ArenaBotRow, ArenaCheckpoint, ArenaDb, ArenaGameRow, ArenaLineageEntry, ArenaSeriesSummaryRow,
-    NewSeriesGameSeed, NewSeriesSpec, WasmUploadParams, WorkerDbError,
+    HumanTurnEnvelope, NewSeriesGameSeed, NewSeriesSpec, PlayableWasmBotRow, WasmUploadParams,
+    WorkerDbError,
 };
 use crate::auth::{extract_bearer_token, hash_token, UserInfo};
 use crate::db::{DbError, SeatInfo, StoredGame, TimelineState, TurnBattleSiteMeta, TurnBattleSummary, TurnNodeMeta};
@@ -18,9 +19,9 @@ use arena_core::{
     summarize_arena_replays, tier_pair_specs, validate_bot_state, validate_orders_strings,
     validate_single_line_str, ArenaBattleSiteSummary, ArenaScorePoint, ArenaTurnBattleSummary,
     ArenaTurnRecord, BotCategory, BotTurnRequest, FailJobRequest, GameResultSummary, GauntletTier,
-    HeartbeatResponse, SeatSpawnSpec, SubmitGameResultRequest, SubmitValidationRequest,
-    ARENA_PROTOCOL_VERSION, DEFAULT_MAX_ARENA_TURNS, DEFAULT_TIME_BUDGET_MS,
-    MAX_WASM_ARTIFACT_BYTES, WASM_MAGIC_V1, ZSTD_FRAME_MAGIC,
+    HeartbeatResponse, SeatSpawnSpec, SubmitGameResultRequest, SubmitHumanTurnRequest,
+    SubmitValidationRequest, ARENA_PROTOCOL_VERSION, DEFAULT_MAX_ARENA_TURNS,
+    DEFAULT_TIME_BUDGET_MS, MAX_WASM_ARTIFACT_BYTES, WASM_MAGIC_V1, ZSTD_FRAME_MAGIC,
 };
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
@@ -39,11 +40,16 @@ use sim_core::visibility::build_player_view;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 
 const MAX_BOT_NAME_CHARS: usize = 32;
 const MAX_IDEMPOTENCY_KEY_CHARS: usize = 64;
 const MAX_ACTIVE_RUNS_IN_RAM: usize = 6;
+const DEFAULT_MAX_DAILY_HUMAN_TURNS: i64 = 2000;
+const INTERACTIVE_WAKE_DEBOUNCE_SECS: u64 = 5;
+const WORKER_LIVE_WINDOW_SECS: u64 = 25;
+const MAX_CLAIM_WAIT_SECS: u64 = 25;
+const MAX_WORKER_HUMAN_TURN_BODY_BYTES: usize = 4 * 1024 * 1024;
 const IDLE_EVICT_SECS: u64 = 10 * 60;
 const RATE_BURST_TOKENS: f64 = 20.0;
 const RATE_REFILL_PER_SEC: f64 = 10.0;
@@ -444,10 +450,14 @@ pub struct ArenaRunManager {
     pub worker_secret: Option<String>,
     pub max_wasm_storage_bytes: u64,
     pub max_daily_worker_jobs: i64,
+    pub max_daily_human_turns: i64,
     fly_wake: Option<FlyWakeConfig>,
     fly_agent: Option<ureq::Agent>,
     wake_state: Arc<Mutex<WakeState>>,
     last_lease_sweep: Mutex<Option<Instant>>,
+    job_notify: Arc<Notify>,
+    human_turn_waiters: Mutex<HashMap<(i64, i64), Weak<Notify>>>,
+    last_worker_seen: Mutex<Option<Instant>>,
 }
 
 impl ArenaRunManager {
@@ -538,6 +548,11 @@ impl ArenaRunManager {
                 .timeout(Duration::from_secs(FLY_WAKE_TIMEOUT_SECS))
                 .build()
         });
+        let max_daily_human_turns = std::env::var("ARENA_MAX_DAILY_HUMAN_TURNS")
+            .ok()
+            .and_then(|s| s.parse::<i64>().ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(DEFAULT_MAX_DAILY_HUMAN_TURNS);
         Self {
             db,
             active_runs: Mutex::new(HashMap::new()),
@@ -550,11 +565,63 @@ impl ArenaRunManager {
             worker_secret: cfg.worker_secret.filter(|s| !s.trim().is_empty()),
             max_wasm_storage_bytes: cfg.max_wasm_storage_bytes,
             max_daily_worker_jobs: cfg.max_daily_worker_jobs,
+            max_daily_human_turns,
             fly_wake,
             fly_agent,
             wake_state: Arc::new(Mutex::new(WakeState::default())),
             last_lease_sweep: Mutex::new(None),
+            job_notify: Arc::new(Notify::new()),
+            human_turn_waiters: Mutex::new(HashMap::new()),
+            last_worker_seen: Mutex::new(None),
         }
+    }
+
+    pub fn is_worker_enabled(&self) -> bool {
+        self.worker_secret.is_some()
+    }
+
+    pub fn notify_job_available(&self) {
+        self.job_notify.notify_waiters();
+    }
+
+    pub fn mark_worker_seen(&self) {
+        let mut last = self.last_worker_seen.lock().unwrap_or_else(|e| e.into_inner());
+        *last = Some(Instant::now());
+    }
+
+    pub fn human_turn_waiter(&self, game_id: i64, turn_id: i64) -> Arc<Notify> {
+        let mut map = self.human_turn_waiters.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = map.get(&(game_id, turn_id)).and_then(|w| w.upgrade()) {
+            return existing;
+        }
+        map.retain(|_, v| v.strong_count() > 0);
+        let notify = Arc::new(Notify::new());
+        map.insert((game_id, turn_id), Arc::downgrade(&notify));
+        notify
+    }
+
+    pub fn notify_human_turn_done(&self, game_id: i64, turn_id: i64) {
+        let waiter = {
+            let mut map = self.human_turn_waiters.lock().unwrap_or_else(|e| e.into_inner());
+            map.remove(&(game_id, turn_id)).and_then(|w| w.upgrade())
+        };
+        if let Some(w) = waiter {
+            w.notify_waiters();
+        }
+    }
+
+    /// Wakes the worker immediately for an interactive human-vs-WASM turn unless it was recently active.
+    pub fn maybe_wake_worker_interactive(&self) {
+        self.notify_job_available();
+        let live = self
+            .last_worker_seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(WORKER_LIVE_WINDOW_SECS));
+        if live {
+            return;
+        }
+        self.maybe_wake_worker_with_debounce(INTERACTIVE_WAKE_DEBOUNCE_SECS);
     }
 
     /// Sweeps expired worker leases and wakes the worker if any `pending` jobs exist.
@@ -612,6 +679,16 @@ impl ArenaRunManager {
 
     /// Best-effort debounced Fly Machines wake call (30 s after success, 5 s backoff after failure).
     pub fn maybe_wake_worker(&self) {
+        self.notify_job_available();
+        let debounce = self
+            .fly_wake
+            .as_ref()
+            .map(|c| c.debounce_secs)
+            .unwrap_or(30);
+        self.maybe_wake_worker_with_debounce(debounce);
+    }
+
+    fn maybe_wake_worker_with_debounce(&self, debounce_secs: u64) {
         let (Some(cfg), Some(agent)) = (self.fly_wake.as_ref(), self.fly_agent.as_ref()) else {
             return;
         };
@@ -622,7 +699,7 @@ impl ArenaRunManager {
                 return;
             }
             if let Some(prev) = st.last_success {
-                if now.duration_since(prev) < Duration::from_secs(cfg.debounce_secs) {
+                if now.duration_since(prev) < Duration::from_secs(debounce_secs) {
                     return;
                 }
             }
@@ -1240,6 +1317,7 @@ pub fn arena_router() -> Router<AppState> {
         )
         .route("/api/arena/v1/bots/:bot_id/retire", post(retire_bot))
         .route("/api/arena/v1/leaderboard", get(get_leaderboard))
+        .route("/api/arena/v1/playable-bots", get(get_playable_bots))
         .route("/api/arena/v1/runs", post(start_run))
         .route("/api/arena/v1/runs/:series_id/turn", get(get_active_turn))
         .route(
@@ -1289,6 +1367,11 @@ pub fn arena_router() -> Router<AppState> {
         .route(
             "/api/arena/internal/v1/jobs/:job_id/complete",
             post(worker_complete_job),
+        )
+        .route(
+            "/api/arena/internal/v1/jobs/:job_id/human-turn",
+            post(worker_submit_human_turn)
+                .layer(DefaultBodyLimit::max(MAX_WORKER_HUMAN_TURN_BODY_BYTES)),
         )
         .route(
             "/api/arena/internal/v1/jobs/:job_id/fail",
@@ -3300,29 +3383,81 @@ async fn get_arena_game_score_history(
 // Stage 2 Internal Worker API (`/api/arena/internal/v1/*`)
 // -----------------------------------------------------------------------------
 
+#[derive(Serialize)]
+struct PlayableBotsResponse {
+    worker_enabled: bool,
+    bots: Vec<PlayableWasmBotRow>,
+}
+
+async fn get_playable_bots(
+    State(state): State<AppState>,
+) -> Result<Json<PlayableBotsResponse>, ArenaApiError> {
+    let bots = state
+        .arena
+        .db
+        .list_playable_wasm_bots()
+        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
+    Ok(Json(PlayableBotsResponse {
+        worker_enabled: state.arena.is_worker_enabled(),
+        bots,
+    }))
+}
+
+#[derive(Deserialize, Default)]
+struct ClaimJobQuery {
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    wait_secs: Option<u64>,
+}
+
 async fn worker_claim_job(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<ClaimJobQuery>,
 ) -> Result<Response, ArenaApiError> {
     let worker_id = require_worker_auth(&state, &headers)?;
-    let job = state
-        .arena
-        .db
-        .claim_next_job(&worker_id)
-        .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
-    match job {
-        Some(payload) => {
+    state.arena.mark_worker_seen();
+    let kind_filter = query
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let wait_secs = query.wait_secs.unwrap_or(0).min(MAX_CLAIM_WAIT_SECS);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(wait_secs);
+    loop {
+        let notified = state.arena.job_notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let job = state
+            .arena
+            .db
+            .claim_next_job(&worker_id, kind_filter.as_deref())
+            .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", e))?;
+        if let Some(payload) = job {
+            state.arena.mark_worker_seen();
             eprintln!(
                 "Arena worker '{}' claimed job #{} (kind={}, attempt={})",
                 worker_id, payload.job_id, payload.kind, payload.attempt
             );
-            Ok((StatusCode::OK, Json(payload)).into_response())
+            return Ok((StatusCode::OK, Json(payload)).into_response());
         }
-        None => {
-            eprintln!("Arena worker '{}' polled jobs/claim: queue empty (204)", worker_id);
-            Ok(StatusCode::NO_CONTENT.into_response())
+        let now = tokio::time::Instant::now();
+        if wait_secs == 0 || now >= deadline {
+            break;
+        }
+        tokio::select! {
+            _ = &mut notified => {
+                state.arena.mark_worker_seen();
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                break;
+            }
         }
     }
+    state.arena.mark_worker_seen();
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn worker_heartbeat(
@@ -3332,6 +3467,7 @@ async fn worker_heartbeat(
 ) -> Result<Json<HeartbeatResponse>, ArenaApiError> {
     let _worker_id = require_worker_auth(&state, &headers)?;
     let lease_token = require_lease_token(&headers)?;
+    state.arena.mark_worker_seen();
     let lease_secs = state
         .arena
         .db
@@ -3555,6 +3691,188 @@ async fn worker_complete_job(
 }
 
 #[derive(Serialize)]
+struct SubmitHumanTurnResponse {
+    resolved: bool,
+}
+
+async fn worker_submit_human_turn(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(job_id): Path<i64>,
+    body: Body,
+) -> Result<Json<SubmitHumanTurnResponse>, ArenaApiError> {
+    let worker_id = require_worker_auth(&state, &headers)?;
+    let lease_token = require_lease_token(&headers)?;
+    require_json_content_type(&headers)?;
+    state.arena.mark_worker_seen();
+    let bytes = read_body_bounded(
+        &headers,
+        body,
+        MAX_WORKER_HUMAN_TURN_BODY_BYTES,
+        "Human turn result body",
+    )
+    .await?;
+    let req: SubmitHumanTurnRequest = serde_json::from_slice(&bytes).map_err(|e| {
+        ArenaApiError::new(
+            StatusCode::BAD_REQUEST,
+            "VALIDATION",
+            format!("Invalid human turn JSON payload: {}", e),
+        )
+    })?;
+    drop(bytes);
+
+    let env: HumanTurnEnvelope = {
+        let db = state.arena.db.clone();
+        let tok = lease_token.clone();
+        tokio::task::spawn_blocking(move || db.load_leased_human_turn_envelope(job_id, &tok))
+            .await
+            .map_err(|e| {
+                ArenaApiError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "INTERNAL",
+                    format!("Worker join: {}", e),
+                )
+            })?
+            .map_err(ArenaApiError::from_worker_db_err)?
+    };
+
+    let game_id = env.worker.game_id;
+    let expected_turn_id = env.worker.turn_id;
+    let game_guard = state.lock_game(game_id).await;
+
+    let db = state.db.clone();
+    let arena_db = state.arena.db.clone();
+    let tok = lease_token.clone();
+    let resolved = tokio::task::spawn_blocking(move || -> Result<bool, ArenaApiError> {
+        // Held until this work ends, even if the worker disconnects part-way through.
+        let _game_guard = game_guard;
+        let Some(stored) = db.load_game(game_id, env.viewer_user_id)? else {
+            arena_db
+                .complete_human_turn_job(job_id, &tok)
+                .map_err(ArenaApiError::from_worker_db_err)?;
+            return Ok(false);
+        };
+        if stored.timeline.current_turn_id != expected_turn_id {
+            arena_db
+                .complete_human_turn_job(job_id, &tok)
+                .map_err(ArenaApiError::from_worker_db_err)?;
+            return Ok(false);
+        }
+
+        let mut precomputed_orders: BTreeMap<EmpireId, EmpireOrders> = BTreeMap::new();
+        let mut updated_bot_states: BTreeMap<EmpireId, Option<String>> = BTreeMap::new();
+        let mut seat_meta_updates: Vec<(EmpireId, Option<i64>, Option<String>)> = Vec::new();
+        let mut notices: Vec<(String, String)> = env.notices.clone();
+
+        for s in &env.worker.seats {
+            seat_meta_updates.push((s.empire_id, Some(s.bot_id), Some(s.bot_name.clone())));
+        }
+        for &fb_eid in &env.fallback_empires {
+            seat_meta_updates.push((fb_eid, None, None));
+        }
+
+        let mut res_by_eid: HashMap<EmpireId, _> = req
+            .results
+            .into_iter()
+            .map(|r| (r.empire_id, r))
+            .collect();
+
+        for seat_req in &env.worker.seats {
+            let eid = seat_req.empire_id;
+            let emp_label = stored
+                .universe
+                .empires
+                .get(&eid)
+                .map(|e| e.name.clone())
+                .unwrap_or_else(|| seat_req.bot_name.clone());
+            let Some(sr) = res_by_eid.remove(&eid) else {
+                precomputed_orders.insert(eid, EmpireOrders::default());
+                notices.push((
+                    emp_label,
+                    "WASM bot returned no result for this turn; skipped orders.".to_string(),
+                ));
+                continue;
+            };
+            if let Some(fc) = sr.fault_code {
+                precomputed_orders.insert(eid, EmpireOrders::default());
+                notices.push((
+                    emp_label,
+                    format!("WASM bot faulted ({:?}); skipped orders and preserved prior state.", fc),
+                ));
+                continue;
+            }
+            if validate_orders_strings(&sr.orders).is_err() {
+                precomputed_orders.insert(eid, EmpireOrders::default());
+                notices.push((
+                    emp_label,
+                    "WASM bot returned invalid orders; skipped orders and preserved prior state."
+                        .to_string(),
+                ));
+                continue;
+            }
+            let design_bad = stored.universe.empires.get(&eid).is_some_and(|emp| {
+                sr.orders
+                    .new_designs
+                    .iter()
+                    .any(|nd| sim_core::rules::validate_design_strict_for_empire(nd, emp).is_err())
+            });
+            if design_bad {
+                precomputed_orders.insert(eid, EmpireOrders::default());
+                notices.push((
+                    emp_label,
+                    "WASM bot returned an invalid ship design; skipped orders and preserved prior state.".to_string(),
+                ));
+                continue;
+            }
+            if validate_bot_state(&sr.bot_state).is_err() {
+                precomputed_orders.insert(eid, EmpireOrders::default());
+                notices.push((
+                    emp_label,
+                    "WASM bot returned invalid bot_state; skipped orders and preserved prior state.".to_string(),
+                ));
+                continue;
+            }
+            precomputed_orders.insert(eid, sr.orders);
+            updated_bot_states.insert(eid, sr.bot_state);
+        }
+
+        resolve_game_turn_with_bot_orders(
+            &db,
+            game_id,
+            env.viewer_user_id,
+            stored,
+            None,
+            env.branch_name.as_deref(),
+            &precomputed_orders,
+            &updated_bot_states,
+            &seat_meta_updates,
+            &notices,
+        )
+        .map_err(|e| ArenaApiError::new(e.0, "TURN_ERROR", e.1))?;
+
+        arena_db
+            .complete_human_turn_job(job_id, &tok)
+            .map_err(ArenaApiError::from_worker_db_err)?;
+        Ok(true)
+    })
+    .await
+    .map_err(|e| {
+        ArenaApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL",
+            format!("Worker join: {}", e),
+        )
+    })??;
+
+    state.arena.notify_human_turn_done(game_id, expected_turn_id);
+    eprintln!(
+        "Arena worker '{}' submitted human_turn job #{} (game={}, turn={}, resolved={})",
+        worker_id, job_id, game_id, expected_turn_id, resolved
+    );
+    Ok(Json(SubmitHumanTurnResponse { resolved }))
+}
+
+#[derive(Serialize)]
 struct FailJobResponse {
     status: String,
 }
@@ -3580,12 +3898,21 @@ async fn worker_fail_job(
     let code = req.code;
     let retryable = req.retryable;
     let db = state.arena.db.clone();
-    let status = tokio::task::spawn_blocking(move || {
-        db.fail_worker_job(job_id, &lease_token, code, retryable)
+    let (status, ht_target) = tokio::task::spawn_blocking(move || -> Result<_, WorkerDbError> {
+        let target = db.lookup_human_turn_target(job_id);
+        let st = db.fail_worker_job(job_id, &lease_token, code, retryable)?;
+        Ok((st, target))
     })
     .await
     .map_err(|e| ArenaApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", format!("Worker join: {}", e)))?
     .map_err(ArenaApiError::from_worker_db_err)?;
+    if status == "failed" {
+        if let Some((gid, tid)) = ht_target {
+            state.arena.notify_human_turn_done(gid, tid);
+        }
+    } else if status == "pending" {
+        state.arena.notify_job_available();
+    }
     eprintln!(
         "Arena worker '{}' failed job #{} (code={:?}, retryable={} -> {})",
         worker_id, job_id, code, retryable, status

@@ -6942,6 +6942,9 @@ mod tests {
             },
             ai_difficulty: Default::default(),
             ai_cheese: None,
+            ai_wasm_bot_id: None,
+            ai_wasm_lineage_id: None,
+            ai_wasm_bot_name: None,
             tech: TechLevels::new(1, 0, 0, 17, 0, 0),
             designs: vec![
                 bare_fort.clone(),
