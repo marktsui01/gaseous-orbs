@@ -2,11 +2,13 @@
 
 pub mod ai;
 pub mod ai_common;
+pub mod ai_freight;
 pub mod ai_profile;
 pub mod ai_t1;
 pub mod ai_t2;
 pub mod ai_t3;
 pub mod ai_t4;
+pub mod ai_yards;
 pub mod ar_vcr;
 
 pub use ai::{

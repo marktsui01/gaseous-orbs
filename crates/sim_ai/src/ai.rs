@@ -1623,7 +1623,7 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
     let bomber_design_id = didx.best_bomber_id();
 
     // 3. T1 Auto* Colony Queues + MineralAlchemy + Dynamic Ship Scaling
-    ai_t1::plan_colonies_t1_with_index(
+    crate::ai_yards::plan_yard_queues(
         view,
         profile,
         &didx,
@@ -2326,7 +2326,7 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
                     micro_left = micro_left.saturating_sub(1);
                     continue;
                 }
-                if ai_t1::try_breeder_or_germ_freight_t1(
+                if crate::ai_freight::plan_freighter(
                     f,
                     view,
                     profile,

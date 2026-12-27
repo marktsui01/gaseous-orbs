@@ -55,7 +55,9 @@ gaseous-orbs/
 │   │       ├── ai.rs           # Top-level non-cheating AI planner & fleet role classifier
 │   │       ├── ai_common.rs    # Shared fleet/design indexing & economy helpers
 │   │       ├── ai_profile.rs   # AiDifficulty (Passive..Expert), AiArchetype & tuning overrides
-│   │       ├── ai_t1.rs        # Economy queues, research tax, colonization & freight
+│   │       ├── ai_t1.rs        # Research tax, colonization, fleet inventory & fuel-safe routing
+│   │       ├── ai_yards.rs     # What each planet builds this turn
+│   │       ├── ai_freight.rs   # Colonist ferrying & mineral hauling
 │   │       ├── ai_t2.rs        # Research field selector & dynamic counter-designing
 │   │       ├── ai_t3.rs        # PRT signature mechanics (stargates, packets, mines, AR)
 │   │       ├── ai_t4.rs        # Threat intel, scrambles, hub merging & strike dispatch
@@ -131,7 +133,7 @@ Every buildable item costs `Cost { resources, minerals: { ironium, boranium, ger
   - Weapons fire in descending Initiative order (ties broken via seeded `ChaCha8Rng`): beams hit shields first (`100%` hit rate, up to `10%` range falloff, sappers drain shields only, gatlings sweep all in-range enemies); torpedoes/missiles roll diminishing-returns accuracy from `(base_accuracy, computer_bonus - jammer)` (clamped `5%..99%`; misses deal `1/8` splash damage to shields) and split `50%` shield / `50%` armor per hit (`1` ship kill max per missile; once shields drop, standard torpedoes deal `100%` to armor while Capital Missiles deal `2×` damage).
 
 ### 5.4 Non-Cheating Tiered AI
-`crates/sim_ai` (`ai.rs` + `ai_t1..t4.rs`) consumes strictly `PlayerView` across `Passive`, `Easy`, `Standard`, `Hard`, and `Expert` (plus frozen `sim_core::ai_legacy` and 4 single-strategy sparring bots).
+`crates/sim_ai` (`ai.rs`, `ai_t1..t4.rs`, `ai_yards.rs`, `ai_freight.rs`) consumes strictly `PlayerView` across `Passive`, `Easy`, `Standard`, `Hard`, and `Expert` (plus frozen `sim_core::ai_legacy` and 4 single-strategy sparring bots).
 
 ---
 
