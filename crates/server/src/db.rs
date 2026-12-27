@@ -1347,7 +1347,9 @@ impl Db {
         seats: &[NewLobbySeat],
     ) -> Result<LobbyState, DbError> {
         if !(2..=16).contains(&seats.len()) {
-            return Err(DbError::BadRequest("Multiplayer lobby requires 2 to 16 seats".to_string()));
+            return Err(DbError::BadRequest(
+                "Multiplayer lobby requires 2 to 16 seats".to_string(),
+            ));
         }
         let cfg_json =
             serde_json::to_string(config).map_err(|e| format!("Serialize lobby config: {}", e))?;
@@ -1433,10 +1435,14 @@ impl Db {
             .optional()
             .map_err(|e| format!("Lookup invite code error: {}", e))?;
         let Some((game_id, mode, status)) = found else {
-            return Err(DbError::NotFound("No multiplayer lobby matches that invite code".to_string()));
+            return Err(DbError::NotFound(
+                "No multiplayer lobby matches that invite code".to_string(),
+            ));
         };
         if mode != "multi" {
-            return Err(DbError::BadRequest("Game is not a multiplayer lobby".to_string()));
+            return Err(DbError::BadRequest(
+                "Game is not a multiplayer lobby".to_string(),
+            ));
         }
 
         let already_seated: Option<i64> = tx
@@ -1459,7 +1465,9 @@ impl Db {
         }
 
         if status != "lobby" {
-            return Err(DbError::BadRequest("That multiplayer game has already started".to_string()));
+            return Err(DbError::BadRequest(
+                "That multiplayer game has already started".to_string(),
+            ));
         }
 
         let open_seat: Option<i64> = tx
@@ -1473,7 +1481,9 @@ impl Db {
             .optional()
             .map_err(|e| format!("Find open seat error: {}", e))?;
         let Some(open_eid) = open_seat else {
-            return Err(DbError::BadRequest("Multiplayer lobby has no open human seats".to_string()));
+            return Err(DbError::BadRequest(
+                "Multiplayer lobby has no open human seats".to_string(),
+            ));
         };
 
         tx.execute(
@@ -1545,7 +1555,9 @@ impl Db {
             return Ok(None);
         };
         if mode != "multi" || status != "lobby" {
-            return Err(DbError::BadRequest("Lobby can only be edited before the game starts".to_string()));
+            return Err(DbError::BadRequest(
+                "Lobby can only be edited before the game starts".to_string(),
+            ));
         }
         let is_host = owner_user_id == viewer_user_id;
 
@@ -1580,11 +1592,15 @@ impl Db {
                 race,
             } => {
                 if !is_host {
-                    return Err(DbError::Forbidden("Forbidden: only host can add seats".to_string()));
+                    return Err(DbError::Forbidden(
+                        "Forbidden: only host can add seats".to_string(),
+                    ));
                 }
                 let seats = load_seats_for_game(&tx, game_id, None)?;
                 if seats.len() >= 16 {
-                    return Err(DbError::BadRequest("Maximum of 16 seats reached".to_string()));
+                    return Err(DbError::BadRequest(
+                        "Maximum of 16 seats reached".to_string(),
+                    ));
                 }
                 let new_eid = (seats.len() + 1) as EmpireId;
                 let assigned_team = if let Some(tid) = team_id {
@@ -1631,27 +1647,37 @@ impl Db {
             }
             LobbySeatAction::RemoveSeat { empire_id } => {
                 if !is_host {
-                    return Err(DbError::Forbidden("Forbidden: only host can remove seats".to_string()));
+                    return Err(DbError::Forbidden(
+                        "Forbidden: only host can remove seats".to_string(),
+                    ));
                 }
                 if empire_id == 1 {
-                    return Err(DbError::BadRequest("Cannot remove the host seat".to_string()));
+                    return Err(DbError::BadRequest(
+                        "Cannot remove the host seat".to_string(),
+                    ));
                 }
                 let seats = load_seats_for_game(&tx, game_id, None)?;
                 if seats.len() <= 2 {
-                    return Err(DbError::BadRequest("Custom game requires at least 2 seats".to_string()));
+                    return Err(DbError::BadRequest(
+                        "Custom game requires at least 2 seats".to_string(),
+                    ));
                 }
                 let Some(target) = seats.iter().find(|s| s.empire_id == empire_id) else {
                     return Err(DbError::NotFound(format!("Seat #{} not found", empire_id)));
                 };
                 if target.user_id.is_some() {
-                    return Err(DbError::BadRequest("Kick the seated player before removing this seat".to_string()));
+                    return Err(DbError::BadRequest(
+                        "Kick the seated player before removing this seat".to_string(),
+                    ));
                 }
                 let remaining_humans = seats
                     .iter()
                     .filter(|s| s.empire_id != empire_id && s.is_human)
                     .count();
                 if remaining_humans < 1 {
-                    return Err(DbError::BadRequest("Custom game requires at least 1 human seat".to_string()));
+                    return Err(DbError::BadRequest(
+                        "Custom game requires at least 1 human seat".to_string(),
+                    ));
                 }
                 tx.execute(
                     "DELETE FROM game_players WHERE game_id = ?1 AND empire_id = ?2",
@@ -1687,7 +1713,9 @@ impl Db {
                 kick,
             } => {
                 if !is_host {
-                    return Err(DbError::Forbidden("Forbidden: only host can configure other seats".to_string()));
+                    return Err(DbError::Forbidden(
+                        "Forbidden: only host can configure other seats".to_string(),
+                    ));
                 }
                 let seats = load_seats_for_game(&tx, game_id, None)?;
                 let Some(target) = seats.iter().find(|s| s.empire_id == empire_id).cloned() else {
@@ -1706,10 +1734,14 @@ impl Db {
                 }
                 let next_is_human = is_human.unwrap_or(target.is_human);
                 if empire_id == 1 && !next_is_human {
-                    return Err(DbError::BadRequest("Host seat must remain human".to_string()));
+                    return Err(DbError::BadRequest(
+                        "Host seat must remain human".to_string(),
+                    ));
                 }
                 if !next_is_human && !kick && target.user_id.is_some() {
-                    return Err(DbError::BadRequest("Kick the seated player before converting seat to AI".to_string()));
+                    return Err(DbError::BadRequest(
+                        "Kick the seated player before converting seat to AI".to_string(),
+                    ));
                 }
                 if target.is_human && !next_is_human {
                     let rem_humans = seats
@@ -1717,7 +1749,9 @@ impl Db {
                         .filter(|s| s.empire_id != empire_id && s.is_human)
                         .count();
                     if rem_humans < 1 {
-                        return Err(DbError::BadRequest("Custom game requires at least 1 human seat".to_string()));
+                        return Err(DbError::BadRequest(
+                            "Custom game requires at least 1 human seat".to_string(),
+                        ));
                     }
                 }
                 let next_diff = ai_difficulty.unwrap_or(target.ai_difficulty);
@@ -1804,10 +1838,14 @@ impl Db {
             return Ok(None);
         };
         if owner_user_id != viewer_user_id {
-            return Err(DbError::Forbidden("Forbidden: only host can edit sector settings".to_string()));
+            return Err(DbError::Forbidden(
+                "Forbidden: only host can edit sector settings".to_string(),
+            ));
         }
         if mode != "multi" || status != "lobby" {
-            return Err(DbError::BadRequest("Lobby can only be edited before the game starts".to_string()));
+            return Err(DbError::BadRequest(
+                "Lobby can only be edited before the game starts".to_string(),
+            ));
         }
 
         tx.execute(
@@ -1857,10 +1895,14 @@ impl Db {
             return Ok(false);
         };
         if mode != "multi" || status != "lobby" {
-            return Err(DbError::BadRequest("Cannot leave a game that has already started".to_string()));
+            return Err(DbError::BadRequest(
+                "Cannot leave a game that has already started".to_string(),
+            ));
         }
         if owner_user_id == user_id {
-            return Err(DbError::BadRequest("Cannot leave a lobby you host; delete it instead".to_string()));
+            return Err(DbError::BadRequest(
+                "Cannot leave a lobby you host; delete it instead".to_string(),
+            ));
         }
 
         let changed = tx
@@ -1911,10 +1953,14 @@ impl Db {
             return Ok(None);
         };
         if game_owner != owner_user_id {
-            return Err(DbError::Forbidden("Forbidden: only host can regenerate invite code".to_string()));
+            return Err(DbError::Forbidden(
+                "Forbidden: only host can regenerate invite code".to_string(),
+            ));
         }
         if mode != "multi" || status != "lobby" {
-            return Err(DbError::BadRequest("Lobby can only be edited before the game starts".to_string()));
+            return Err(DbError::BadRequest(
+                "Lobby can only be edited before the game starts".to_string(),
+            ));
         }
 
         tx.execute(
@@ -1961,7 +2007,10 @@ impl Db {
             .optional()
             .map_err(|e| format!("Start lobby lookup error: {}", e))?;
         let Some(st) = status else {
-            return Err(DbError::NotFound(format!("Lobby {} not found or forbidden", game_id)));
+            return Err(DbError::NotFound(format!(
+                "Lobby {} not found or forbidden",
+                game_id
+            )));
         };
         if st != "lobby" {
             return Err(DbError::BadRequest("Lobby has already started".to_string()));
@@ -1985,13 +2034,19 @@ impl Db {
         let seats_now = load_seats_for_game(&tx, game_id, None)?;
         let human_seats_now: Vec<&SeatInfo> = seats_now.iter().filter(|s| s.is_human).collect();
         if human_seats_now.is_empty() {
-            return Err(DbError::BadRequest("Custom game requires at least 1 human seat".to_string()));
+            return Err(DbError::BadRequest(
+                "Custom game requires at least 1 human seat".to_string(),
+            ));
         }
         if human_seats_now.iter().any(|s| s.user_id.is_none()) {
-            return Err(DbError::BadRequest("All human seats must be filled before starting".to_string()));
+            return Err(DbError::BadRequest(
+                "All human seats must be filled before starting".to_string(),
+            ));
         }
         if human_seats_now.iter().any(|s| s.empire_id != 1 && !s.ready) {
-            return Err(DbError::BadRequest("All joined players must be Ready before starting".to_string()));
+            return Err(DbError::BadRequest(
+                "All joined players must be Ready before starting".to_string(),
+            ));
         }
         let human_eids: Vec<EmpireId> = human_seats_now.into_iter().map(|s| s.empire_id).collect();
         let final_mode = if human_eids.len() >= 2 {
@@ -2131,6 +2186,8 @@ impl Db {
             None => EmpireOrders::default(),
         };
 
+        // Parsing a large game takes far longer than the queries; do not hold up other requests.
+        drop(conn);
         let universe: UniverseState = serde_json::from_str(&universe_json)
             .map_err(|e| format!("Deserialize universe: {}", e))?;
 
@@ -2398,11 +2455,15 @@ impl Db {
 
             if let Some(raw) = branch_name_override {
                 if raw.chars().any(|c| c.is_control()) {
-                    return Err(DbError::BadRequest("Branch name must not contain newlines or control characters".to_string()));
+                    return Err(DbError::BadRequest(
+                        "Branch name must not contain newlines or control characters".to_string(),
+                    ));
                 }
                 let trimmed = raw.trim();
                 if !trimmed.is_empty() && trimmed.chars().count() > 48 {
-                    return Err(DbError::BadRequest("Branch name must be 1..48 characters".to_string()));
+                    return Err(DbError::BadRequest(
+                        "Branch name must be 1..48 characters".to_string(),
+                    ));
                 }
             }
 
@@ -2998,7 +3059,9 @@ impl Db {
             return Ok(None);
         };
         if mode == "multi" {
-            return Err(DbError::Forbidden("Timeline checkout is disabled in multiplayer games".to_string()));
+            return Err(DbError::Forbidden(
+                "Timeline checkout is disabled in multiplayer games".to_string(),
+            ));
         }
         if status == "lobby" {
             return Err(DbError::Conflict("Game is still in lobby".to_string()));
@@ -3103,7 +3166,9 @@ impl Db {
         new_name: &str,
     ) -> Result<Option<usize>, DbError> {
         if old_name.chars().any(|c| c.is_control()) || new_name.chars().any(|c| c.is_control()) {
-            return Err(DbError::BadRequest("Branch name must not contain newlines or control characters".to_string()));
+            return Err(DbError::BadRequest(
+                "Branch name must not contain newlines or control characters".to_string(),
+            ));
         }
         let old_trimmed = old_name.trim();
         let new_trimmed = new_name.trim();
@@ -3112,7 +3177,9 @@ impl Db {
             || old_trimmed.chars().count() > 48
             || new_trimmed.chars().count() > 48
         {
-            return Err(DbError::BadRequest("Branch name must be 1..48 characters".to_string()));
+            return Err(DbError::BadRequest(
+                "Branch name must be 1..48 characters".to_string(),
+            ));
         }
         let conn = self
             .conn
@@ -3133,10 +3200,14 @@ impl Db {
             return Ok(None);
         };
         if owner_user_id != viewer_user_id {
-            return Err(DbError::Forbidden("Forbidden: only the host can rename branches".to_string()));
+            return Err(DbError::Forbidden(
+                "Forbidden: only the host can rename branches".to_string(),
+            ));
         }
         if mode == "multi" {
-            return Err(DbError::Forbidden("Timeline branching is disabled in multiplayer games".to_string()));
+            return Err(DbError::Forbidden(
+                "Timeline branching is disabled in multiplayer games".to_string(),
+            ));
         }
         if old_trimmed == new_trimmed {
             let cnt: i64 = conn
@@ -3156,7 +3227,10 @@ impl Db {
             )
             .map_err(|e| format!("Branch clash check error: {}", e))?;
         if clash > 0 {
-            return Err(DbError::BadRequest(format!("Branch '{}' already exists", new_trimmed)));
+            return Err(DbError::BadRequest(format!(
+                "Branch '{}' already exists",
+                new_trimmed
+            )));
         }
         let changed = conn
             .execute(
@@ -3165,7 +3239,10 @@ impl Db {
             )
             .map_err(|e| format!("Rename branch error: {}", e))?;
         if changed == 0 {
-            return Err(DbError::NotFound(format!("Branch '{}' not found", old_trimmed)));
+            return Err(DbError::NotFound(format!(
+                "Branch '{}' not found",
+                old_trimmed
+            )));
         }
         Ok(Some(changed))
     }
@@ -3525,10 +3602,11 @@ impl Db {
             return Ok(None);
         };
 
-        let universe: UniverseState = serde_json::from_str(&universe_json)
-            .map_err(|e| format!("Deserialize public snapshot universe: {}", e))?;
         let timeline = compute_timeline_state(&conn, game_id, Some(target_tid))?;
         let seats = load_seats_for_game(&conn, game_id, None)?;
+        drop(conn);
+        let universe: UniverseState = serde_json::from_str(&universe_json)
+            .map_err(|e| format!("Deserialize public snapshot universe: {}", e))?;
         let default_emp_id = universe.empires.keys().next().copied().unwrap_or(1);
 
         Ok(Some(StoredGame {

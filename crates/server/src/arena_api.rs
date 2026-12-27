@@ -117,7 +117,7 @@ impl IntoResponse for ArenaApiError {
     }
 }
 
-fn require_user(state: &AppState, headers: &HeaderMap) -> Result<UserInfo, ArenaApiError> {
+async fn require_user(state: &AppState, headers: &HeaderMap) -> Result<UserInfo, ArenaApiError> {
     let token = extract_bearer_token(headers).ok_or_else(|| {
         ArenaApiError::new(
             StatusCode::UNAUTHORIZED,
@@ -125,10 +125,9 @@ fn require_user(state: &AppState, headers: &HeaderMap) -> Result<UserInfo, Arena
             "Authentication required",
         )
     })?;
-    let hash = hash_token(token);
     state
-        .db
-        .find_user_by_token_hash(&hash)?
+        .find_user(hash_token(token))
+        .await?
         .ok_or_else(|| {
             ArenaApiError::new(
                 StatusCode::UNAUTHORIZED,
@@ -138,11 +137,11 @@ fn require_user(state: &AppState, headers: &HeaderMap) -> Result<UserInfo, Arena
         })
 }
 
-fn optional_user(state: &AppState, headers: &HeaderMap) -> Result<Option<UserInfo>, ArenaApiError> {
+async fn optional_user(state: &AppState, headers: &HeaderMap) -> Result<Option<UserInfo>, ArenaApiError> {
     if headers.get(AUTHORIZATION).is_none() {
         return Ok(None);
     }
-    require_user(state, headers).map(Some)
+    require_user(state, headers).await.map(Some)
 }
 
 fn require_worker_auth(state: &AppState, headers: &HeaderMap) -> Result<String, ArenaApiError> {
@@ -1341,7 +1340,7 @@ async fn list_my_bots(
     headers: HeaderMap,
     Query(query): Query<MyBotsQuery>,
 ) -> Result<Json<MyBotsResponse>, ArenaApiError> {
-    let user = require_user(&state, &headers)?;
+    let user = require_user(&state, &headers).await?;
     state.arena.sweep_expired_leases_and_wake(false).await;
     let bots = state
         .arena
@@ -1381,7 +1380,7 @@ async fn upsert_bot(
     headers: HeaderMap,
     body: Body,
 ) -> Result<(StatusCode, Json<ArenaBotRow>), ArenaApiError> {
-    let user = require_user(&state, &headers)?;
+    let user = require_user(&state, &headers).await?;
     if !state.arena.check_rate_limit(user.id) {
         return Err(ArenaApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
@@ -1601,7 +1600,7 @@ async fn upload_wasm_bot(
     Query(query): Query<UploadWasmQuery>,
     body: Body,
 ) -> Result<(StatusCode, Json<ArenaBotRow>), ArenaApiError> {
-    let user = require_user(&state, &headers)?;
+    let user = require_user(&state, &headers).await?;
     if !state.arena.check_rate_limit(user.id) {
         return Err(ArenaApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
@@ -1704,7 +1703,7 @@ async fn upload_wasm_version(
     Query(query): Query<UploadWasmVersionQuery>,
     body: Body,
 ) -> Result<(StatusCode, Json<ArenaBotRow>), ArenaApiError> {
-    let user = require_user(&state, &headers)?;
+    let user = require_user(&state, &headers).await?;
     if !state.arena.check_rate_limit(user.id) {
         return Err(ArenaApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
@@ -1785,7 +1784,7 @@ async fn retire_bot(
     headers: HeaderMap,
     Path(bot_id): Path<i64>,
 ) -> Result<Json<ArenaBotRow>, ArenaApiError> {
-    let user = require_user(&state, &headers)?;
+    let user = require_user(&state, &headers).await?;
     if !state.arena.check_rate_limit(user.id) {
         return Err(ArenaApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
@@ -1827,7 +1826,7 @@ async fn get_bot_detail(
     headers: HeaderMap,
     Path(bot_id): Path<i64>,
 ) -> Result<Json<BotDetailResponse>, ArenaApiError> {
-    let requester = optional_user(&state, &headers)?;
+    let requester = optional_user(&state, &headers).await?;
     let detail = state
         .arena
         .db
@@ -1961,7 +1960,7 @@ async fn start_run(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Response, ArenaApiError> {
-    let user = require_user(&state, &headers)?;
+    let user = require_user(&state, &headers).await?;
     if !state.arena.check_rate_limit(user.id) {
         return Err(ArenaApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
@@ -2361,7 +2360,7 @@ async fn get_active_turn(
     headers: HeaderMap,
     Path(series_id): Path<i64>,
 ) -> Result<Json<StepRunResponse>, ArenaApiError> {
-    let user = require_user(&state, &headers)?;
+    let user = require_user(&state, &headers).await?;
     if !state.arena.check_rate_limit(user.id) {
         return Err(ArenaApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
@@ -2454,7 +2453,7 @@ async fn step_run(
     Path(series_id): Path<i64>,
     body: Body,
 ) -> Result<Json<StepRunResponse>, ArenaApiError> {
-    let user = require_user(&state, &headers)?;
+    let user = require_user(&state, &headers).await?;
     if !state.arena.check_rate_limit(user.id) {
         return Err(ArenaApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
@@ -2832,7 +2831,7 @@ async fn abandon_run(
     headers: HeaderMap,
     Path(series_id): Path<i64>,
 ) -> Result<Json<ArenaSeriesSummaryRow>, ArenaApiError> {
-    let user = require_user(&state, &headers)?;
+    let user = require_user(&state, &headers).await?;
     if !state.arena.check_rate_limit(user.id) {
         return Err(ArenaApiError::new(
             StatusCode::TOO_MANY_REQUESTS,

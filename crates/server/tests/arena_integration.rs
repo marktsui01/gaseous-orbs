@@ -13,11 +13,7 @@ fn test_app(replay_budget_bytes: u64, disable_rate_limit: bool) -> (axum::Router
         replay_budget_bytes,
         disable_rate_limit,
     ));
-    let state = server::api::AppState {
-        db,
-        arena: arena_mgr,
-        game_locks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-    };
+    let state = server::api::AppState::new(db, arena_mgr);
     let app = axum::Router::new()
         .merge(server::arena_api::arena_router())
         .with_state(state);
@@ -32,11 +28,7 @@ fn full_app() -> (axum::Router, Arc<ArenaDb>) {
         250 * 1024 * 1024,
         true,
     ));
-    let state = server::api::AppState {
-        db,
-        arena: arena_mgr,
-        game_locks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-    };
+    let state = server::api::AppState::new(db, arena_mgr);
     let app = axum::Router::new()
         .route("/api/auth/register", axum::routing::post(register_shim))
         .merge(server::arena_api::arena_router())
@@ -725,11 +717,7 @@ async fn arena_evict_restore_purges_stale_future_chunks() {
         1024 * 1024,
         true,
     ));
-    let state = server::api::AppState {
-        db,
-        arena: arena_mgr.clone(),
-        game_locks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-    };
+    let state = server::api::AppState::new(db, arena_mgr.clone());
     let app = axum::Router::new()
         .merge(server::arena_api::arena_router())
         .with_state(state.clone());
@@ -1045,11 +1033,7 @@ fn stage2_app(
             fly_wake: None,
         },
     ));
-    let state = server::api::AppState {
-        db,
-        arena: arena_mgr,
-        game_locks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-    };
+    let state = server::api::AppState::new(db, arena_mgr);
     let app = axum::Router::new()
         .route("/api/auth/register", axum::routing::post(register_shim))
         .merge(server::arena_api::arena_router())
@@ -1954,11 +1938,7 @@ async fn stage2_fly_wake_hook_fires_once_and_debounces_within_window() {
             ),
         },
     ));
-    let state = server::api::AppState {
-        db,
-        arena: arena_mgr,
-        game_locks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-    };
+    let state = server::api::AppState::new(db, arena_mgr);
     let app = axum::Router::new()
         .route("/api/auth/register", axum::routing::post(register_shim))
         .merge(server::arena_api::arena_router())
@@ -2553,11 +2533,7 @@ async fn stage2_expired_lease_sweep_and_retire_bot_cleanup() {
             fly_wake: None,
         },
     ));
-    let state = server::api::AppState {
-        db,
-        arena: arena_mgr,
-        game_locks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-    };
+    let state = server::api::AppState::new(db, arena_mgr);
     let app = axum::Router::new()
         .route("/api/auth/register", axum::routing::post(register_shim))
         .merge(server::arena_api::arena_router())
@@ -2682,11 +2658,7 @@ async fn stage2_league_scheduler_enforces_bidirectional_no_repeat_window() {
             fly_wake: None,
         },
     ));
-    let state = server::api::AppState {
-        db,
-        arena: arena_mgr,
-        game_locks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-    };
+    let state = server::api::AppState::new(db, arena_mgr);
     let app = axum::Router::new()
         .route("/api/auth/register", axum::routing::post(register_shim))
         .merge(server::arena_api::arena_router())
@@ -3099,11 +3071,7 @@ async fn stage2_replay_timeline_and_score_history_battle_highlights() {
             fly_wake: None,
         },
     ));
-    let bf_state = server::api::AppState {
-        db: bf_db,
-        arena: bf_mgr,
-        game_locks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-    };
+    let bf_state = server::api::AppState::new(bf_db, bf_mgr);
     let bf_app = axum::Router::new()
         .route("/api/auth/register", axum::routing::post(register_shim))
         .merge(server::arena_api::arena_router())
