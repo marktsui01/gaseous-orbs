@@ -504,22 +504,6 @@ fn resolve_active_branch_tip_tx(
     Ok((tip_id, tip_year))
 }
 
-fn has_column(conn: &Connection, table: &str, col: &str) -> Result<bool, String> {
-    let pragma = format!("PRAGMA table_info({})", table);
-    let mut stmt = conn
-        .prepare(&pragma)
-        .map_err(|e| format!("PRAGMA {} error: {}", table, e))?;
-    let cols = stmt
-        .query_map([], |row| row.get::<_, String>(1))
-        .map_err(|e| format!("PRAGMA query {} error: {}", table, e))?;
-    for c in cols {
-        if c.map_err(|e| format!("PRAGMA row error: {}", e))? == col {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 fn compute_timeline_state(
     conn: &Connection,
     game_id: i64,
@@ -970,24 +954,7 @@ impl Db {
 
         let mut stamp_version = false;
         if has_existing_tables {
-            if !has_column(&conn, "games", "owner_user_id")? {
-                return Err(
-                    "Database schema is missing games.owner_user_id; run scripts/migrate_multiuser.py before starting the server"
-                        .to_string(),
-                );
-            }
-            if !has_column(&conn, "games", "mode")?
-                || has_column(&conn, "games", "human_empire_id")?
-            {
-                return Err(
-                    "Database schema is pre-multiplayer; run scripts/migrate_multiplayer.py before starting the server"
-                        .to_string(),
-                );
-            }
-            if user_version == 0 && expected_version == 1 {
-                // One-time bootstrap stamp for v1 databases created before PRAGMA user_version tracking.
-                stamp_version = true;
-            } else if user_version != expected_version {
+            if user_version != expected_version {
                 return Err(format!(
                     "Database schema version mismatch: database has PRAGMA user_version = {}, but server requires SCHEMA_VERSION = {}. Follow MIGRATIONS.md to back up and migrate the database before starting the server.",
                     user_version, expected_version
@@ -3972,78 +3939,9 @@ impl Db {
 mod tests {
     use super::*;
     use sim_core::galaxy::generate_galaxy;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
-    fn db_open_rejects_unmigrated_pre_multiplayer_schemas() {
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-
-        let no_owner_path = format!("/tmp/stars_unmigrated_owner_{}.db", ts);
-        {
-            let conn = Connection::open(&no_owner_path).unwrap();
-            conn.execute_batch(
-                "
-                CREATE TABLE games (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    name TEXT NOT NULL,
-                    seed INTEGER NOT NULL,
-                    year INTEGER NOT NULL,
-                    num_empires INTEGER NOT NULL,
-                    human_empire_id INTEGER NOT NULL,
-                    universe_json TEXT NOT NULL,
-                    staged_orders_json TEXT NOT NULL
-                );
-                ",
-            )
-            .unwrap();
-        }
-        let err = match Db::open(&no_owner_path) {
-            Ok(_) => panic!("expected Db::open to reject missing owner_user_id"),
-            Err(e) => e,
-        };
-        assert!(err.contains("migrate_multiuser.py"));
-        let _ = std::fs::remove_file(&no_owner_path);
-
-        let pre_mp_path = format!("/tmp/stars_unmigrated_mp_{}.db", ts);
-        {
-            let conn = Connection::open(&pre_mp_path).unwrap();
-            conn.execute_batch(
-                "
-                CREATE TABLE users (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    username TEXT NOT NULL,
-                    username_norm TEXT NOT NULL UNIQUE,
-                    token_hash TEXT NOT NULL UNIQUE,
-                    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-                );
-                CREATE TABLE games (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    owner_user_id INTEGER NOT NULL REFERENCES users(id),
-                    name TEXT NOT NULL,
-                    seed INTEGER NOT NULL,
-                    year INTEGER NOT NULL,
-                    num_empires INTEGER NOT NULL,
-                    human_empire_id INTEGER NOT NULL,
-                    universe_json TEXT NOT NULL,
-                    staged_orders_json TEXT NOT NULL
-                );
-                ",
-            )
-            .unwrap();
-        }
-        let err2 = match Db::open(&pre_mp_path) {
-            Ok(_) => panic!("expected Db::open to reject pre-multiplayer schema"),
-            Err(e) => e,
-        };
-        assert!(err2.contains("migrate_multiplayer.py"));
-        let _ = std::fs::remove_file(&pre_mp_path);
-    }
-
-    #[test]
-    fn db_schema_version_stamps_v1_and_rejects_mismatched_versions() {
+    fn db_schema_version_is_stamped_and_mismatched_versions_are_rejected() {
         use std::time::{SystemTime, UNIX_EPOCH};
 
         let ts = SystemTime::now()

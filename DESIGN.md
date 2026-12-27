@@ -21,7 +21,7 @@ A modern, solo-first (and async-multiplayer-ready) 4X space strategy game inspir
 | **Chunk 3** | **Shipped** | **Fuel Curves, Freighters & Mass-Driver Packets** | Per-engine warp fuel curves & ramscoops, waypoint cargo transport modes, fleet auto-routes, Starbase Mass Drivers & packet impact/catch physics |
 | **Chunk 4A–4C** | **Shipped** | **3-Axis Habitability, All 10 PRTs & 14 LRTs, Race Wizard** | `Environment { grav, temp, rad }`, classic 26-level Research Point (`RP`) curve, dual-field & Total Terraforming, Stargates, Remote Mining, Alternate Reality (`Prt::Ar`) orbital colonies, 1,650-pt Custom Race Wizard + `.race` JSON import/export |
 | **Chunk 4.5** | **Shipped** | **Classic *Stars!* Huge-Universe Scale & Turn-DAG History** | `400..2000` ly × `Sparse..Packed` (up to `~960` planets), `Auto*` queue items + copy/paste templates, Fleet Mass / Population overlays & Layer toggles, spatial hash grid, Git-style non-destructive turn-history directed acyclic graph (**Turn-DAG**) timeline, replay & branching |
-| **Chunk 4.6** | **Shipped** | **Complete 153-Component & 35-Hull Classic Catalog** | All **153** Classic *Stars! 2.6* components (`95` core + `58` classic additions) and **35** hulls (`16` Ship + `10` Starbase design slots per empire), tiered AI (`Passive..Expert` + `Legacy` + 4 sparring bots) |
+| **Chunk 4.6** | **Shipped** | **Complete 153-Component & 35-Hull Classic Catalog** | All **153** Classic *Stars! 2.6* components (`95` core + `58` classic additions) and **35** hulls (`24` Ship + `10` Starbase design slots per empire), tiered AI (`Passive..Expert` + `Legacy` + 4 sparring bots) |
 | **Chunk 5A** | *Partial (Wormholes & Mystery Trader shipped)* | **Living Galaxy (Wormholes, Mystery Trader & Random Events)** | Traversable shifting Wormhole pairs and traveling Mystery Trader mineral-for-tech/part exchanges (both toggleable at game creation, off by default, ignored by AI); ancient artifacts & comet/environmental events remain *Planned* |
 | **Chunk 5B** | *Planned* | **Diplomacy & Dynamic Alliances** | First-contact discovery, dynamic `Enemy / Neutral / Friend / Ally` postures, mineral/fleet/tech transfers |
 | **Chunk 5C** | **Shipped** | **Multiuser Auth, Async Multiplayer Lobbies & Fixed Teams** | Token-based `users` accounts, invite-code lobbies, multi-seat `game_seats` & simultaneous turn-ready barrier (with host Force Turn), fixed human teams (shared scanner vision, co-defense & team victory), and multiplayer authority locks on `/export` & Turn-DAG `checkout` |
@@ -42,7 +42,7 @@ gaseous-orbs/
 │   │       ├── state.rs        # UniverseState, Planet, Fleet, Empire, ShipDesign, PlayerView
 │   │       ├── galaxy.rs       # Seeded galaxy generator (400..2000 ly x 4 densities)
 │   │       ├── planet_names.rs # 3 selectable ~1,000-name planet naming themes
-│   │       ├── rules.rs        # 153 components, 35 hulls, 10 PRTs, 14 LRTs, hab & RP math
+│   │       ├── rules.rs        # 158 components, 36 hulls, 10 PRTs, 14 LRTs, hab & RP math
 │   │       ├── turn.rs         # 9-step annual simultaneous turn resolver
 │   │       ├── combat.rs       # 10x10 tactical battle board & BattleReplay recorder
 │   │       ├── visibility.rs   # Fog-of-war projection: UniverseState -> PlayerView
@@ -124,7 +124,7 @@ Every buildable item costs `Cost { resources, minerals: { ironium, boranium, ger
 - **Component Miniaturization:** Cost (`resources` and `minerals`, min `1` if non-zero) drops by **4% per excess tech level** (using the *minimum* `empire_tech[field] - req[field]` margin across all non-zero required fields, capped at **75%**). With `Lrt::Bet` (Bleeding Edge Technology), newly unlocked parts (`0` excess levels) cost **2×**, then drop **5% per excess level** up to **80%**.
 
 ### 5.3 Custom Hulls, 153 Components & 10×10 Tactical Combat
-- **Design Slots & Catalog:** Each empire has **16 Ship Design slots** + **10 Starbase Design slots**, drawing from **35 hulls** and **153 components** gated by tech levels and racial `Prt`/`Lrt` traits (`crates/sim_core/src/rules.rs`).
+- **Design Slots & Catalog:** Each empire has **24 Ship Design slots** + **10 Starbase Design slots**, drawing from **36 hulls** and **158 components** gated by tech levels and racial `Prt`/`Lrt` traits (`crates/sim_core/src/rules.rs`).
 - **10×10 Battle Board (`crates/sim_core/src/combat.rs`):**
   - Identical `(empire_id, design_id)` mobile ships merge into a `TokenStack` with pooled shields (regenerated between separate battles, plus `+10%/round` mid-battle with `Lrt::Rs` Regenerating Shields) and continuous armor (ships die as `total_armor` crosses per-ship multiples).
   - Battle speed (`0.5..=2.5` in `0.25` steps; `0.0` for Starbases) drives **16 rounds × 4 movement quarter-phases** using Battle Plan tactics (`MaximizeDamage`, `Kite`, `MinimizeSelfDamage`, `Disengage` — fleeing or unarmed stacks escape after completing `7` movement steps on the board).

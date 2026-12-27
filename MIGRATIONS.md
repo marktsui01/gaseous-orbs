@@ -173,4 +173,5 @@ fly deploy --ha=false
 
 | `SCHEMA_VERSION` | Date | Summary |
 | --- | --- | --- |
-| **`1`** | `2026-12-18` | Initial public baseline: `users`, `games`, `game_players`, `turn_history`, `empire_staged_orders`, `turn_battle_summaries`, `turn_score_cache` (auto-stamps pre-existing `v1` databases from `user_version = 0 -> 1`). |
+| **`1`** | `2026-12-18` | Initial public baseline: `users`, `games`, `game_players`, `turn_history`, `empire_staged_orders`, `turn_battle_summaries`, `turn_score_cache`. |
+| **`2`** | `2026-12-20` | Adds `games.public_spectate` and its index; existing games migrate as private (`scripts/migrate_v2_spectate.py`). |
