@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Gaseous Orbs! — Next-Gen Battle VCR Prototype</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <script defer src="./replays_data.js"></script>
+  <script defer src="./audio_engine.js"></script>
+  <script defer src="./ship_art.js"></script>
+  <script defer src="./vcr_engine.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand-group">
+        <span class="brand-badge">VCR Prototype</span>
+        <select id="preset-select" class="preset-select" aria-label="Battle Preset"></select>
+      </div>
+      <div class="topbar-controls">
+        <div class="seg-group" role="group" aria-label="Playback Mode">
+          <button type="button" class="btn seg active" data-play-mode="choreo">Choreography</button>
+          <button type="button" class="btn seg" data-play-mode="step">Step Debugger</button>
+        </div>
+        <div class="seg-group" role="group" aria-label="Camera Mode">
+          <button type="button" class="btn seg active" data-cam-mode="holo" title="3D Holo-Table (Key 1)">3D Holo [1]</button>
+          <button type="button" class="btn seg" data-cam-mode="top" title="Top-Down Tactical 2D (Key 2)">Top-Down [2]</button>
+          <button type="button" class="btn seg" data-cam-mode="director" title="Auto-Orbit Action Cam (Key 3)">Director [3]</button>
+        </div>
+        <button type="button" id="btn-sound" class="btn" title="Toggle Procedural Stereo WebAudio">Sound: Off</button>
+        <button type="button" id="btn-record" class="btn" title="Record WebM highlight clip">Record Clip</button>
+        <button type="button" id="btn-open-json" class="btn">Load JSON</button>
+      </div>
+    </header>
+
+    <main class="stage-wrap">
+      <canvas id="vcr-scene-canvas"></canvas>
+
+      <div class="hud-top-left">
+        <div class="battle-title-card">
+          <div id="battle-title" class="battle-title">Loading Battle...</div>
+          <div id="battle-subtitle" class="battle-sub"></div>
+        </div>
+        <div id="force-tally" class="force-tally"></div>
+      </div>
+
+      <div id="bullet-time-banner" class="bullet-time-banner"></div>
+
+      <div class="hud-top-right">
+        <div class="overlay-toggles">
+          <button type="button" class="hud-chip-btn active" id="btn-toggle-range" title="Toggle Chebyshev weapon range overlay">Range</button>
+          <button type="button" class="hud-chip-btn heat" id="btn-toggle-heat" title="Toggle enemy weapon threat heatmap">Threat Heatmap</button>
+          <button type="button" class="hud-chip-btn active" id="btn-toggle-callouts" title="Toggle floating combat callouts">Callouts</button>
+          <button type="button" class="hud-chip-btn active" id="btn-toggle-slowmo" title="Toggle automatic bullet-time slow motion">Slow-Mo</button>
+          <button type="button" class="hud-chip-btn" id="btn-reset-cam" title="Reset camera angle & zoom">Reset Cam</button>
+        </div>
+      </div>
+
+      <div class="hud-hint">Drag: Orbit &bull; Wheel: Zoom &bull; Click Ship: Inspect &bull; Space: Play/Pause &bull; 1/2/3: Camera</div>
+      <div id="salvage-banner" class="salvage-banner"></div>
+    </main>
+
+    <aside class="sidebar">
+      <section class="side-section">
+        <div class="side-title">
+          <span>Squadron Roster</span>
+          <span id="roster-count-lbl">0 stacks</span>
+        </div>
+        <div id="roster-list" class="roster-list"></div>
+      </section>
+
+      <section class="side-section">
+        <div class="side-title">
+          <span>Tactical Inspector</span>
+          <span id="insp-badge"></span>
+        </div>
+        <div id="inspector-card" class="inspector-card">
+          <div style="color:var(--muted);">Click any squadron on the grid or roster to inspect loadouts, shields, ECM &amp; range.</div>
+        </div>
+      </section>
+
+      <section class="log-section">
+        <div class="side-title">
+          <span>Combat Log</span>
+          <div class="log-filters">
+            <button type="button" class="log-filter-btn active" data-log-filter="all">All</button>
+            <button type="button" class="log-filter-btn" data-log-filter="combat">Combat</button>
+            <button type="button" class="log-filter-btn" data-log-filter="kills">Kills</button>
+          </div>
+        </div>
+        <div id="log-list" class="log-list"></div>
+      </section>
+    </aside>
+
+    <footer class="bottom-bar">
+      <div class="momentum-wrap" id="momentum-wrap" title="Click or drag to seek — Combat Power (Shields + Armor)">
+        <canvas id="vcr-momentum-canvas"></canvas>
+        <span class="momentum-label">Momentum Tug-of-War &bull; Click to seek</span>
+      </div>
+      <div class="transport-row">
+        <div class="transport-btns">
+          <button type="button" id="btn-first" class="btn" title="Start">|&lt;</button>
+          <button type="button" id="btn-prev-rd" class="btn" title="Previous Round">&lt;&lt; Rd</button>
+          <button type="button" id="btn-prev" class="btn" title="Previous Step">&lt;</button>
+          <button type="button" id="btn-play" class="btn btn-primary" title="Play / Pause (Space)">&#9654; Play</button>
+          <button type="button" id="btn-next" class="btn" title="Next Step">&gt;</button>
+          <button type="button" id="btn-next-rd" class="btn" title="Next Round">Rd &gt;&gt;</button>
+          <button type="button" id="btn-last" class="btn" title="End">&gt;|</button>
+        </div>
+        <div class="scrubber-wrap">
+          <input type="range" id="vcr-scrubber" min="0" max="1000" value="0" aria-label="Battle timeline scrubber" />
+          <span id="step-label" class="step-label">Rd 0 &bull; 0.0s</span>
+        </div>
+        <div class="seg-group" role="group" aria-label="Speed">
+          <button type="button" class="btn seg" data-speed="0.5">0.5&times;</button>
+          <button type="button" class="btn seg active" data-speed="1">1&times;</button>
+          <button type="button" class="btn seg" data-speed="2">2&times;</button>
+          <button type="button" class="btn seg" data-speed="4">4&times;</button>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <div id="json-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="json-modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <span id="json-modal-title" class="modal-title">Load Custom BattleReplay JSON</span>
+        <button type="button" id="btn-close-json" class="btn">Close</button>
+      </div>
+      <div style="color:var(--muted);font-size:11.5px;">Paste any Gaseous Orbs! <code>BattleReplay</code> JSON (must include <code>initial_stacks</code> and <code>events</code>) or choose a local <code>.json</code> file.</div>
+      <textarea id="json-input" placeholder='{"year":2500,"planet_name":"Alpha","initial_stacks":[...],"events":[...]}'></textarea>
+      <div id="json-error" class="modal-err"></div>
+      <div class="modal-actions">
+        <label class="btn" style="display:inline-flex;align-items:center;gap:6px;">
+          Choose .json File
+          <input type="file" id="json-file" accept=".json,application/json" style="display:none;" />
+        </label>
+        <div style="display:flex;gap:6px;">
+          <button type="button" id="btn-cancel-json" class="btn">Cancel</button>
+          <button type="button" id="btn-apply-json" class="btn btn-primary">Load Replay</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
