@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Gaseous Orbs! — 3D WebGL2 Battle VCR &amp; Ship Hangar Prototype</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <script defer src="./replays_data.js"></script>
+  <script defer src="./audio_engine.js"></script>
+  <script defer src="./ships_3d.js"></script>
+  <script defer src="./webgl_scene.js"></script>
+  <script defer src="./vcr_3d_app.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand-group">
+        <span class="brand-badge">3D WebGL2</span>
+        <select id="preset-select" class="preset-select" aria-label="Battle Preset"></select>
+      </div>
+      <div class="topbar-controls">
+        <div class="seg-group" role="group" aria-label="Playback Mode">
+          <button type="button" class="btn seg active" data-play-mode="choreo">Choreo</button>
+          <button type="button" class="btn seg" data-play-mode="step">Step</button>
+        </div>
+        <div class="seg-group" role="group" aria-label="Camera Mode">
+          <button type="button" class="btn seg active" data-cam-mode="holo" title="3D Holo Orbit (Key 1)">Orbit [1]</button>
+          <button type="button" class="btn seg" data-cam-mode="chase" title="Close-up Action Chase Cam (Key 2)">Chase [2]</button>
+          <button type="button" class="btn seg" data-cam-mode="focus" title="Follow Selected Squadron (Key 3)">Focus [3]</button>
+          <button type="button" class="btn seg" data-cam-mode="hangar" title="3D Ship Hangar Showroom (Key 4)">Hangar [4]</button>
+          <button type="button" class="btn seg" data-cam-mode="top" title="Top-Down Tactical (Key 5)">Top [5]</button>
+        </div>
+        <button type="button" id="btn-sound" class="btn">Sound: Off</button>
+        <button type="button" id="btn-record" class="btn">Record Clip</button>
+        <button type="button" id="btn-open-json" class="btn">Load JSON</button>
+      </div>
+    </header>
+
+    <main class="stage-wrap">
+      <canvas id="vcr-gl-canvas"></canvas>
+      <canvas id="vcr-hud-canvas"></canvas>
+
+      <div class="hud-top-left">
+        <div class="battle-title-card">
+          <div id="battle-title" class="battle-title">Initializing WebGL2...</div>
+          <div id="battle-subtitle" class="battle-sub"></div>
+        </div>
+        <div id="force-tally" class="force-tally"></div>
+      </div>
+
+      <div id="bullet-time-banner" class="bullet-time-banner"></div>
+
+      <div class="hud-top-right">
+        <div class="overlay-toggles">
+          <button type="button" class="hud-chip-btn active" id="btn-toggle-range">Range</button>
+          <button type="button" class="hud-chip-btn heat" id="btn-toggle-heat">Heatmap</button>
+          <button type="button" class="hud-chip-btn active" id="btn-toggle-labels">Labels</button>
+          <button type="button" class="hud-chip-btn active" id="btn-toggle-slowmo">Slow-Mo</button>
+          <button type="button" class="hud-chip-btn" id="btn-reset-cam">Reset Cam</button>
+        </div>
+      </div>
+
+      <div id="hangar-bar" class="hangar-bar hidden">
+        <span class="hangar-label">3D Hangar</span>
+        <select id="hangar-hull-select" class="hangar-select" aria-label="Showroom Hull"></select>
+        <select id="hangar-weapon-select" class="hangar-select" aria-label="Weapon Loadout">
+          <option value="beam">Beam Turrets</option>
+          <option value="torp">Torpedo Tubes</option>
+          <option value="hybrid">Hybrid (Beam + Torp)</option>
+          <option value="gatling">Gatling CIWS</option>
+          <option value="sapper">Sapper EMP</option>
+        </select>
+        <select id="hangar-engine-select" class="hangar-select" aria-label="Engine Style">
+          <option value="ion">Ion Bells</option>
+          <option value="ramscoop">Bussard Ramscoop</option>
+          <option value="warp">Warp Array</option>
+          <option value="pulsar">Pulsar Drive</option>
+        </select>
+        <div id="hangar-swatches" class="swatch-row"></div>
+        <button type="button" id="btn-hangar-fire" class="btn btn-primary">Test Fire</button>
+      </div>
+
+      <div class="hud-hint">Drag: 360&deg; Orbit &bull; Wheel: Zoom &bull; Click Ship: Inspect &bull; Space: Play/Pause &bull; 1-5: Camera</div>
+      <div id="salvage-banner" class="salvage-banner"></div>
+    </main>
+
+    <aside class="sidebar">
+      <section class="side-section">
+        <div class="side-title">
+          <span>Squadron Roster</span>
+          <span id="roster-count-lbl">0 stacks</span>
+        </div>
+        <div id="roster-list" class="roster-list"></div>
+      </section>
+
+      <section class="side-section">
+        <div class="side-title">
+          <span>Tactical Inspector</span>
+          <span id="insp-badge"></span>
+        </div>
+        <div id="inspector-card" class="inspector-card">
+          <div style="color:var(--muted);">Select a squadron to inspect its 3D hull, turrets, shields &amp; ECM.</div>
+        </div>
+      </section>
+
+      <section class="log-section">
+        <div class="side-title">
+          <span>Combat Log</span>
+          <div class="log-filters">
+            <button type="button" class="log-filter-btn active" data-log-filter="all">All</button>
+            <button type="button" class="log-filter-btn" data-log-filter="combat">Combat</button>
+            <button type="button" class="log-filter-btn" data-log-filter="kills">Kills</button>
+          </div>
+        </div>
+        <div id="log-list" class="log-list"></div>
+      </section>
+    </aside>
+
+    <footer class="bottom-bar">
+      <div class="momentum-wrap" id="momentum-wrap">
+        <canvas id="vcr-momentum-canvas"></canvas>
+        <span class="momentum-label">Momentum Tug-of-War &bull; Click to seek</span>
+      </div>
+      <div class="transport-row">
+        <div class="transport-btns">
+          <button type="button" id="btn-first" class="btn">|&lt;</button>
+          <button type="button" id="btn-prev-rd" class="btn">&lt;&lt; Rd</button>
+          <button type="button" id="btn-prev" class="btn">&lt;</button>
+          <button type="button" id="btn-play" class="btn btn-primary">&#9654; Play</button>
+          <button type="button" id="btn-next" class="btn">&gt;</button>
+          <button type="button" id="btn-next-rd" class="btn">Rd &gt;&gt;</button>
+          <button type="button" id="btn-last" class="btn">&gt;|</button>
+        </div>
+        <div class="scrubber-wrap">
+          <input type="range" id="vcr-scrubber" min="0" max="1000" value="0" aria-label="Timeline scrubber" />
+          <span id="step-label" class="step-label">Rd 0 &bull; 0.0s</span>
+        </div>
+        <div class="seg-group" role="group" aria-label="Speed">
+          <button type="button" class="btn seg" data-speed="0.5">0.5&times;</button>
+          <button type="button" class="btn seg active" data-speed="1">1&times;</button>
+          <button type="button" class="btn seg" data-speed="2">2&times;</button>
+          <button type="button" class="btn seg" data-speed="4">4&times;</button>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <div id="json-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <span class="modal-title">Load Custom BattleReplay JSON</span>
+        <button type="button" id="btn-close-json" class="btn">Close</button>
+      </div>
+      <textarea id="json-input" placeholder='{"year":2500,"planet_name":"Alpha","initial_stacks":[...],"events":[...]}'></textarea>
+      <div id="json-error" class="modal-err"></div>
+      <div class="modal-actions">
+        <label class="btn" style="display:inline-flex;align-items:center;">Choose .json File<input type="file" id="json-file" accept=".json,application/json" style="display:none;" /></label>
+        <div style="display:flex;gap:6px;">
+          <button type="button" id="btn-cancel-json" class="btn">Cancel</button>
+          <button type="button" id="btn-apply-json" class="btn btn-primary">Load Replay</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
