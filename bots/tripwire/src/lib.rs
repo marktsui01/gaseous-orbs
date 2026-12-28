@@ -1,7 +1,8 @@
 //! Tripwire (`Sd`): minefields as a weapon.
 //!
-//! Small mine layers fly to the enemy's shipyards, park just outside, and each keeps one minefield
-//! that barely reaches the yard. Detonating it every year destroys ships the year they are built.
+//! Small mine layers fly to the enemy's shipyards, then to its colonies, park just outside, and each
+//! keeps one minefield that barely reaches the planet. Detonating it every year destroys ships the
+//! year they are built. The layers' own hull is immune.
 //! Everything else (economy, warships, research) is Expert's, planned as if the layers did not exist.
 
 mod fields;
@@ -19,7 +20,7 @@ pub fn plan(turn: &Turn, state: Option<&str>) -> (EmpireOrders, Option<String>) 
         view: own.view_without_them(&turn.view),
     };
     let mut orders = bot_kit::expert_orders(&rest);
-    let sites = siege::plan_sites(turn, &mut memory);
+    let sites = siege::plan_sites(turn);
     own.plan_builds(turn, &sites, &mut orders);
     own.plan_moves(turn, &sites, &mut memory, &mut orders);
     fields::plan_detonations(turn, &sites, &mut orders);

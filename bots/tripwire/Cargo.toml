@@ -8,3 +8,6 @@ rust-version.workspace = true
 [dependencies]
 bot_kit = { workspace = true }
 serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

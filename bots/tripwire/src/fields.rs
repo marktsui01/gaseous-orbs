@@ -8,7 +8,7 @@ use bot_kit::sim_core::state::{
 };
 use bot_kit::{is_enemy, Turn};
 
-fn covers(m: &Minefield, x: f32, y: f32) -> bool {
+pub fn covers(m: &Minefield, x: f32, y: f32) -> bool {
     (m.x - x).powi(2) + (m.y - y).powi(2) <= m.mines as f32
 }
 
@@ -26,9 +26,9 @@ fn next_position(f: &Fleet, orders: &EmpireOrders) -> (f32, f32) {
     (f.x + (w.x - f.x) * step / d, f.y + (w.y - f.y) * step / d)
 }
 
-fn enemy_positions(f: &ScannedFleet) -> [(f32, f32); 1] {
+fn enemy_next_position(f: &ScannedFleet) -> (f32, f32) {
     let step = f32::from(f.warp).powi(2);
-    [(f.x + f.heading_dx * step, f.y + f.heading_dy * step)]
+    (f.x + f.heading_dx * step, f.y + f.heading_dy * step)
 }
 
 /// Share of the ships' value that one detonation destroys.
@@ -67,7 +67,10 @@ pub fn plan_detonations(turn: &Turn, sites: &[Site], orders: &mut EmpireOrders) 
             .scanned_fleets
             .iter()
             .filter(|f| is_enemy(view, f.owner))
-            .filter(|f| enemy_positions(f).iter().any(|&(x, y)| covers(m, x, y)))
+            .filter(|f| {
+                let (x, y) = enemy_next_position(f);
+                covers(m, x, y)
+            })
             .flat_map(|f| &f.ships_by_design)
             .map(|(d, n)| damage_value(view, d, *n))
             .sum();

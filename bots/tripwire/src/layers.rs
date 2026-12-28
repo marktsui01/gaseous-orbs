@@ -7,14 +7,19 @@ use bot_kit::sim_core::rules::{
     component_spec, compute_design_stats_for_race, planet_gross_resources, ComponentKind,
 };
 use bot_kit::sim_core::state::{
-    BuildQueueItem, ComponentId, DesignId, Empire, EmpireOrders, Fleet, HullId, MineType, PlanetId,
-    PlayerView, QueueItemKind, ShipDesign, SlotAssignment, SlotType, TechField, Waypoint,
+    BuildQueueItem, ComponentId, DesignId, Empire, EmpireOrders, Fleet, FleetOp, HullId, MineType,
+    PlanetId, PlayerView, QueueItemKind, ShipDesign, SlotAssignment, SlotType, TechField, Waypoint,
     WaypointTask,
 };
-use bot_kit::{knob, Turn};
+use bot_kit::Turn;
 use std::collections::{BTreeMap, BTreeSet};
 
 const DESIGN_NAME: &str = "Tripwire";
+/// Propulsion level to research before anything else: the first engine that crosses a map in good time.
+const PROPULSION_FIRST: u8 = 5;
+const FIRST_LAYERS: u32 = 5;
+/// One more layer for each this many resources the empire makes a year.
+const RESOURCES_PER_LAYER: u32 = 300;
 
 pub fn is_layer_hull(hull: HullId) -> bool {
     matches!(hull, HullId::MiniMineLayer | HullId::SuperMineLayer)
@@ -77,7 +82,7 @@ impl<'a> Layers<'a> {
                 q.splice(0..0, items.iter().cloned());
             }
         }
-        if emp.tech.propulsion < knob("PROP", 5.0) as u8 {
+        if emp.tech.propulsion < PROPULSION_FIRST {
             orders.research_field = Some(TechField::Propulsion);
             return;
         }
@@ -117,13 +122,14 @@ impl<'a> Layers<'a> {
             .fleets
             .iter()
             .filter(|f| mine.iter().any(|d| f.ships.contains_key(&d.id)))
-            .count();
+            .map(|f| f.total_ships() as usize)
+            .sum::<usize>();
         let output: u32 = view
             .owned_planets
             .iter()
             .map(|p| planet_gross_resources(p, emp))
             .sum();
-        let affordable = knob("LAYERS", 5.0) + f64::from(output) / knob("PER", 500.0);
+        let affordable = FIRST_LAYERS + output / RESOURCES_PER_LAYER;
         let target = sites.len().min(affordable as usize);
         if owned + queued as usize >= target {
             return;
@@ -141,10 +147,7 @@ impl<'a> Layers<'a> {
                 .or_insert_with(|| p.queue.clone());
             q.insert(
                 0,
-                BuildQueueItem::new(
-                    QueueItemKind::Ship(design.id),
-                    missing.min(knob("BATCH", 2.0) as u32),
-                ),
+                BuildQueueItem::new(QueueItemKind::Ship(design.id), missing.min(2)),
             );
         }
     }
@@ -180,6 +183,18 @@ impl<'a> Layers<'a> {
                 .or_else(|| sites.iter().find(|s| !taken.contains(&(s.yard, s.slot))));
             let Some(s) = site else { continue };
             memory.posts.insert(f.id, (s.yard, s.slot));
+            // One ship keeps one field going, so ships built together part ways.
+            if f.total_ships() > 1 && taken.len() + 1 < sites.len() {
+                if let Some(id) = f.ships.keys().next() {
+                    orders.fleet_ops.push(FleetOp::Split {
+                        source_fleet_id: f.id,
+                        ships: BTreeMap::from([(*id, 1)]),
+                        cargo_colonists: 0,
+                        cargo_minerals: Default::default(),
+                        new_name: None,
+                    });
+                }
+            }
             let there = (s.x - f.x).hypot(s.y - f.y) < 0.5;
             let warp = if there {
                 5
