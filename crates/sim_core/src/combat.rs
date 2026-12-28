@@ -1770,6 +1770,36 @@ mod tests {
     }
 
     #[test]
+    fn lab_bare_fort_against_one_small_ship() {
+        let tech = TechLevels::default();
+        for hull in [HullId::Scout, HullId::Frigate, HullId::Destroyer] {
+            for n in [1, 2, 3, 5, 10] {
+                let spec = crate::rules::hull_spec(hull);
+                let mut slots = vec![];
+                let mut guns = 0;
+                for (i, s) in spec.slots.iter().enumerate() {
+                    if s.slot_type == crate::state::SlotType::Engine {
+                        slots.push(SlotAssignment { slot_index: i, component: ComponentId::QuickJump5, count: s.max_count });
+                    } else if guns == 0 && matches!(s.slot_type, crate::state::SlotType::Weapon | crate::state::SlotType::General) || (hull != HullId::Scout && s.slot_type == crate::state::SlotType::Weapon) {
+                        guns += s.max_count;
+                        slots.push(SlotAssignment { slot_index: i, component: ComponentId::Laser, count: s.max_count });
+                    }
+                }
+                let ship = ShipDesign { id: 1, name: "S".into(), hull, slots };
+                let fort = ShipDesign { id: 2, name: "F".into(), hull: HullId::OrbitalFort, slots: vec![] };
+                let mk = |e: u32, f, p, d: ShipDesign, c| BattleParticipant { fleet_id: f, planet_id: p, empire_id: e, tech, battle_plan: BattlePlan::default(), ships: vec![(d, c)], armor_damage: BTreeMap::new() };
+                let parts = vec![mk(1, Some(1), None, ship, n), mk(2, None, Some(9), fort, 1)];
+                let won = (0..20).filter(|&s| {
+                    let mut rng = ChaCha8Rng::seed_from_u64(s);
+                    let (_, sv) = resolve_battle(2400, 0.0, 0.0, None, &parts, &mut rng);
+                    !sv.surviving_starbases.contains(&9)
+                }).count();
+                println!("FORTTEST {hull:?} x{n} lasers/ship {guns}: fort destroyed {won}/20");
+            }
+        }
+    }
+
+    #[test]
     fn cross_fleet_stack_merge_combines_identical_designs() {
         let tech = TechLevels::default();
         let scout = ShipDesign {

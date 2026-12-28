@@ -186,6 +186,11 @@ pub fn build_tactical_context(view: &PlayerView, hostile_mfs: &[&Minefield]) -> 
     }
 }
 
+thread_local! {
+    /// Lab switch: treat an enemy starbase nobody has fought yet as a bare fort, attack, and learn from the battle.
+    pub static PROBE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Estimates enemy planetary + orbital garrison threat strictly from `PlanetReportView`,
 /// `ScannedFleet`s, and decayed fog-honest `recent_replays` memory.
 pub fn estimate_enemy_planet_threat(pr: &PlanetReportView, ctx: &TacticalContext) -> u32 {
@@ -209,6 +214,8 @@ pub fn estimate_enemy_planet_threat_for_tier(
                     .max();
                 if let Some(mem_pwr) = remembered_sb {
                     mem_pwr
+                } else if PROBE.get() {
+                    120
                 } else {
                     let era_prior =
                         380u32 + ctx.year.saturating_sub(2420).min(65).saturating_mul(28);

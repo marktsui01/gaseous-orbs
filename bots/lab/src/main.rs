@@ -106,6 +106,7 @@ struct Game {
 /// the arena.
 fn bot_orders(bot: Bot, turn: &Turn, state: &mut Option<String>, bank: &mut usize) -> Result<EmpireOrders, String> {
     bot_kit::SETTINGS.with(|s| *s.borrow_mut() = bot.set.to_vec());
+    bot_kit::sim_ai::ai_t4::PROBE.set(bot_kit::knob("PROBE", 0.0) > 0.0);
     let (orders, next) = catch_unwind(AssertUnwindSafe(|| (bot.plan)(turn, state.as_deref())))
         .map_err(|_| "panic".to_string())?;
     validate_orders_strings(&orders).map_err(|e| format!("{e:?}"))?;
@@ -120,6 +121,10 @@ fn bot_orders(bot: Bot, turn: &Turn, state: &mut Option<String>, bank: &mut usiz
         *bank -= used;
         return Ok(kept);
     }
+    // One busy year in every CYCLE, with CAP actions in the years between.
+    let cycle = bot_kit::knob("CYCLE", 0.0) as u32;
+    let busy = cycle > 0 && turn.turn_index.is_multiple_of(cycle);
+    let cap = if busy { bot_kit::knob("BUSY", 100.0) as usize } else { cap };
     Ok(if cap > 0 { cap_orders(turn, orders, cap).0 } else { orders })
 }
 
@@ -295,6 +300,7 @@ fn play(bot: Bot, p: &Pairing, seat: usize) -> Game {
         }
         if let Opponent::House(s) = p.opp {
             let cheese = s.opp_cheese.map(|c| format!("{c:?}"));
+            bot_kit::sim_ai::ai_t4::PROBE.set(std::env::var("HOUSE_PROBE").is_ok());
             let orders = compute_house_ai_orders(
                 &u,
                 p.seed,
