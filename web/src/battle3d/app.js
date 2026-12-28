@@ -1,9 +1,10 @@
 // Page controller for the 3D battle viewer: loads battles, runs the clock, draws the HUD.
 //
-// URL options: ?battle=N  ?t=SECONDS  ?paused  ?q=high|medium|low
+// URL options: ?battle=N  ?t=SECONDS  ?paused  ?view=cinematic|balanced|tactical  ?q=high|medium|low
 import { escHtml } from "../api.js";
-import { BattleScene, colorOf } from "./scene.js";
-import { buildTimeline, clamp, rateAt, stackPose, stackState, strengthAt } from "./timeline.js";
+import { BattleScene, colorOf, VIEWS } from "./scene.js";
+import { buildLog, describeFire, distance, drawDetails, drawLog, drawMap, pickOnMap } from "./tactical.js";
+import { boardPos, buildTimeline, clamp, rateAt, stackPose, stackState, strengthAt } from "./timeline.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -11,7 +12,8 @@ const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const state = {
   battles: [], catalog: null, index: 0, tl: null, scene: null,
-  t: 0, seen: 0, playing: false, speed: 1, labels: true, tags: [], graph: null, caption: null,
+  t: 0, seen: 0, playing: false, speed: 1, labels: true, map: true, log: null, showLog: false,
+  selected: null, comps: new Map(), tags: [], chips: [], graph: null, caption: null,
 };
 
 const empireName = (id) => `Empire ${id}`;
@@ -41,11 +43,13 @@ async function boot() {
     fail(`Couldn't load the battle: ${err.message}.`);
     return;
   }
-  state.scene.onFreeChange = (on) => $("btn-camera").setAttribute("aria-pressed", String(!on));
+  state.comps = new Map((state.catalog.components || []).map((c) => [c.id, c]));
+  state.scene.onFreeChange = (on) => $("btn-camera").classList.toggle("hidden", !on);
   $("battle-select").innerHTML = state.battles
     .map((b, i) => `<option value="${i}">${escHtml(siteName(b))}, ${b.year}</option>`)
     .join("");
   bindControls();
+  setView(VIEWS.includes(params.get("view")) ? params.get("view") : "balanced");
   await loadBattle(clamp(Number(params.get("battle")) || 0, 0, state.battles.length - 1));
   if (params.has("t")) seek(Number(params.get("t")) || 0);
   if (params.has("paused")) setPlaying(false);
@@ -67,6 +71,8 @@ async function loadBattle(i) {
   state.t = 0;
   state.seen = 0;
   state.caption = null;
+  state.log = buildLog(state.tl, colorOf);
+  select(null);
   $("site-year").textContent = `Year ${b.year}`;
   $("site-name").textContent = b.planet_name ? `Battle of ${b.planet_name}` : "Battle in deep space";
   $("forces").innerHTML = state.tl.empires
@@ -93,6 +99,27 @@ function setPlaying(on) {
 function seek(t) {
   state.t = clamp(t, 0, state.tl.duration);
   draw();
+}
+
+function setView(view) {
+  state.scene.setView(view);
+  document.body.dataset.view = view;
+  for (const v of VIEWS) $(`view-${v}`).setAttribute("aria-pressed", String(v === view));
+  if (state.tl) draw();
+}
+
+/** Tells the board camera when a panel covers the right-hand side. */
+function coverSide() {
+  const open = state.showLog || state.selected !== null;
+  state.scene.lens.right = open && innerWidth > 720 ? 320 / innerWidth : 0;
+}
+
+/** Picks a stack to inspect; picking it again lets go. */
+function select(i) {
+  state.selected = i === state.selected ? null : i;
+  state.scene.selected = state.selected;
+  coverSide();
+  if (state.tl && state.tags.length) draw();
 }
 
 function jumpRound(dir) {
@@ -143,24 +170,21 @@ function draw() {
   scene.render(slow);
   drawForces();
   drawLabels(slow);
+  drawChips();
   drawCaption();
   drawGraph();
+  const ctx = { tl, scene, t, colorOf, empireName, comps: state.comps, selected: state.selected };
+  if (state.map && state.scene.view !== "cinematic") drawMap(ctx);
+  drawDetails(ctx);
+  drawLog(state.log, t, state.seen);
   const rd = [...tl.rounds].reverse().find((r) => r.t <= t);
   $("clock").textContent = !rd ? "Deployment" : t > tl.endT ? "Battle over" : `Round ${rd.round}`;
-  const f = [...tl.fires].reverse().find((x) => x.launch <= t && t < x.end + 1.2);
-  $("log-line").textContent = f ? describe(f) : "";
+  const next = scene.fireAt(t);
+  const f = next && next.launch <= t ? next : null;
+  $("log-line").textContent = f ? describeFire(tl, f, empireName) : "";
   $("outcome").classList.toggle("hidden", t < tl.endT + 1.6);
   if (t >= tl.endT + 1.6 && !$("outcome").dataset.ready) drawOutcome();
   if (t < tl.endT + 1.6) delete $("outcome").dataset.ready;
-}
-
-function describe(f) {
-  const { stacks } = state.tl;
-  const dmg = [f.shieldDmg && `${fmt(f.shieldDmg)} shields`, f.armorDmg && `${fmt(f.armorDmg)} armour`].filter(Boolean).join(" and ");
-  const hits = f.torp ? ` ${f.hits} of ${f.shots} hit.` : "";
-  const kills = f.kills ? ` ${f.kills} ${f.kills > 1 ? "ships" : "ship"} destroyed.` : "";
-  const who = (i) => `${empireName(stacks[i].empire)}'s ${stacks[i].design.name}`;
-  return `${who(f.a)} fires ${f.weapon} at ${who(f.b)}.${hits}${dmg ? ` ${dmg} damage.` : ""}${kills}`;
 }
 
 function drawForces() {
@@ -180,31 +204,56 @@ function drawForces() {
 function drawLabels(slow) {
   const { tl, scene, t } = state;
   $("labels").style.opacity = state.labels ? String(1 - slow * 0.8) : "0";
+  const placed = (state.placed = []);
   if (!state.labels) return;
-  const placed = [];
+  const intel = $("intel").getBoundingClientRect();
+  const map = $("board-map").getBoundingClientRect(); // on phones it sits apart, top right
+  const covered = (x, y) => [intel, map].some((r) => r.width && x > r.left - 60 && x < r.right + 60 && y > r.top && y < r.bottom + 30);
   state.tags.forEach((tag, i) => {
     const s = tl.stacks[i];
     const st = stackState(s, t);
     const p = stackPose(tl, s, t);
     const at = st.onField && t > s.warpIn + 0.5 && t < tl.endT + 1 ? scene.project(p.x, p.y + scene.info[i].half[1] * 1.6 + 1.6, p.z) : null;
-    tag.el.style.display = at ? "" : "none";
-    if (!at) return;
-    if (at.x < 300 && at.y < 225) {
-      tag.el.style.display = "none"; // keep clear of the force summary
-      return;
-    }
+    tag.el.classList.toggle("picked", i === state.selected);
     // Nudge labels upward until they no longer overlap.
-    let y = at.y;
-    for (let g = 0; g < 6; g++) {
+    let y = at?.y;
+    for (let g = 0; at && g < 6; g++) {
       const clash = placed.find((q) => Math.abs(q.x - at.x) < 150 && Math.abs(q.y - y) < 34);
       if (!clash) break;
       y = clash.y - 35;
     }
+    // Keep clear of the force summary and map.
+    const show = at && !covered(at.x, y);
+    tag.el.style.display = show ? "" : "none";
+    if (!show) return;
     placed.push({ x: at.x, y });
     tag.el.style.transform = `translate(${at.x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -100%)`;
     tag.count.textContent = s.count > 1 ? `×${st.alive}` : "";
     tag.s.style.setProperty("--w", `${s.maxShields ? (st.shields / s.maxShields) * 100 : 0}%`);
     tag.a.style.setProperty("--w", `${(st.armor / s.maxArmor) * 100}%`);
+  });
+}
+
+/** Distance read-outs on the firing lines, while the board is in view. */
+function drawChips() {
+  const { tl, scene, t } = state;
+  const live = scene.overview && scene.boardLevel > 0.5 ? tl.fires
+    .filter((f, i, all) => t > f.launch - 0.1 && t < f.end + 0.5 && !all.slice(0, i).some((g) => g.a === f.a && g.b === f.b && g.reach === f.reach && t < g.end + 0.5 && t > g.launch - 0.1))
+    .slice(-state.chips.length) : [];
+  // Tags hang above their anchor; keep the read-outs off them.
+  const placed = state.placed.map((q) => ({ x: q.x, y: q.y - 17 }));
+  state.chips.forEach((el, k) => {
+    const f = live[k];
+    const [a, b] = f ? [f.a, f.b].map((i) => boardPos(tl.stacks[i], t)) : [];
+    const at = f ? scene.projectBoard((a.x + b.x) / 2, (a.y + b.y) / 2) : null;
+    el.style.display = at ? "" : "none";
+    if (!at) return;
+    el.style.setProperty("--c", colorOf(tl.stacks[f.a].empire));
+    while (placed.some((q) => Math.abs(q.x - at.x) < 170 && Math.abs(q.y - at.y) < 24)) at.y += 25;
+    placed.push(at);
+    el.style.transform = `translate(${at.x.toFixed(1)}px, ${at.y.toFixed(1)}px) translate(-50%, -50%)`;
+    const text = distance(f);
+    if (el.textContent !== text) el.textContent = text;
   });
 }
 
@@ -235,7 +284,8 @@ function drawOutcome() {
   const { tl } = state;
   const { winner_empire: winner, salvage } = tl.replay;
   $("outcome").dataset.ready = "1";
-  $("outcome-title").textContent = winner ? `${empireName(winner)} holds the field` : "Neither side breaks";
+  const holding = new Set(tl.stacks.filter((s) => stackState(s, tl.duration).onField).map((s) => s.empire));
+  $("outcome-title").textContent = winner ? `${empireName(winner)} holds the field` : holding.size > 1 ? "No side wins" : "Nobody holds the field";
   $("outcome-title").style.color = winner ? colorOf(winner) : "";
   $("outcome-table").innerHTML = `<tr><th>Fleet</th><th>Brought</th><th>Lost</th><th>Escaped</th></tr>${tl.empires
     .map((e) => {
@@ -322,18 +372,34 @@ function bindControls() {
   const toggle = (id, on) => $(id).setAttribute("aria-pressed", String(on));
   const actions = {
     play: () => setPlaying(!state.playing),
-    camera: () => state.scene.setFree(!state.scene.free),
-    labels: () => toggle("btn-labels", (state.labels = !state.labels)),
-    grid: () => {
-      state.scene.setGrid(!state.scene.showGrid);
-      toggle("btn-grid", state.scene.showGrid);
+    camera: () => {
+      state.scene.setFree(false);
+      draw();
     },
+    map: () => {
+      state.map = !state.map;
+      toggle("btn-map", state.map);
+      $("board-map").classList.toggle("hidden", !state.map);
+      draw();
+    },
+    log: () => {
+      state.showLog = !state.showLog;
+      toggle("btn-log", state.showLog);
+      $("log").classList.toggle("hidden", !state.showLog);
+      state.log.now = -1;
+      coverSide();
+      draw();
+    },
+    labels: () => toggle("btn-labels", (state.labels = !state.labels)),
     full: () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.()),
   };
   $("btn-play").onclick = actions.play;
   $("btn-camera").onclick = actions.camera;
   $("btn-labels").onclick = actions.labels;
-  $("btn-grid").onclick = actions.grid;
+  $("btn-map").onclick = actions.map;
+  $("btn-log").onclick = actions.log;
+  $("btn-close").onclick = () => select(null);
+  for (const v of VIEWS) $(`view-${v}`).onclick = () => setView(v);
   $("btn-full").onclick = actions.full;
   $("btn-prev").onclick = () => jumpRound(-1);
   $("btn-next-round").onclick = () => jumpRound(1);
@@ -351,6 +417,24 @@ function bindControls() {
     e.target.blur();
   };
 
+  state.chips = [...$("chips").children];
+  // A click that isn't a drag picks the stack under it.
+  let down = null;
+  $("stage").addEventListener("pointerdown", (e) => (down = { x: e.clientX, y: e.clientY }));
+  $("stage").addEventListener("pointerup", (e) => {
+    if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) return;
+    const i = state.scene.pick(e.clientX, e.clientY, state.t);
+    if (i !== null || state.selected !== null) select(i);
+  });
+  $("map").addEventListener("click", (e) => {
+    const i = pickOnMap(state.tl, state.t, e.offsetX, e.offsetY);
+    if (i !== null || state.selected !== null) select(i);
+  });
+  $("log-list").addEventListener("click", (e) => {
+    const row = state.log.rows[e.target.closest("button")?.dataset.i];
+    if (row) seek(row.go ?? row.t);
+  });
+
   const graph = $("graph");
   const scrub = (e) => {
     const r = graph.getBoundingClientRect();
@@ -365,7 +449,8 @@ function bindControls() {
   });
 
   const keys = {
-    " ": actions.play, c: actions.camera, l: actions.labels, g: actions.grid, f: actions.full,
+    " ": actions.play, c: actions.camera, l: actions.labels, m: actions.map, b: actions.log, f: actions.full,
+    1: () => setView("cinematic"), 2: () => setView("balanced"), 3: () => setView("tactical"), Escape: () => select(null),
     "[": () => jumpRound(-1), "]": () => jumpRound(1),
     ArrowLeft: () => seek(state.t - 2), ArrowRight: () => seek(state.t + 2),
     Home: () => seek(0), End: () => seek(state.tl.duration),
@@ -379,7 +464,10 @@ function bindControls() {
     fn();
   });
 
-  addEventListener("resize", () => state.scene.resize());
+  addEventListener("resize", () => {
+    state.scene.resize();
+    coverSide();
+  });
 
   // Hide the controls while watching undisturbed.
   let idle = 0;
@@ -395,5 +483,5 @@ function bindControls() {
 }
 
 // Used by automated checks to jump to exact moments.
-window.battle3d = { state, seek, setPlaying, loadBattle };
+window.battle3d = { state, seek, setPlaying, loadBattle, setView, select };
 boot();

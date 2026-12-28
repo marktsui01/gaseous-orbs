@@ -1,21 +1,28 @@
 // Assembles one battle: ships, effects, lights, environment, camera and post-processing.
 import {
-  ACESFilmicToneMapping, BufferAttribute, BufferGeometry, Color, EffectComposer, Group, HalfFloatType,
-  AdditiveBlending, LineBasicMaterial, LineSegments, Matrix4, OrbitControls, OutputPass, PerspectiveCamera, PointLight,
+  ACESFilmicToneMapping, Color, EffectComposer, Group, HalfFloatType,
+  Matrix4, OrbitControls, OutputPass, PCFShadowMap, PerspectiveCamera, PointLight,
   Quaternion, RenderPass, Scene, ShaderPass, UnrealBloomPass, Vector2, Vector3, Vector4, WebGLRenderer, WebGLRenderTarget,
 } from "../../vendor/three.min.js";
 import { empireColor } from "../starmap.js";
-import { buildDirector } from "./director.js";
-import { buildEnvironment } from "./environment.js";
+import { Board, BOARD_Y } from "./board.js";
+import { boardPose, buildDirector, usedBoard } from "./director.js";
+import { buildEnvironment, SUN_DIR } from "./environment.js";
 import { bezier, makeBeams, makeBillboards, makeExhaust, makeShields, makeSmoke, makeSparks, makeTorpedoes } from "./fx.js";
-import { buildShip, makeHullMaterial, makeHullMesh } from "./ships.js";
-import { CELL, clamp, hash, shipPose, stackState } from "./timeline.js";
+import { buildShip, makeHullMaterial, makeHullMesh, makeHullShadowMaterial } from "./ships.js";
+import { boardPos, clamp, gridToWorld, hash, shipPose, smooth, stackPose, stackState, targetOf, worldToGrid } from "./timeline.js";
 
 export const QUALITY = {
-  high: { sky: 1024, planet: 2048, dpr: 2, samples: 4, sparks: 1 },
-  medium: { sky: 768, planet: 1024, dpr: 1.5, samples: 2, sparks: 0.7 },
-  low: { sky: 384, planet: 768, dpr: 1, samples: 0, sparks: 0.45 },
+  high: { sky: 1024, planet: 2048, dpr: 2, samples: 4, sparks: 1, shadow: 2048 },
+  medium: { sky: 768, planet: 1024, dpr: 1.5, samples: 2, sparks: 0.7, shadow: 1024 },
+  low: { sky: 384, planet: 768, dpr: 1, samples: 0, sparks: 0.45, shadow: 0 },
 };
+
+/**
+ * How a battle is shown. Cinematic is pure film. Balanced cuts to the board for each round's movement and
+ * keeps it faintly underneath the close-ups. Tactical holds on the whole board.
+ */
+export const VIEWS = ["cinematic", "balanced", "tactical"];
 
 export const colorOf = (empire) => empireColor(empire, "classic");
 
@@ -74,9 +81,19 @@ export class BattleScene {
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.enableDamping = true;
     this.controls.minDistance = 4;
-    this.controls.maxDistance = 320;
+    this.controls.maxDistance = 420;
     this.free = false;
-    this.controls.addEventListener("start", () => this.setFree(true));
+    this.view = "balanced";
+    this.selected = null;
+    // Taking hold of the scene pivots around whatever the shot was looking at.
+    let held = false;
+    this.controls.addEventListener("start", () => {
+      held = true;
+      if (!this.free) this.controls.target.copy(this.look);
+    });
+    this.controls.addEventListener("end", () => (held = false));
+    this.controls.addEventListener("change", () => held && this.setFree(true));
+    this.look = new Vector3();
 
     const target = new WebGLRenderTarget(8, 8, { type: HalfFloatType, samples: this.q.samples });
     this.composer = new EffectComposer(this.renderer, target);
@@ -89,25 +106,39 @@ export class BattleScene {
     this.composer.addPass(new OutputPass());
 
     this.hullMaterial = makeHullMaterial();
+    if (this.q.shadow) {
+      this.renderer.shadowMap.enabled = true;
+      this.renderer.shadowMap.type = PCFShadowMap;
+      this.shadowMaterial = makeHullShadowMaterial();
+    }
     this.lights = [0, 1, 2].map(() => {
       const l = new PointLight(0xffffff, 0, 90, 1.6);
       this.scene.add(l);
       return l;
     });
     this.pixelScale = 1;
+    this.lens = { aspect: 1.6 };
+    this.plans = {};
     this.root = null;
   }
 
   setFree(on) {
     if (on === this.free) return;
     this.free = on;
-    if (on) {
-      const { look } = this.director.pose(this.uniforms.uTime.value);
-      this.controls.target.set(...look);
-      this.camera.fov = 45;
-      this.resize();
-    }
     this.onFreeChange?.(on);
+  }
+
+  setView(view) {
+    this.view = view;
+    this.setFree(false);
+  }
+
+  /** The camera plan for the current view. Planning takes a moment, so each is made once, when needed. */
+  get director() {
+    const board = this.view !== "cinematic";
+    const key = board ? "board" : "film";
+    this.plans[key] ||= buildDirector(this.tl, this.info, { reducedMotion: this.reducedMotion, board, lens: this.lens });
+    return this.plans[key];
   }
 
   resize() {
@@ -121,6 +152,9 @@ export class BattleScene {
     this.composer.setSize(w, h);
     this.bloom.setSize((w * dpr) / 2, (h * dpr) / 2);
     this.camera.aspect = w / h;
+    // How much of each edge the panels cover, for framing the board (see battle3d.css).
+    const phone = w <= 720;
+    Object.assign(this.lens, { aspect: w / h, left: phone ? 0 : 262 / w, top: (phone ? 236 : 62) / h, bottom: (phone ? 216 : 150) / h, lift: 0.11 });
     // Raise the picture slightly so subjects clear the control deck.
     this.camera.setViewOffset(w, h, 0, Math.round(h * 0.055), w, h);
     this.camera.updateProjectionMatrix();
@@ -135,10 +169,18 @@ export class BattleScene {
     this.root = new Group();
     this.scene.add(this.root);
     this.env = buildEnvironment(this.renderer, this.scene, tl.replay, this.q);
+    if (this.q.shadow) {
+      const { sun } = this.env;
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(this.q.shadow, this.q.shadow);
+      sun.shadow.bias = -0.0006;
+      sun.shadow.normalBias = 0.05;
+      this.root.add(sun.target);
+    }
 
-    this.info = tl.stacks.map((s) => buildShip(s, catalog, colorOf(s.empire)));
+    this.info = tl.stacks.map((s) => buildShip(s, catalog, colorOf(s.empire), this.q !== QUALITY.low));
     this.hulls = tl.stacks.map((s, i) => {
-      const mesh = makeHullMesh(this.info[i], s.count, this.hullMaterial);
+      const mesh = makeHullMesh(this.info[i], s.count, this.hullMaterial, this.shadowMaterial);
       this.root.add(mesh);
       return mesh;
     });
@@ -162,9 +204,12 @@ export class BattleScene {
       }
     }
     this.bakeEffects();
-    this.buildGrid();
-    this.director = buildDirector(tl, this.info, this.reducedMotion);
-    this.free = false;
+    this.board = new Board(tl, this.info, colorOf, this.uniforms);
+    this.root.add(this.board.group);
+    this.plans = {};
+    this.used = usedBoard(tl);
+    this.selected = null;
+    this.setFree(false);
     this.resize();
   }
 
@@ -190,12 +235,16 @@ export class BattleScene {
     };
 
     for (const s of tl.shots) {
-      const muzzles = info[s.a].muzzles.filter((m) => m.beam !== s.torp);
+      const guns = info[s.a].guns.filter((m) => m.beam !== s.torp);
       const half = info[s.b].half;
       const target = this.localToWorld(s.b, s.bs, [0, 0, 0], s.t1);
       // Fire from the mount closest to the target, so round stations use the side that faces it.
       let from = null;
-      const options = (muzzles.length ? muzzles : [{ p: [0, 0, info[s.a].half[2] * 0.8] }]).map((m) => this.localToWorld(s.a, s.as, m.p, s.t0));
+      const options = (guns.length ? guns : [{ pivot: [0, 0, info[s.a].half[2] * 0.8], reach: 0 }]).map((m) => {
+        const p = this.localToWorld(s.a, s.as, m.pivot, s.t0);
+        const flat = Math.hypot(target[0] - p[0], target[2] - p[2]) || 1;
+        return [p[0] + ((target[0] - p[0]) / flat) * m.reach, p[1], p[2] + ((target[2] - p[2]) / flat) * m.reach];
+      });
       const d2 = (p) => Math.hypot(p[0] - target[0], p[1] - target[1], p[2] - target[2]);
       options.sort((p, q) => d2(p) - d2(q));
       from = options[(s.mount + Math.floor(s.seed * 2)) % Math.min(options.length, 3)];
@@ -292,34 +341,14 @@ export class BattleScene {
     this.stats = { beams: beams.length, torps: torps.length, boards: boards.length, sparks: sparks.reduce((m, s) => m + s.count, 0) };
   }
 
-  /** The 10x10 combat board, for checking real positions and ranges. */
-  buildGrid() {
-    const pts = [];
-    const e = 5 * CELL;
-    for (let i = 0; i <= 10; i++) {
-      const v = (i - 5) * CELL;
-      pts.push(v, 0, -e, v, 0, e, -e, 0, v, e, 0, v);
-    }
-    const g = new BufferGeometry();
-    g.setAttribute("position", new BufferAttribute(new Float32Array(pts), 3));
-    this.grid = new LineSegments(g, new LineBasicMaterial({ color: 0x3aa0d8, transparent: true, opacity: 0.34, depthWrite: false, blending: AdditiveBlending }));
-    this.grid.position.y = -14;
-    this.grid.visible = this.showGrid || false;
-    this.root.add(this.grid);
-  }
-
-  setGrid(on) {
-    this.showGrid = on;
-    if (this.grid) this.grid.visible = on;
-  }
-
   unload() {
     if (!this.root) return;
     this.env.dispose();
+    this.board.dispose();
     this.scene.remove(this.root);
     this.root.traverse((o) => {
       o.geometry?.dispose();
-      if (o.material && o.material !== this.hullMaterial) o.material.dispose();
+      if (o.material && o.material !== this.hullMaterial && o.material.isMaterial) o.material.dispose();
     });
     this.root = null;
   }
@@ -346,6 +375,9 @@ export class BattleScene {
       const st = stackState(s, t);
       const full = (s.maxArmor / s.count) * Math.max(1, st.alive);
       const damage = clamp(1 - st.armor / full, 0, 1);
+      const aim = targetOf(s, t);
+      const foe = aim ? stackPose(tl, tl.stacks[aim.target], t) : null;
+      const swing = aim ? smooth((t - aim.t) / 0.45) : 0;
       const { half } = this.info[i];
       for (let k = 0; k < s.count; k++, si++) {
         const p = shipPose(tl, s, k, t, o);
@@ -359,8 +391,14 @@ export class BattleScene {
         mesh.setMatrixAt(k, m);
         let last = null;
         for (const f of ship.flashes) if (f.t <= t && t - f.t < 1) last = f;
+        // Turrets swing from the bow towards the stack they are shooting at.
+        let yaw = 0;
+        if (foe) {
+          const want = Math.atan2(foe.x - p.x, foe.z - p.z) - p.h;
+          yaw = Math.atan2(Math.sin(want), Math.cos(want)) * swing;
+        }
         // A dying ship keeps burning from the inside; the survivors carry the stack's armour damage.
-        state.setXYZW(k, p.deathAge, damage * (0.65 + 0.7 * hash(s.id, k, 8)), 0, hash(s.id, k, 2));
+        state.setXYZW(k, p.deathAge, damage * (0.65 + 0.7 * hash(s.id, k, 8)), yaw, hash(s.id, k, 2));
         if (ex) {
           ex.setMatrixAt(k, m);
           ex.userData.thrust.setX(k, p.deathAge >= 0 ? 0 : 0.35 + clamp(p.v / 16, 0, 1.3) + p.stretch * 1.5);
@@ -391,6 +429,7 @@ export class BattleScene {
     look.needsUpdate = true;
 
     this.updateCamera(t);
+    this.updateBoard(t);
     this.updateBlasts(t);
     this.uniforms.uPx.value = (2 * Math.tan((this.camera.fov * Math.PI) / 360)) / this.pixelHeight;
     this.env.update(t, this.pixelHeight);
@@ -399,19 +438,72 @@ export class BattleScene {
   }
 
   updateCamera(t) {
-    if (this.free) {
-      this.controls.update();
-      return;
+    if (this.free) this.controls.update();
+    else {
+      const p = this.view === "tactical" ? boardPose(this.used, this.lens) : this.director.pose(t);
+      this.camera.position.set(...p.pos);
+      // Portrait screens need a wider lens to keep the same subjects in frame.
+      const fov = this.camera.aspect < 1 && !p.fit ? Math.min(80, p.fov * 1.55) : p.fov;
+      if (Math.abs(this.camera.fov - fov) > 0.01) {
+        this.camera.fov = fov;
+        this.camera.updateProjectionMatrix();
+      }
+      this.look.set(...p.look);
+      this.camera.lookAt(this.look);
     }
-    const p = this.director.pose(t);
-    this.camera.position.set(...p.pos);
-    // Portrait screens need a wider lens to keep the same subjects in frame.
-    const fov = this.camera.aspect < 1 ? Math.min(80, p.fov * 1.55) : p.fov;
-    if (Math.abs(this.camera.fov - fov) > 0.01) {
-      this.camera.fov = fov;
-      this.camera.updateProjectionMatrix();
-    }
-    this.camera.lookAt(...p.look);
+    this.camera.updateMatrixWorld();
+    this.aimShadows();
+  }
+
+  /** Spends the shadow map on the part of the field in view. */
+  aimShadows() {
+    if (!this.q.shadow) return;
+    const { sun } = this.env;
+    const at = this.free ? this.controls.target : this.look;
+    const r = clamp(this.camera.position.distanceTo(at) * 0.85, 24, 125);
+    sun.target.position.copy(at);
+    sun.target.updateMatrixWorld();
+    sun.position.copy(at).addScaledVector(SUN_DIR, 260);
+    const c = sun.shadow.camera;
+    Object.assign(c, { left: -r, right: r, top: r, bottom: -r, near: 40, far: 520 });
+    c.updateProjectionMatrix();
+  }
+
+  /** The shot on screen, or null while the viewer holds the camera. */
+  shotAt(t) {
+    if (this.free || this.view === "tactical") return null;
+    return this.director.shots[this.director.shotIndex(t)];
+  }
+
+  /** The volley the viewer should be following: the one this shot is about, else the biggest under way. */
+  fireAt(t) {
+    const shot = this.shotAt(t);
+    if (shot?.fire && t > shot.fire.launch - 1 && t < shot.fire.end + 1.2) return shot.fire;
+    const live = this.tl.fires.filter((f) => t > f.launch - 0.2 && t < f.end + 0.8);
+    return live.length ? live.reduce((m, f) => (f.score > m.score ? f : m)) : null;
+  }
+
+  /** Whose weapon reach to show: the picked stack, or whoever is firing. */
+  focusAt(t) {
+    if (this.selected !== null && stackState(this.tl.stacks[this.selected], t).onField) return this.selected;
+    return this.fireAt(t)?.a ?? null;
+  }
+
+  updateBoard(t) {
+    const { tl } = this;
+    const shot = this.shotAt(t);
+    const overview = this.view === "tactical" || shot?.kind === "board";
+    let level = this.view === "cinematic" ? 0 : overview ? 1 : this.free ? 0.8 : 0.42;
+    level *= smooth((t - 2.4) / 1.2) * (1 - smooth((t - tl.endT - 0.5) / 1.2));
+    const focus = this.focusAt(t);
+    const reach = (i) => {
+      if (this.selected !== null) return i === this.selected ? 1 : 0;
+      return i === focus && !overview ? 1.3 : 0;
+    };
+    const zones = !overview ? 0 : this.selected === null ? 0.8 : 0.2;
+    this.board.update(t, { level, reach, zones, selected: this.selected });
+    this.boardLevel = level;
+    this.overview = overview;
   }
 
   updateBlasts(t) {
@@ -459,6 +551,32 @@ export class BattleScene {
   render(focus = 0) {
     this.grade.uniforms.uFocus.value = focus;
     this.composer.render();
+  }
+
+  /** A world position as board squares. */
+  toBoard(v) {
+    return { x: worldToGrid(v.x), y: worldToGrid(v.z) };
+  }
+
+  /** Screen position of a spot on the board, given in squares. */
+  projectBoard(gx, gy) {
+    const w = gridToWorld(gx, gy);
+    return this.project(w.x, BOARD_Y, w.z);
+  }
+
+  /** The stack under a screen point, if any. */
+  pick(x, y, t) {
+    let best = null;
+    this.tl.stacks.forEach((s, i) => {
+      if (!stackState(s, t).onField || t < s.warpIn) return;
+      const o = stackPose(this.tl, s, t);
+      const g = boardPos(s, t);
+      for (const p of [this.project(o.x, o.y, o.z), this.projectBoard(g.x, g.y)]) {
+        const d = p ? Math.hypot(p.x - x, p.y - y) : Infinity;
+        if (d < 70 && (!best || d < best.d)) best = { i, d };
+      }
+    });
+    return best ? best.i : null;
   }
 
   /** Screen position of a stack, or null when it is behind the camera or out of frame. */

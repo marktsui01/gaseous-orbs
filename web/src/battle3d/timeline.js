@@ -5,8 +5,9 @@
 // glide together and volleys overlap, but outcomes (who fires, how many torpedoes hit, who dies)
 // always follow log order.
 import { buildReplayFrames, classifyHullVisual } from "../vcr_viewer.js";
+import { hullForm } from "./hulls.js";
 
-export const CELL = 16;
+export const CELL = 20;
 const DT = 0.05;
 const INTRO = 5;
 const OUTRO = 7;
@@ -33,13 +34,12 @@ export function hashString(s) {
   return h >>> 0;
 }
 
-/** Spacing between ships of one stack, by hull family. */
-const SPACING = { escort: 3.6, cruiser: 5.4, capital: 8.6, bomber: 5, utility: 5, starbase: 0 };
 const SHIP_VALUE = { escort: 1, cruiser: 2.2, capital: 5, bomber: 1.6, utility: 0.8, starbase: 8 };
 
 export function gridToWorld(gx, gy) {
   return { x: (gx - 4.5) * CELL, z: (gy - 4.5) * CELL };
 }
+export const worldToGrid = (v) => v / CELL + 4.5;
 
 const BEAM_COLORS = [
   [1.0, 0.45, 0.14], // point blank
@@ -76,20 +76,31 @@ export function weaponLook(comp, isTorp) {
   return { style, color, power: clamp(Math.sqrt((beam?.damage || 20) / 60), 0.5, 2.2) };
 }
 
-/** Wedge formation: ship 0 leads, the rest fan out behind it in shallow layers. */
-export function formationOffset(k, spacing) {
-  if (k === 0) return { x: 0, y: 0, z: 0 };
-  let row = 1;
-  let i = k - 1;
-  while (i >= row + 1) {
-    i -= row + 1;
-    row += 1;
+/**
+ * Where each ship of a stack flies relative to the stack's centre: a staggered block, packed so that
+ * even big stacks stay close to the size of their combat square.
+ */
+export function formation(count, [w, h, l]) {
+  const step = [w * 1.22 + 0.3, Math.max(h * 1.5, 2.6), l * 1.1 + 0.3];
+  const n = [1, 1, 1];
+  while (n[0] * n[1] * n[2] < count) {
+    // Grow the axis that keeps the block smallest, a little reluctant to stack upwards.
+    const cost = [n[0] * step[0], n[1] * step[1] * 1.5, n[2] * step[2] * 0.9];
+    n[cost.indexOf(Math.min(...cost))] += 1;
   }
-  return {
-    x: (i - row / 2) * spacing * 1.15 + (hash(k, 3) - 0.5) * spacing * 0.2,
-    y: (hash(k, 5) - 0.5) * spacing * 0.9,
-    z: -row * spacing * 0.95 + (hash(k, 4) - 0.5) * spacing * 0.25,
-  };
+  return Array.from({ length: count }, (_, k) => {
+    const row = Math.floor(k / (n[0] * n[1]));
+    const slot = k % (n[0] * n[1]);
+    const col = slot % n[0];
+    const layer = Math.floor(slot / n[0]);
+    const inRow = Math.min(n[0], Math.min(count - row * n[0] * n[1], n[0] * n[1]) - layer * n[0]);
+    const x = col - (inRow - 1) / 2;
+    return {
+      x: (x + (layer % 2) * 0.25 * (n[0] > 1 ? 1 : 0)) * step[0] + (hash(k, 3) - 0.5) * w * 0.12,
+      y: (layer - (n[1] - 1) / 2) * step[1] + (hash(k, 5) - 0.5) * h * 0.5,
+      z: ((n[2] - 1) / 2 - row) * step[2] - Math.abs(x) * l * 0.16 + (hash(k, 4) - 0.5) * l * 0.1,
+    };
+  });
 }
 
 function catmull(p0, p1, p2, p3, u) {
@@ -138,7 +149,8 @@ export function buildTimeline(replay, catalog = null) {
     const family = classifyHullVisual(s.design?.hull, catalog);
     const start = gridToWorld(s.start_x, s.start_y);
     const ang = i * 2.399;
-    const lane = family === "starbase" ? 0 : 3.4;
+    const lane = family === "starbase" ? 0 : 2.6;
+    const places = formation(s.count, hullForm(s.design?.hull).size);
     return {
       index: i,
       id: s.stack_id,
@@ -146,20 +158,19 @@ export function buildTimeline(replay, catalog = null) {
       design: s.design,
       family,
       count: s.count,
-      spacing: SPACING[family],
       value: SHIP_VALUE[family],
       maxShields: s.max_shields,
       maxArmor: s.max_armor,
       lane: {
         x: Math.cos(ang) * lane,
-        y: family === "starbase" ? -3 : ((i % 5) - 2) * 4.2,
+        y: family === "starbase" ? -3 : ((i % 5) - 2) * 3.6,
         z: Math.sin(ang) * lane,
       },
       start,
       segs: [],
       states: [{ t: -1, shields: s.max_shields, armor: s.max_armor }],
       ships: Array.from({ length: s.count }, (_, k) => ({
-        offset: formationOffset(k, SPACING[family]),
+        offset: places[k],
         deathT: Infinity,
         flashes: [],
       })),
@@ -196,7 +207,7 @@ export function buildTimeline(replay, catalog = null) {
 
     let maxSteps = 0;
     for (const m of rd.moves.values()) maxSteps = Math.max(maxSteps, m.length);
-    const moveDur = maxSteps ? (rd.fires.length ? 0.9 + 0.32 * maxSteps : 0.6 + 0.3 * maxSteps) : 0.25;
+    const moveDur = maxSteps ? 1.35 + 0.34 * maxSteps : 0.25;
     for (const [sid, moves] of rd.moves) {
       const s = byId.get(sid);
       const last = s.segs[s.segs.length - 1];
@@ -230,8 +241,10 @@ export function buildTimeline(replay, catalog = null) {
 
       const pa = stackCell(a);
       const pb = stackCell(b);
+      const [sa, sb] = [a, b].map((x) => frames[f.idx - 1].stacks.get(x.id));
+      const weapon = f.torp ? comp?.kind?.Torpedo : comp?.kind?.Beam;
       const dist = Math.hypot(pa.x - pb.x, pa.z - pb.z);
-      const travel = f.torp ? 0.75 + dist / 75 : 0.1;
+      const travel = f.torp ? 0.75 + dist / 94 : 0.1;
       const n = f.torp
         ? clamp(f.shots, 1, MAX_TORPS_PER_VOLLEY)
         : clamp(aShips.length * Math.min(2, slot?.count || 1), 1, MAX_BEAMS_PER_VOLLEY);
@@ -315,6 +328,9 @@ export function buildTimeline(replay, catalog = null) {
         shieldsDown: shielded && after.shields === 0 && after.count > 0,
         wiped,
         weapon: f.weapon_name,
+        // Combat distance and weapon reach, both in squares; diagonals count as one.
+        dist: Math.max(Math.abs(sa.x - sb.x), Math.abs(sa.y - sb.y)),
+        reach: weapon ? weapon.range + (a.family === "starbase" ? 1 : 0) : null,
         look,
         score,
         lead: shots[shots.length - 1 - Math.floor((n - 1) / 2)],
@@ -340,6 +356,13 @@ export function buildTimeline(replay, catalog = null) {
     }
     mark.end = phaseEnd;
     t = phaseEnd;
+  }
+
+  // The last round's shield regeneration happens after its final volley.
+  const last = frames[frames.length - 1].stacks;
+  for (const s of stacks) {
+    const st = last.get(s.id);
+    s.states.push({ t: Math.max(t, s.lastState + 0.01), shields: st.shields, armor: st.armor });
   }
 
   const endT = t + 0.6;
@@ -376,6 +399,22 @@ function rawPosition(s, t) {
     p = t >= seg.t1 ? seg.pts[seg.pts.length - 1] : pathAt(seg.pts, smooth((t - seg.t0) / (seg.t1 - seg.t0)));
   }
   return p;
+}
+
+/** A stack's place on the 10x10 combat board, in (fractional) squares, without its flying offset. */
+export function boardPos(s, t) {
+  const p = rawPosition(s, t);
+  return { x: worldToGrid(p.x), y: worldToGrid(p.z) };
+}
+
+/** The stack this one is shooting at, for turret tracking and target lines. */
+export function targetOf(s, t) {
+  let cur = null;
+  for (const a of s.aims) {
+    if (a.t > t) break;
+    if (!a.weak || !cur) cur = a;
+  }
+  return cur;
 }
 
 /** Samples smoothed position, heading, bank and speed for each stack at a fixed step. */

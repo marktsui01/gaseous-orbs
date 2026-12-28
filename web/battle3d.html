@@ -9,20 +9,39 @@
 <body>
   <canvas id="stage" aria-label="3D battle replay"></canvas>
   <div id="labels" aria-hidden="true"></div>
+  <div id="chips" aria-hidden="true"><b></b><b></b><b></b><b></b></div>
 
-  <header id="intel" class="hud">
+  <header id="intel">
     <p id="site-year"></p>
     <h1 id="site-name"></h1>
     <ul id="forces"></ul>
+    <figure id="board-map">
+      <canvas id="map" title="Click a stack to inspect it" aria-label="Map of the 10 by 10 combat board"></canvas>
+      <figcaption id="map-note"></figcaption>
+    </figure>
   </header>
 
   <nav id="tools" class="hud" aria-label="View options">
     <label class="pick"><span class="sr">Battle</span><select id="battle-select"></select></label>
-    <button id="btn-camera" type="button" aria-pressed="true" title="Automatic camera (C). Drag the scene to take over.">Auto camera</button>
+    <button id="btn-camera" type="button" class="hidden" title="Hand the camera back (C)">Reset camera</button>
+    <div class="seg" role="group" aria-label="View">
+      <button id="view-cinematic" type="button" title="Film only, no overlays (1)">Cinematic</button>
+      <button id="view-balanced" type="button" title="Movement on the board, then close-ups (2)">Balanced</button>
+      <button id="view-tactical" type="button" title="The whole board with weapon reach (3)">Tactical</button>
+    </div>
     <button id="btn-labels" type="button" aria-pressed="true" title="Stack labels (L)">Labels</button>
-    <button id="btn-grid" type="button" aria-pressed="false" title="10×10 combat grid (G)">Grid</button>
+    <button id="btn-map" type="button" aria-pressed="true" title="Board map (M)">Map</button>
+    <button id="btn-log" type="button" aria-pressed="false" title="Battle log (B)">Log</button>
     <button id="btn-full" type="button" title="Full screen (F)">Full screen</button>
   </nav>
+
+  <aside id="side">
+    <section id="details" class="hidden" aria-label="Stack details">
+      <button id="btn-close" type="button" aria-label="Close details">×</button>
+      <div id="details-body"></div>
+    </section>
+    <section id="log" class="hidden" aria-label="Battle log"><ol id="log-list"></ol></section>
+  </aside>
 
   <div id="caption" class="hud" role="status"></div>
 

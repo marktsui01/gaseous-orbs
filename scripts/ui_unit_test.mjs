@@ -70,14 +70,14 @@ async function stopServer(child) {
 }
 
 // The 3D viewer overlaps moves and volleys for show; the outcome must still match the event log.
-async function testBattle3dTimeline() {
-  const { buildTimeline, stackState } = await import(
-    pathToFileURL(path.join(ROOT, "web", "src", "battle3d", "timeline.js")).href
-  );
+async function testBattle3dTimeline(catalog) {
+  const load = (file) => import(pathToFileURL(path.join(ROOT, "web", "src", "battle3d", file)).href);
+  const { buildTimeline, stackState } = await load("timeline.js");
+  const { buildHull } = await load("hulls.js");
   const battles = JSON.parse(fs.readFileSync(path.join(ROOT, "web", "samples", "battles.json"), "utf8"));
   assert(battles.length > 0);
   for (const battle of battles) {
-    const tl = buildTimeline(battle);
+    const tl = buildTimeline(battle, catalog);
     const label = `${battle.planet_name || "Deep space"} ${battle.year}`;
     const final = tl.frames[tl.frames.length - 1].stacks;
     for (const s of tl.stacks) {
@@ -85,6 +85,7 @@ async function testBattle3dTimeline() {
       const want = final.get(s.id);
       assert.equal(got.alive, want.count, `${label} #${s.id}: surviving ships`);
       assert.equal(got.armor, want.armor, `${label} #${s.id}: armour`);
+      if (got.alive) assert.equal(got.shields, want.shields, `${label} #${s.id}: shields`);
       assert.equal(s.warpOut < Infinity, want.disengaged, `${label} #${s.id}: escape`);
       for (let i = 1; i < s.states.length; i++) {
         assert(s.states[i].t >= s.states[i - 1].t, `${label} #${s.id}: damage out of order`);
@@ -94,16 +95,26 @@ async function testBattle3dTimeline() {
       assert(tl.stacks[shot.a].ships[shot.as].deathT >= shot.t0, `${label}: a destroyed ship fired`);
     }
     tl.fires.forEach((f, i) => {
+      assert(f.reach !== null, `${label}: no known reach for ${f.weapon}`);
+      assert(f.dist <= f.reach, `${label}: ${f.weapon} hits at ${f.dist}, beyond its reach of ${f.reach}`);
       if (!f.torp || f.shots > 72) return;
       const mine = tl.shots.filter((s) => s.fire === i);
       assert.equal(mine.length, f.shots, `${label}: torpedoes shown`);
       assert.equal(mine.filter((s) => s.hit).length, f.hits, `${label}: torpedo hits shown`);
     });
   }
+  const guns = catalog.components.filter((c) => c.kind.Beam || c.kind.Torpedo).slice(0, 2);
+  for (const hull of catalog.hulls) {
+    const design = { hull: hull.id, slots: guns.map((c) => ({ component: c.id, count: 4 })) };
+    const mesh = buildHull(design, catalog, [1, 0.2, 0.2], true);
+    assert(mesh.count >= 300, `${hull.id}: hull has almost no geometry`);
+    for (const key of ["pos", "normal", "color", "mat", "part", "mount"]) {
+      assert(mesh[key].every(Number.isFinite), `${hull.id}: broken ${key} values`);
+    }
+  }
 }
 
 async function main() {
-  await testBattle3dTimeline();
   assert(fs.existsSync(SERVER_BIN), `Missing server binary at ${SERVER_BIN}; run cargo build --bin server`);
 
   const vcrMod = await import(pathToFileURL(path.join(ROOT, "web", "src", "vcr_viewer.js")).href);
@@ -293,6 +304,7 @@ async function main() {
     const catResp = await fetch(`${baseUrl}/api/catalog`);
     assert.equal(catResp.status, 200);
     const catalog = await catResp.json();
+    await testBattle3dTimeline(catalog);
     assert.equal(catalog.hulls.length, 36);
     assert.equal(catalog.components.length, 158);
     assert.equal(catalog.race_presets.length, 10);

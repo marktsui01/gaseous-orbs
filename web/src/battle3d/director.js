@@ -1,7 +1,11 @@
 // The automatic camera. It reads the finished timeline, so it can line up on the decisive volley
-// before it is fired. For each shot it scores several angles (clear line of sight, both subjects in
-// frame, light, planet behind) and keeps the best. Camera pose is a pure function of time.
-import { clamp, hash, lerp, shipPose, smooth, stackPose, stackState } from "./timeline.js";
+// before it is fired. For each shot it scores several angles (attacker and target both in frame, clear
+// line of sight, light, planet behind) and keeps the best. Camera pose is a pure function of time.
+//
+// With `board` on, every round's movement is shown from above over the combat board, always from the
+// same side, so close-ups can be placed on the grid.
+import { boardPos, CELL, clamp, gridToWorld, hash, lerp, shipPose, smooth, stackPose, stackState } from "./timeline.js";
+import { BOARD_Y } from "./board.js";
 import { PLANET_POS, SUN_DIR } from "./environment.js";
 
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -15,7 +19,56 @@ const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const mix = (a, b, u) => [lerp(a[0], b[0], u), lerp(a[1], b[1], u), lerp(a[2], b[2], u)];
 const rotY = (d, a) => [d[0] * Math.cos(a) + d[2] * Math.sin(a), d[1], -d[0] * Math.sin(a) + d[2] * Math.cos(a)];
 
-export function buildDirector(tl, shipInfo, reducedMotion) {
+/**
+ * Looks down at the board from its near side, fitting world points into the part of the screen that
+ * the panels leave free. `lens` gives the aspect and the covered fraction of each edge.
+ */
+export function boardPose(points, { aspect, left = 0, right = 0, top = 0, bottom = 0, lift = 0 }, fov = 36) {
+  const el = 0.95;
+  const [sin, cos] = [Math.sin(el), Math.cos(el)];
+  const tanV = Math.tan((fov * Math.PI) / 360);
+  const [tx, ty] = [tanV * aspect * (0.96 - left - right), tanV * (0.98 - top - bottom)];
+  const lo = [0, 1, 2].map((a) => Math.min(...points.map((p) => p[a])));
+  const hi = [0, 1, 2].map((a) => Math.max(...points.map((p) => p[a])));
+  const c = lo.map((v, a) => (v + hi[a]) / 2);
+  let d = 40;
+  for (const p of points) {
+    const r = sub(p, c);
+    const depth = -r[1] * sin - r[2] * cos;
+    d = Math.max(d, Math.abs(r[0]) / tx - depth, Math.abs(r[1] * cos - r[2] * sin) / ty - depth);
+  }
+  const [sx, sy] = [(left - right) * tanV * aspect * d, (bottom - top - lift) * tanV * d];
+  const look = add(c, [-sx, -sy * cos, sy * sin]);
+  return { pos: add(look, [0, sin * d, cos * d]), look, fov, fit: true };
+}
+
+/** Corners of the part of the board this battle ever uses, with a margin. */
+export function usedBoard(tl) {
+  const pts = tl.stacks.flatMap((s) => [s.start, ...s.segs.flatMap((g) => g.pts)]);
+  const span = (k) => {
+    const [lo, hi] = [Math.min(...pts.map((p) => p[k])), Math.max(...pts.map((p) => p[k]))];
+    const half = Math.max(CELL * 3.2, (hi - lo) / 2 + CELL * 1.1);
+    // Slide back onto the board where the margin would run off it.
+    const mid = clamp((lo + hi) / 2, -CELL * 5.4 + Math.min(half, CELL * 5.4), CELL * 5.4 - Math.min(half, CELL * 5.4));
+    return [mid - half, mid + half];
+  };
+  const [x, z] = [span("x"), span("z")];
+  return [[x[0], z[0]], [x[1], z[0]], [x[1], z[1]], [x[0], z[1]]].map((p) => [p[0], BOARD_Y, p[1]]);
+}
+
+/** Whether a world point is inside the picture. */
+export function inFrame(p, cam, aspect, margin = 0.95) {
+  const f = norm(sub(cam.look, cam.pos));
+  const r = norm([-f[2], 0, f[0]]);
+  const u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
+  const v = sub(p, cam.pos);
+  const z = dot(v, f);
+  if (z <= 0) return false;
+  const tan = Math.tan((cam.fov * Math.PI) / 360);
+  return Math.abs(dot(v, r)) < z * tan * aspect * margin && Math.abs(dot(v, u)) < z * tan * margin;
+}
+
+export function buildDirector(tl, shipInfo, { reducedMotion = false, board = false, lens = { aspect: 1.6 } } = {}) {
   const tmp = {};
   const shipAt = (si, k, t) => {
     const p = shipPose(tl, tl.stacks[si], k, t, tmp);
@@ -68,6 +121,28 @@ export function buildDirector(tl, shipInfo, reducedMotion) {
         },
       };
     },
+    // The manoeuvre seen from above, over the numbered board.
+    board(shot) {
+      const pts = [];
+      for (const t of [shot.t0 + 0.05, shot.t1]) {
+        for (const i of onField(t)) {
+          const g = boardPos(tl.stacks[i], t);
+          for (const [dx, dy] of [[-1.3, -1.3], [1.3, 1.3]]) {
+            const w = gridToWorld(g.x + dx, g.y + dy);
+            pts.push([w.x, BOARD_Y, w.z]);
+          }
+        }
+      }
+      if (!pts.length) pts.push(...usedBoard(tl));
+      return {
+        subjects: () => [],
+        pose: (t) => {
+          const p = boardPose(pts, lens);
+          const u = clamp((t - shot.t0) / (shot.t1 - shot.t0), 0, 1);
+          return { ...p, pos: mix(p.pos, p.look, reducedMotion ? 0 : 0.06 * smooth(u)) };
+        },
+      };
+    },
     // Travelling beside a moving stack.
     track(shot, c) {
       const si = shot.stack;
@@ -117,30 +192,30 @@ export function buildDirector(tl, shipInfo, reducedMotion) {
         },
       };
     },
-    // On the receiving end.
+    // On the receiving end: past the victim, looking back at whoever is shooting.
     victim(shot, c) {
       const f = shot.fire;
       const v = f.lead.bs;
       const B0 = shipAt(f.b, v, f.impact);
-      const A0 = stackAt(f.a, f.impact);
+      const A0 = stackAt(f.a, f.launch);
+      const L = len(sub(A0, B0));
       const dir = angleTo(B0, A0);
       const r = radius[f.b];
-      const s = Math.min(spread(f.b, f.launch), r * 4);
+      const s = Math.min(spread(f.b, f.launch), r * 3);
       return {
         subjects: (t) => [
           { p: shipAt(f.b, v, t), i: f.b, ship: v, main: true },
-          { p: mix(B0, A0, 0.25), i: f.a, soft: true },
+          { p: A0, i: f.a },
         ],
         pose: (t) => {
           const u = (t - shot.t0) / (shot.t1 - shot.t0);
           const B = shipAt(f.b, v, Math.min(t, tl.stacks[f.b].ships[v].deathT));
-          const d = (r * 2.6 + s * 0.9 + 2) * c.reach * lerp(1.12, 0.9, smooth(u));
-          const a = c.side * lerp(0.75, 1.25, c.lift) + c.side * u * 0.22;
-          const out = rotY(dir, a);
+          const d = (r * 2.5 + s * 0.8 + 3) * c.reach * lerp(1.1, 0.92, smooth(u));
+          const out = rotY(dir, c.side * (c.angle + u * 0.16));
           return {
-            pos: add(add(B, out, d), [0, 1, 0], r * (0.3 + c.lift * 1.3)),
-            look: add(B, dir, r * 0.35),
-            fov: 38,
+            pos: add(add(B, out, d), [0, 1, 0], r * (0.35 + c.lift * 1.2)),
+            look: add(B, dir, Math.min(L * 0.5, d * 0.75)),
+            fov: 42,
           };
         },
       };
@@ -163,9 +238,11 @@ export function buildDirector(tl, shipInfo, reducedMotion) {
       return {
         subjects: (t) => [{ p: stackAt(f.b, t), i: f.b, main: true }],
         pose: (t) => {
-          const hold = spread(f.b, f.launch) * 1.6 + radius[f.b] * 2 + 5;
+          const hold = spread(f.b, f.launch) * 1.4 + radius[f.b] * 2 + 5;
           const total = len(sub(B0, P(0)));
-          const along = Math.min(eased(t) * total - 7 * c.reach, total - hold);
+          // Start behind the launching ship, then close in with the salvo.
+          const back = lerp(radius[f.a] * 2.6 + 7, 7, smooth(eased(t) * 2.5)) * c.reach;
+          const along = Math.min(eased(t) * total - back, total - hold);
           let pos = add(P(0), dir, along);
           pos = add(pos, right, c.side * (2.2 + 1.5 * c.lift));
           pos = add(pos, [0, 1, 0], 1.6 + c.lift * 3);
@@ -205,6 +282,15 @@ export function buildDirector(tl, shipInfo, reducedMotion) {
   function scoreShot(shot, built) {
     let score = 0;
     const span = shot.t1 - shot.t0;
+    // Reward showing whole exchanges: the attacker as it fires and the target as it is hit.
+    for (const f of tl.fires) {
+      if (f.impact < shot.t0 || f.launch > shot.t1) continue;
+      const w = f === shot.fire ? 5 : 1;
+      const seen = (i, ship, t) => t >= shot.t0 && t <= shot.t1 && inFrame(shipAt(i, ship, t), built.pose(t), lens.aspect);
+      const a = seen(f.a, f.lead.as, f.launch);
+      const b = seen(f.b, f.lead.bs, f.impact);
+      score += w * (a && b ? 1 : a || b ? 0.3 : 0);
+    }
     for (const u of [0.08, 0.35, 0.65, 0.95]) {
       const t = shot.t0 + span * u;
       const { pos, look, fov } = built.pose(t);
@@ -237,29 +323,33 @@ export function buildDirector(tl, shipInfo, reducedMotion) {
       const half = ((fov * Math.PI) / 180) * 0.5;
       for (const sb of subjects) {
         const ang = Math.acos(clamp(dot(norm(sub(sb.p, pos)), view), -1, 1));
-        if (ang > half * 0.85) score -= (sb.soft ? 0.6 : 2.2) * Math.min(3, ang / half - 0.85 + 0.3);
+        if (ang > half * 0.85) score -= 2.2 * Math.min(3, ang / half - 0.85 + 0.3);
       }
       score += 0.9 * dot(sunDir, [-view[0], -view[1], -view[2]]); // lit side towards us
       if (tl.replay.planet_name) {
         const toPlanet = norm(sub([PLANET_POS.x, PLANET_POS.y, PLANET_POS.z], pos));
-        score += 1.6 * smooth((dot(view, toPlanet) - 0.55) / 0.35);
+        score += 0.9 * smooth((dot(view, toPlanet) - 0.55) / 0.35);
       }
     }
     return score;
   }
 
   function resolve(shot, n, prevSide) {
+    if (shot.kind === "board") return { ...shot, pose: makers.board(shot).pose, side: prevSide, score: 0 };
     let best = null;
     const roundish = shot.kind === "wide" || shot.kind === "hero";
     const azs = roundish ? [0, 1, 2, 3, 4, 5, 6, 7].map((k) => (k / 8) * Math.PI * 2 + hash(n, 3)) : [0];
+    const angles = shot.kind === "victim" ? [1.75, 2.2, 2.65] : [0];
     for (const side of [1, -1]) {
       for (const lift of [0.15, 0.55, 1]) {
         for (const reach of roundish ? [1] : [1, 1.35]) {
           for (const az of azs) {
-            const built = makers[shot.kind](shot, { side, lift, reach, az });
-            const score =
-              scoreShot(shot, built) + (side === prevSide ? 0.4 : 0) - (reach - 1) * 1.5 + hash(n, side + lift * 9, az * 5) * 0.8;
-            if (!best || score > best.score) best = { score, side, pose: built.pose };
+            for (const angle of angles) {
+              const built = makers[shot.kind](shot, { side, lift, reach, az, angle });
+              const score =
+                scoreShot(shot, built) + (side === prevSide ? 0.4 : 0) - (reach - 1) * 1.5 + hash(n, side + lift * 9, (az + angle) * 5) * 0.8;
+              if (!best || score > best.score) best = { score, side, pose: built.pose };
+            }
           }
         }
       }
@@ -274,7 +364,7 @@ export function buildDirector(tl, shipInfo, reducedMotion) {
   };
   const biggest = tl.stacks.map((_, i) => i).filter((i) => tl.stacks[i].family !== "starbase").sort((a, b) => strength(b) - strength(a));
   push("wide", 0, 3.3);
-  push("track", 3.3, tl.rounds[0]?.fireT ?? tl.intro + 2, { stack: biggest[0] ?? 0 });
+  push(board ? "board" : "track", 3.3, tl.rounds[0]?.fireT ?? tl.intro + 2, { stack: biggest[0] ?? 0 });
 
   tl.rounds.forEach((rd, ri) => {
     const fires = tl.fires.filter((f) => f.round === rd.round);
@@ -284,7 +374,8 @@ export function buildDirector(tl, shipInfo, reducedMotion) {
         return stackState(s, rd.t).onField && s.segs.some((g) => g.t0 === rd.t);
       });
       const dur = rd.fireT - rd.t;
-      if (movers.length && dur > 1.5 && ri % 2) push("track", rd.t, rd.fireT, { stack: movers[ri % Math.min(2, movers.length)] });
+      if (movers.length && board) push("board", rd.t, rd.fireT);
+      else if (movers.length && dur > 1.5 && ri % 2) push("track", rd.t, rd.fireT, { stack: movers[ri % Math.min(2, movers.length)] });
       else push("wide", rd.t, rd.fireT);
     }
     let t = rd.fireT;

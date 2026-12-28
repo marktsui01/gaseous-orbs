@@ -13,11 +13,11 @@ npm install --silent --no-audit --no-fund "three@${THREE_VERSION}" "esbuild@${ES
 cat > entry.js <<'JS'
 export {
   ACESFilmicToneMapping, AdditiveBlending, BackSide, BoxGeometry, BufferAttribute, BufferGeometry,
-  Color, CubeCamera, CylinderGeometry, DirectionalLight, DoubleSide, DynamicDrawUsage, Group,
+  CanvasTexture, Color, CubeCamera, CylinderGeometry, DirectionalLight, DoubleSide, DynamicDrawUsage, Group,
   HalfFloatType, HemisphereLight, IcosahedronGeometry, InstancedBufferAttribute,
   InstancedBufferGeometry, InstancedMesh, LinearFilter, LineBasicMaterial, LineSegments, Matrix4,
-  Mesh, MeshStandardMaterial, OrthographicCamera, PerspectiveCamera, PlaneGeometry, PMREMGenerator,
-  PointLight, Points, Quaternion, RepeatWrapping, Scene, ShaderMaterial, SphereGeometry, Vector2,
+  Mesh, MeshDepthMaterial, MeshStandardMaterial, OrthographicCamera, PCFShadowMap, PerspectiveCamera, PlaneGeometry, PMREMGenerator,
+  PointLight, Points, Quaternion, RepeatWrapping, RGBADepthPacking, Scene, ShaderMaterial, SphereGeometry, Vector2,
   Vector3, Vector4, WebGLCubeRenderTarget, WebGLRenderer, WebGLRenderTarget,
 } from "three";
 export { OrbitControls } from "three/addons/controls/OrbitControls.js";

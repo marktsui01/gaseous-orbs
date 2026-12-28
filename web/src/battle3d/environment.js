@@ -213,7 +213,7 @@ export function buildEnvironment(renderer, scene, replay, quality) {
             float rim = pow(1.0 - max(dot(n, v), 0.0), 3.2);
             c = mix(c, uAir * day * 0.5, rim * 0.85);
             c += uAir * rim * smoothstep(-0.35, 0.2, l) * 0.2;
-            c += vec3(1.0, 0.3, 0.05) * t.a * 2.2;
+            c += vec3(1.0, 0.3, 0.05) * t.a * 0.7;
             gl_FragColor = vec4(c, 1.0);
           }`,
       })
@@ -269,6 +269,7 @@ export function buildEnvironment(renderer, scene, replay, quality) {
   scene.add(group);
 
   return {
+    sun,
     hasPlanet: Boolean(p),
     update(t, pxH) {
       if (group.userData.spin) group.userData.spin.rotation.y = rnd(9) * 6.28 + t * 0.004;

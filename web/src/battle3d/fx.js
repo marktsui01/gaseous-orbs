@@ -444,7 +444,7 @@ export function makeExhaust(nozzles, count, color, uniforms) {
       const p = (i, end) => {
         const a = (i / sides) * Math.PI * 2;
         const rr = end ? r * 0.1 : r * 0.85;
-        return [x + Math.cos(a) * rr, y + Math.sin(a) * rr, z - (end ? r * 9 : 0)];
+        return [x + Math.cos(a) * rr, y + Math.sin(a) * rr, z - (end ? r * 6.5 : 0)];
       };
       const [a, b, c, d] = [p(k, 0), p(k + 1, 0), p(k + 1, 1), p(k, 1)];
       pos.push(...a, ...b, ...c, ...a, ...c, ...d);
@@ -467,8 +467,8 @@ export function makeExhaust(nozzles, count, color, uniforms) {
     `uniform float uTime; uniform vec3 uColor; varying float vU, vT;
     void main() {
       float f = pow(1.0 - vU, 2.2) * (0.85 + 0.15 * sin(uTime * 70.0 + vU * 20.0));
-      vec3 c = mix(uColor, vec3(0.75, 0.9, 1.0), 0.55 * (1.0 - vU));
-      gl_FragColor = vec4(c * f * 1.5 * clamp(vT * 1.4, 0.0, 1.6), 1.0);
+      vec3 c = mix(uColor, vec3(0.75, 0.9, 1.0), 0.4 * (1.0 - vU));
+      gl_FragColor = vec4(c * f * 0.8 * clamp(vT * 1.2, 0.0, 1.4), 1.0);
     }`
   );
   const mesh = new InstancedMesh(g, mat, count);
