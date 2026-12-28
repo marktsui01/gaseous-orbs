@@ -2,6 +2,7 @@
 
 pub mod ai_legacy;
 pub mod combat;
+mod fair_start;
 pub mod galaxy;
 pub mod planet_names;
 pub mod rules;

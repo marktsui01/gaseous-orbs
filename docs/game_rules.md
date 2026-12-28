@@ -132,6 +132,7 @@ All Arena matches use the 10 stock PRT presets defined in `sim_core::rules::race
 
 Every empire starts in **year `2400`** with:
 - A Homeworld at `100%` ideal environment, mineral concentrations `(85, 85, 85)`, surface `(350 I, 280 B, 260 G)`, `10` mines, `10` factories, a planetary scanner, and an `OrbitalStarbase` (except `Ar`, which has `0` mines/factories/scanner and an orbital colony).
+- **Comparable surroundings** (`crates/sim_core/src/fair_start.rs`): the generator aims to keep the best outer seat's nearby worlds within about `1.25x` of the worst's, by moving some homes to another star (homes end up at most `20%` closer together) and swapping environments between unowned worlds. It never looks at the players' races, so a narrow or off-centre habitat range still finds fewer habitable worlds. With 5+ players, seats near the middle of the map are not moved and keep most of their extra worlds, because they can be attacked from every side.
 - `1` Scout + `1` Colony Ship carrying `2,500` colonists (plus PRT/LRT extras noted below).
 - Base population `25,000` (`17,500` with `Lsp`); `It` and `Pp` split starting population `80% / 40%` across **2 starting planets** on maps with `>= 36` stars (all Arena maps).
 

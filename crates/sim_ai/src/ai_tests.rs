@@ -6193,14 +6193,22 @@ fn ar_wave1_unowned_fe_freight_spoke_protect_and_ma_alchemy() {
     assert_eq!(unowned_ids.len(), 4);
     let spoke_ge_id = unowned_ids[0];
     let spoke_low_ge_id = unowned_ids[1];
-    let rich_unowned_id = unowned_ids[2];
-    let guarded_unowned_id = unowned_ids[3];
-
     let planet_xy = |planets: &[sim_core::state::Planet], pid: PlanetId| -> (f32, f32) {
         let p = planets.iter().find(|p| p.id == pid).unwrap();
         (p.x, p.y)
     };
     let hw_xy = planet_xy(&g.planets, hw_id);
+    // The guarded rock is the nearer one, so only the guard can make the freighter skip it.
+    let hw_distance = |pid: PlanetId| {
+        let (x, y) = planet_xy(&g.planets, pid);
+        (x - hw_xy.0).hypot(y - hw_xy.1)
+    };
+    let (guarded_unowned_id, rich_unowned_id) =
+        if hw_distance(unowned_ids[2]) < hw_distance(unowned_ids[3]) {
+            (unowned_ids[2], unowned_ids[3])
+        } else {
+            (unowned_ids[3], unowned_ids[2])
+        };
     let guarded_xy = planet_xy(&g.planets, guarded_unowned_id);
     let spoke_ge_xy = planet_xy(&g.planets, spoke_ge_id);
 
@@ -6211,6 +6219,10 @@ fn ar_wave1_unowned_fe_freight_spoke_protect_and_ma_alchemy() {
             p.is_orbital_colony = false;
             p.starbase = None;
             p.population = 0;
+        }
+        // No other rock may offer ironium closer to home.
+        if p.owner.is_none() {
+            p.surface = Minerals::zero();
         }
     }
     g.fleets.retain(|_, f| f.owner != 2);
@@ -6331,6 +6343,7 @@ fn ar_wave1_unowned_fe_freight_spoke_protect_and_ma_alchemy() {
         gu.surface = Minerals::new(2_000, 0, 0);
 
         let emp = g.empires.get_mut(&2).unwrap();
+        emp.planet_intel.clear();
         for &(pid, fe) in &[(rich_unowned_id, 1_200u32), (guarded_unowned_id, 2_000u32)] {
             emp.planet_intel.insert(
                 pid,

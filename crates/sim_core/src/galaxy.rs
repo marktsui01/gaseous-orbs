@@ -395,6 +395,9 @@ fn generate_galaxy_internal(
         }
         home_indices.push(best_idx);
     }
+    crate::fair_start::even_out_homes(&planets, &mut home_indices, width, height, seed);
+    crate::fair_start::deal_world_types(&mut planets, &home_indices, width, height, seed);
+
     let mut slot_rng = ChaCha8Rng::seed_from_u64(seed ^ 0x517c_c1b7_2722_0a95);
     home_indices.shuffle(&mut slot_rng);
 
