@@ -382,7 +382,7 @@ impl<'a> Swarm<'a> {
     fn pick_settlement(&self, f: &Fleet, load: u32) -> Option<usize> {
         let speed = f32::from(fleet_ideal_warp(f, self.emp)).powi(2).max(1.0);
         let value = |w: &World| {
-            let years = dist(w.x, w.y, f.x, f.y) / speed + knob("FERRYBASE", 3.0) as f32;
+            let years = dist(w.x, w.y, f.x, f.y) / speed + knob("FERRYBASE", 0.5) as f32;
             load.min(w.room) as f32 * (0.2 + w.hab as f32 / 100.0) / years
         };
         self.settle
@@ -448,7 +448,7 @@ impl<'a> Swarm<'a> {
             .filter(|r| r.intel.as_ref().and_then(|i| i.env).is_none())
             .count();
         let mut scout_need = if unknown > 10 {
-            (knob("SCOUTS", 7.0) as u32).saturating_sub(scouts)
+            (knob("SCOUTS", 11.0) as u32).saturating_sub(scouts)
         } else {
             0
         };
@@ -526,6 +526,17 @@ impl<'a> Swarm<'a> {
                 .filter_map(|(d, n)| d.map(|d| BuildQueueItem::new(QueueItemKind::Ship(d), n)))
                 .collect();
             q.extend(old.into_iter().filter(|i| !self.is_swarm_ship(i.kind)));
+            // Expert would have waited for its colony ships and freighters; use the yard for war.
+            let idle = !q.iter().any(|i| {
+                matches!(i.kind, QueueItemKind::Ship(d) if !self.is_swarm_ship(i.kind) && d > 0)
+                    || matches!(i.kind, QueueItemKind::Starbase(_))
+            });
+            if idle && year >= knob("WARYEAR", 40.0) as u32 && p.factories >= 40 {
+                if let Some((d, n)) = self.warships(income, left) {
+                    let at = q.iter().position(|i| i.kind.is_auto()).unwrap_or(q.len());
+                    q.insert(at, BuildQueueItem::new(QueueItemKind::Ship(d), n));
+                }
+            }
             orders.planet_queues.insert(p.id, q);
         }
         self.tune_standing_orders(orders);
@@ -541,6 +552,29 @@ impl<'a> Swarm<'a> {
                 orders.research_pct = Some(knob("CONPCT", 30.0) as u8);
             }
         }
+    }
+
+    /// The best warship these minerals can pay for, and how many a year's income buys.
+    fn warships(&self, income: u32, have: Minerals) -> Option<(DesignId, u32)> {
+        let affordable = |c: &Cost| {
+            let m = c.minerals;
+            (income * 2 / c.resources.max(1))
+                .min(have.ironium / m.ironium.max(1))
+                .min(have.boranium / m.boranium.max(1))
+                .min(have.germanium / m.germanium.max(1))
+        };
+        self.designs
+            .iter()
+            .filter(|c| c.is_main_warship && c.hull_spec.req_construction >= knob("WARHULL", 13.0) as u8 && affordable(&c.stats.cost) > 0)
+            .max_by_key(|c| {
+                (
+                    c.hull_spec.req_construction,
+                    c.stats.is_ramscoop,
+                    c.stats.cost.resources,
+                    c.design.id,
+                )
+            })
+            .map(|c| (c.design.id, affordable(&c.stats.cost).min(8)))
     }
 
     fn is_swarm_ship(&self, k: QueueItemKind) -> bool {
