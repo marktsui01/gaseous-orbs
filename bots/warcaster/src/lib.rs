@@ -17,7 +17,7 @@ pub fn plan(turn: &Turn, state: Option<&str>) -> (EmpireOrders, Option<String>) 
     if knob("DIAG", 0.0) > 0.0 { diag::battles(turn); }
     let mut orders = bot_kit::expert_orders(turn);
     let fc = forecast::Forecaster::new(&turn.view.empire, knob("SIMS", 200.0) as u32);
-    if knob("DESIGNS", 0.0) > 0.0 { designs::improve(&turn.view, &mut orders, &mut memory.workshop, &fc); }
+    if knob("DESIGNS", 1.0) > 0.0 { designs::improve(&turn.view, &mut orders, &mut memory.workshop, &fc); }
     if knob("FLEETS", 1.0) > 0.0 { fleets::review(&turn.view, &mut orders, &fc); }
     if knob("DODGE", 0.0) > 0.0 { fleets::dodge(&turn.view, &mut orders, &fc); }
     (orders, bot_kit::save(&memory))

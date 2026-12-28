@@ -207,7 +207,7 @@ pub fn improve(view: &PlayerView, orders: &mut EmpireOrders, shop: &mut Workshop
                     }
                     Some(slots)
                 }
-                None => build_warship_design_t2_with_map(emp, hull, &threats, view.width, String::new()).map(|d| d.slots),
+                None => build_warship_design_t2_with_map(emp, hull, &threats, view.width, "Caster".to_string()).map(|d| d.slots),
             };
             if let Some(slots) = start {
                 if let Some(score) = trials.score(&make(hull, &slots), fc) {
@@ -243,16 +243,17 @@ pub fn improve(view: &PlayerView, orders: &mut EmpireOrders, shop: &mut Workshop
         if score > c.score + 0.005 { *c = Champion { slots, score, stale: 0 } } else { c.stale = c.stale.saturating_add(1) }
     }
 
+    if knob("DIAG", 0.0) > 0.0 && view.year % 15 == 0 { eprintln!("S {} fights {} owned {:.2?} champs {:.2?}", view.year, trials.fights.len(), shop.owned.values().collect::<Vec<_>>(), shop.champions.iter().map(|(h, c)| (h, c.score, c.stale)).collect::<Vec<_>>()); }
     // Register a clearly better design once the search for its hull has settled.
     let best_owned = shop.owned.values().copied().fold(-1.0, f64::max);
     let room = emp.designs.iter().filter(|d| !hull_spec(d.hull).is_starbase).count() < MAX_SHIP_DESIGN_SLOTS - 1;
     if room && view.year >= shop.last_new + knob("DEVERY", 4.0) as u32 {
         if let Some((hull, c)) = shop.champions.iter()
-            .filter(|(_, c)| c.stale >= knob("DSTALE", 15.0) as u32)
+            .filter(|(_, c)| c.stale >= knob("DSTALE", 0.0) as u32)
             .max_by(|a, b| a.1.score.total_cmp(&b.1.score))
         {
             let d = make(*hull, &c.slots);
-            if c.score > best_owned + knob("DGAIN", 0.05) && valid(&d) {
+            if c.score > best_owned + knob("DGAIN", 0.1) && valid(&d) {
                 if knob("DIAG", 0.0) > 0.0 { eprintln!("N {} {:.2} over {:.2} {:?} {:?}", view.year, c.score, best_owned, hull, c.slots.iter().map(|s| format!("{:?}x{}", s.component, s.count)).collect::<Vec<_>>()); }
                 orders.new_designs.insert(0, d);
                 shop.last_new = view.year;
