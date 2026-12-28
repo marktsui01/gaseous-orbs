@@ -104,7 +104,7 @@ struct Game {
 
 /// Asks a bot for its turn. A panic or a rule break counts as a fault with no orders, as it would in
 /// the arena.
-fn bot_orders(bot: Bot, turn: &Turn, state: &mut Option<String>) -> Result<EmpireOrders, String> {
+fn bot_orders(bot: Bot, turn: &Turn, state: &mut Option<String>, bank: &mut usize) -> Result<EmpireOrders, String> {
     bot_kit::SETTINGS.with(|s| *s.borrow_mut() = bot.set.to_vec());
     let (orders, next) = catch_unwind(AssertUnwindSafe(|| (bot.plan)(turn, state.as_deref())))
         .map_err(|_| "panic".to_string())?;
@@ -112,13 +112,21 @@ fn bot_orders(bot: Bot, turn: &Turn, state: &mut Option<String>) -> Result<Empir
     validate_bot_state(&next)?;
     *state = next;
     let cap = bot_kit::knob("CAP", 0.0) as usize;
-    Ok(if cap > 0 { cap_orders(turn, orders, cap) } else { orders })
+    // AVG actions are earned each year; unused ones are saved for busy years, up to BURST.
+    let avg = bot_kit::knob("AVG", 0.0) as usize;
+    if avg > 0 {
+        *bank = (*bank + avg).min(bot_kit::knob("BURST", 150.0) as usize);
+        let (kept, used) = cap_orders(turn, orders, *bank);
+        *bank -= used;
+        return Ok(kept);
+    }
+    Ok(if cap > 0 { cap_orders(turn, orders, cap).0 } else { orders })
 }
 
 /// Keeps at most `cap` changes, as a player short of time would. Designs and research come first, then
 /// turns are shared between warships, other ships, build queues, detonations and packets. The bot is
 /// not told what was dropped; it usually asks again next year.
-fn cap_orders(t: &Turn, o: EmpireOrders, cap: usize) -> EmpireOrders {
+fn cap_orders(t: &Turn, o: EmpireOrders, cap: usize) -> (EmpireOrders, usize) {
     use bot_kit::sim_core::state::{FleetOp, PlanetId, FleetId, MinefieldId};
     let v = &t.view;
     let mut out = EmpireOrders { next_research: o.next_research.clone(), planet_routes: o.planet_routes.clone(), ..EmpireOrders::default() };
@@ -185,7 +193,7 @@ fn cap_orders(t: &Turn, o: EmpireOrders, cap: usize) -> EmpireOrders {
     }
     keep.sort_unstable();
     out.fleet_ops = keep.into_iter().map(|i| o.fleet_ops[i].clone()).collect();
-    out
+    (out, cap - left)
 }
 
 static STATS: Mutex<BTreeMap<&'static str, Vec<[u32; 9]>>> = Mutex::new(BTreeMap::new());
@@ -254,6 +262,7 @@ fn play(bot: Bot, p: &Pairing, seat: usize) -> Game {
     );
     let mut states: [Option<String>; 2] = [None, None];
     let mut faults = [0u32; 2];
+    let mut banks = [0usize; 2];
     let mut in_a_row = [0u32; 2];
     let mut curve = vec![ArenaScorePoint {
         year: u.year,
@@ -270,7 +279,7 @@ fn play(bot: Bot, p: &Pairing, seat: usize) -> Game {
                 turn_index: u.year.saturating_sub(2400),
                 view: build_player_view(&u, eid).expect("view"),
             };
-            match bot_orders(b, &turn, &mut states[i]) {
+            match bot_orders(b, &turn, &mut states[i], &mut banks[i]) {
                 Ok(o) => {
                     in_a_row[i] = 0;
                     if i == 0 { tally(b.name, &turn, &o); }
