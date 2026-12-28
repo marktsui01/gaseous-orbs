@@ -201,6 +201,8 @@ fn cap_orders(t: &Turn, o: EmpireOrders, cap: usize) -> (EmpireOrders, usize) {
     (out, cap - left)
 }
 
+/// Bot's starbases over all games: years, base-years, bases lost, planets lost with them, invasions and bombings blocked, battles, planet-years.
+static FORTS: Mutex<[f64; 10]> = Mutex::new([0.0; 10]);
 static STATS: Mutex<BTreeMap<&'static str, Vec<[u32; 9]>>> = Mutex::new(BTreeMap::new());
 /// year, submitted, changed, then changed by kind: routes, fleet ops, build queues, battle plans, detonations, other
 fn tally(name: &'static str, t: &Turn, o: &EmpireOrders) {
@@ -312,7 +314,28 @@ fn play(bot: Bot, p: &Pairing, seat: usize) -> Game {
             .expect("house orders");
             all.insert(them, orders);
         }
+        let before: Vec<bool> = u.planets.iter().map(|p| p.owner == Some(me) && p.starbase.is_some()).collect();
         resolve_turn(&mut u, &all);
+        {
+            use bot_kit::sim_core::state::TurnEvent as E;
+            let mut c = FORTS.lock().unwrap();
+            c[0] += 1.0;
+            for (p, was) in u.planets.iter().zip(&before) {
+                c[1] += f64::from(u8::from(*was));
+                c[2] += f64::from(u8::from(*was && p.starbase.is_none()));
+                c[3] += f64::from(u8::from(*was && p.owner != Some(me)));
+                c[9] += f64::from(u8::from(p.owner == Some(me)));
+            }
+            for ev in u.turn_logs.get(&them).into_iter().flatten() {
+                let t = format!("{ev:?}");
+                if let E::InvasionBlocked { by_starbase: true, .. } = ev { c[4] += 1.0; }
+                if t.starts_with("BombardFailed") && t.contains("StarbaseBlocks") { c[5] += 1.0; }
+            }
+            for r in &u.replays {
+                let base = r.initial_stacks.iter().filter(|s| s.empire_id == me && bot_kit::sim_core::rules::hull_spec(s.design.hull).is_starbase).count();
+                if base > 0 { c[6] += 1.0; }
+            }
+        }
         curve.push(ArenaScorePoint {
             year: u.year,
             stats: compute_empire_turn_stats(&u),
@@ -649,6 +672,9 @@ fn main() {
             std::process::exit(1);
         }
     }
+    let c = *FORTS.lock().unwrap();
+    println!("BASES per game-century: planets {:.1}, with a starbase {:.1}, battles there {:.1}, starbases lost {:.1} (planet too {:.1}), invasions blocked {:.1}, bombings blocked {:.1}",
+        c[9] / c[0], c[1] / c[0], c[6] / c[0] * 100.0, c[2] / c[0] * 100.0, c[3] / c[0] * 100.0, c[4] / c[0] * 100.0, c[5] / c[0] * 100.0);
     print_tally();
     eprintln!("({:.0}s)", start.elapsed().as_secs_f64());
 }
