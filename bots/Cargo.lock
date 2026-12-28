@@ -326,6 +326,7 @@ name = "warcaster"
 version = "0.1.0"
 dependencies = [
  "bot_kit",
+ "rand_chacha",
  "serde",
 ]
 
