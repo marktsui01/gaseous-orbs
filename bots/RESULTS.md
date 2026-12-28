@@ -32,6 +32,22 @@ maps. The gain is followed by its standard error.
 
 Warcaster's true gain could be slightly under 10 points.
 
+### On the newer maps
+
+The scores above and the league below are from before `main` evened out starting positions in generated
+maps (`fa6a3c8`). A quick rerun on the new maps, 24 pairs each, with no faults:
+
+| Bot | Bot | Expert | Gain |
+| :--- | ---: | ---: | ---: |
+| Tripwire | 100.0% | 31.2% | +68.8 ± 7.9 |
+| Verdant | 100.0% | 55.2% | +44.8 ± 8.0 |
+| Gatecrasher | 100.0% | 55.2% | +44.8 ± 7.7 |
+| Locust | 81.2% | 41.7% | +39.6 ± 6.7 |
+| Magpie | 90.6% | 56.2% | +34.4 ± 7.8 |
+| Warcaster | 59.4% | 54.2% | +5.2 ± 6.7 |
+
+Warcaster's gain is too uncertain to call at this sample size. The league has not been rerun.
+
 ## Against each other
 
 The row's pair score against the column, over 24 pairs per matchup. The standard error is up to about
