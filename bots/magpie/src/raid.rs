@@ -141,7 +141,7 @@ impl<'a> Raid<'a> {
     fn best_nest(&self, f: &Fleet, troops: u32) -> Option<&Nest<'a>> {
         let score = |n: &Nest| {
             let years = self.years(f, n.report.x, n.report.y);
-            let cost = 1.0 + n.need as f32 / knob("TROOP_COST", 60_000.0) as f32;
+            let cost = 1.0 + n.need as f32 / knob("TROOP_COST", 200_000.0) as f32;
             (years <= MAX_LEG_YEARS).then(|| n.value / (years + 4.0) / cost)
         };
         self.nests
@@ -255,12 +255,18 @@ fn enemy_home(view: &PlayerView) -> (f32, f32) {
         .map_or((view.width / 2.0, view.height / 2.0), |p| (view.width - p.x, view.height - p.y))
 }
 
+/// `Ar` colonies float above their worlds, where troops cannot land, so there is nothing to steal.
+fn enemy_lives_in_orbit(view: &PlayerView) -> bool {
+    let mut seen = view.planet_reports.iter().filter_map(|p| p.intel.as_ref());
+    seen.any(|i| i.is_orbital_colony && i.owner.is_some_and(|o| is_enemy(view, o)))
+}
+
 fn build(view: &PlayerView, working: usize, orders: &mut EmpireOrders) {
     let designs = thief::plan_designs(&view.empire, view.year);
     orders.new_designs.extend(designs.new);
     orders.delete_designs.extend(designs.retire);
     let Some(id) = designs.build else { return };
-    let mut want = (knob("THIEVES", 8.0) as usize).saturating_sub(working);
+    let mut want = (knob("THIEVES", 14.0) as usize).saturating_sub(working);
     for p in &view.owned_planets {
         if want == 0 {
             break;
@@ -292,7 +298,7 @@ pub fn plan(view: &PlayerView, memory: &mut Memory, orders: &mut EmpireOrders) {
     let mut working = 0;
     for f in thieves {
         let mut f = f.clone();
-        if f.cargo_colonists < 10_000 {
+        if f.cargo_colonists < 10_000 && !enemy_lives_in_orbit(view) {
             raid.load(&mut f, orders);
         }
         let waypoints = raid.plan_thief(&f);
@@ -304,6 +310,9 @@ pub fn plan(view: &PlayerView, memory: &mut Memory, orders: &mut EmpireOrders) {
             memory.heading.insert(f.id, p);
         }
         orders.fleet_waypoints.extend(waypoints.map(|w| (f.id, w)));
+    }
+    if enemy_lives_in_orbit(view) {
+        return;
     }
     build(view, working, orders);
     if let Some(field) = thief::next_tech(&emp.tech) {
