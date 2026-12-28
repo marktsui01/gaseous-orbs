@@ -28,6 +28,7 @@ struct Bot {
     name: &'static str,
     prt: Prt,
     plan: PlanFn,
+    set: &'static [(&'static str, f64)],
 }
 
 const BOTS: [Bot; 6] = [
@@ -35,31 +36,37 @@ const BOTS: [Bot; 6] = [
         name: "warcaster",
         prt: Prt::Wm,
         plan: warcaster::plan,
+        set: &[],
     },
     Bot {
         name: "verdant",
         prt: Prt::Ca,
         plan: verdant::plan,
+        set: &[],
     },
     Bot {
         name: "magpie",
         prt: Prt::Ss,
         plan: magpie::plan,
+        set: &[],
     },
     Bot {
         name: "gatecrasher",
         prt: Prt::It,
         plan: gatecrasher::plan,
+        set: &[],
     },
     Bot {
         name: "locust",
         prt: Prt::He,
         plan: locust::plan,
+        set: &[],
     },
     Bot {
         name: "tripwire",
         prt: Prt::Sd,
         plan: tripwire::plan,
+        set: &[],
     },
 ];
 
@@ -98,12 +105,87 @@ struct Game {
 /// Asks a bot for its turn. A panic or a rule break counts as a fault with no orders, as it would in
 /// the arena.
 fn bot_orders(bot: Bot, turn: &Turn, state: &mut Option<String>) -> Result<EmpireOrders, String> {
+    bot_kit::SETTINGS.with(|s| *s.borrow_mut() = bot.set.to_vec());
     let (orders, next) = catch_unwind(AssertUnwindSafe(|| (bot.plan)(turn, state.as_deref())))
         .map_err(|_| "panic".to_string())?;
     validate_orders_strings(&orders).map_err(|e| format!("{e:?}"))?;
     validate_bot_state(&next)?;
     *state = next;
-    Ok(orders)
+    let cap = bot_kit::knob("CAP", 0.0) as usize;
+    Ok(if cap > 0 { cap_orders(turn, orders, cap) } else { orders })
+}
+
+/// Keeps at most `cap` changes, as a player short of time would. Designs and research come first, then
+/// turns are shared between warships, other ships, build queues, detonations and packets. The bot is
+/// not told what was dropped; it usually asks again next year.
+fn cap_orders(t: &Turn, o: EmpireOrders, cap: usize) -> EmpireOrders {
+    use bot_kit::sim_core::state::{FleetOp, PlanetId, FleetId, MinefieldId};
+    let v = &t.view;
+    let mut out = EmpireOrders { next_research: o.next_research.clone(), planet_routes: o.planet_routes.clone(), ..EmpireOrders::default() };
+    let mut left = cap;
+    if o.research_field.is_some_and(|r| r != v.empire.research_field) && left > 0 { out.research_field = o.research_field; left -= 1; }
+    if o.research_pct.is_some_and(|r| r != v.empire.research_pct) && left > 0 { out.research_pct = o.research_pct; left -= 1; }
+    for d in &o.delete_designs { if left > 0 { out.delete_designs.push(*d); left -= 1; } }
+    for d in &o.new_designs { if left > 0 { out.new_designs.push(d.clone()); left -= 1; } }
+    let mix = |id: u32| id.wrapping_mul(2_654_435_761) ^ t.turn_index.wrapping_mul(40_503).rotate_left(id % 31);
+    enum Unit { Fleet(FleetId, Vec<usize>), Queue(PlanetId), Boom(MinefieldId), Packet(PlanetId) }
+    let mut ops: BTreeMap<FleetId, Vec<usize>> = BTreeMap::new();
+    for (i, op) in o.fleet_ops.iter().enumerate() {
+        let id = match op {
+            FleetOp::Merge { source_fleet_id, .. } | FleetOp::Split { source_fleet_id, .. } | FleetOp::TransferFuel { source_fleet_id, .. } => *source_fleet_id,
+            FleetOp::TransferCargo { fleet_id, .. } | FleetOp::TransferSalvage { fleet_id, .. } => *fleet_id,
+        };
+        ops.entry(id).or_default().push(i);
+    }
+    let armed: std::collections::BTreeSet<u32> = v.empire.designs.iter().filter(|d| {
+        let st = bot_kit::sim_core::rules::compute_design_stats_for_race(d, &v.empire.tech, &v.empire.race);
+        st.is_armed() || st.bomb_power + st.bomb_smart_pop > 0
+    }).map(|d| d.id).collect();
+    // (sort key, cost, unit), one list per kind of work
+    let mut lists: [Vec<((bool, i64, u32), usize, Unit)>; 5] = Default::default();
+    for f in &v.owned_fleets {
+        let mine = ops.remove(&f.id).unwrap_or_default();
+        let cost = mine.len()
+            + usize::from(o.fleet_waypoints.get(&f.id).is_some_and(|w| *w != f.waypoints))
+            + usize::from(o.fleet_battle_plans.get(&f.id).is_some_and(|b| *b != f.battle_plan))
+            + usize::from(o.fleet_repeat_orders.get(&f.id).is_some_and(|r| *r != f.repeat_orders));
+        if cost == 0 { continue }
+        let war = f.ships.keys().any(|d| armed.contains(d));
+        let key = (!f.waypoints.is_empty(), -i64::from(f.total_ships()), mix(f.id));
+        lists[usize::from(!war)].push((key, cost, Unit::Fleet(f.id, mine)));
+    }
+    for p in &v.owned_planets {
+        if o.planet_queues.get(&p.id).is_some_and(|q| *q != p.queue) {
+            lists[2].push(((!p.queue.is_empty(), -i64::from(p.factories / 25), mix(p.id)), 1, Unit::Queue(p.id)));
+        }
+        if o.planet_packet_orders.get(&p.id).is_some_and(|(d, w)| p.packet_dest != *d || (d.is_some() && p.packet_warp != *w)) {
+            lists[4].push(((false, 0, mix(p.id)), 1, Unit::Packet(p.id)));
+        }
+    }
+    for m in &o.detonate_minefields { lists[3].push(((false, 0, mix(*m)), 1, Unit::Boom(*m))); }
+    for l in &mut lists { l.sort_by(|a, b| b.0.cmp(&a.0)); }
+    let mut keep = Vec::new();
+    while left > 0 && lists.iter().any(|l| !l.is_empty()) {
+        for l in &mut lists {
+            let Some((_, cost, unit)) = l.pop() else { continue };
+            if cost > left { continue }
+            left -= cost;
+            match unit {
+                Unit::Fleet(id, mine) => {
+                    keep.extend(mine);
+                    if let Some(w) = o.fleet_waypoints.get(&id) { out.fleet_waypoints.insert(id, w.clone()); }
+                    if let Some(b) = o.fleet_battle_plans.get(&id) { out.fleet_battle_plans.insert(id, b.clone()); }
+                    if let Some(r) = o.fleet_repeat_orders.get(&id) { out.fleet_repeat_orders.insert(id, *r); }
+                }
+                Unit::Queue(id) => { out.planet_queues.insert(id, o.planet_queues[&id].clone()); }
+                Unit::Boom(id) => { out.detonate_minefields.insert(id); }
+                Unit::Packet(id) => { out.planet_packet_orders.insert(id, o.planet_packet_orders[&id]); }
+            }
+        }
+    }
+    keep.sort_unstable();
+    out.fleet_ops = keep.into_iter().map(|i| o.fleet_ops[i].clone()).collect();
+    out
 }
 
 static STATS: Mutex<BTreeMap<&'static str, Vec<[u32; 9]>>> = Mutex::new(BTreeMap::new());
@@ -452,12 +534,21 @@ fn main() {
     let flag = |k: &str| args.windows(2).find(|w| w[0] == k).map(|w| w[1].as_str());
     let num = |k: &str, d: usize| flag(k).map_or(d, |v| v.parse().expect("number"));
     let has = |k: &str| args.iter().any(|a| a == k);
+    let settings = |k: &str| -> &'static [(&'static str, f64)] {
+        let v: Vec<(&'static str, f64)> = flag(k).unwrap_or("").split(',').filter(|x| !x.is_empty())
+            .map(|x| { let (n, v) = x.split_once('=').expect("NAME=1"); (&*n.to_string().leak(), v.parse().expect("number")) }).collect();
+        v.leak()
+    };
     let bot = |i: usize| -> Bot {
         let name = args.get(i).map_or("", String::as_str);
-        *BOTS
-            .iter()
-            .find(|b| b.name == name)
-            .unwrap_or_else(|| panic!("unknown bot '{name}'\n{USAGE}"))
+        let expert = Bot { name: "house", prt: Prt::Joat, plan: bot_kit::plan_expert, set: &[] };
+        let mut b = *BOTS.iter().find(|b| b.name == name).unwrap_or(&expert);
+        assert!(b.name != "house" || name == "house", "unknown bot '{name}'\n{USAGE}");
+        b.set = settings("--set");
+        if let Some(p) = flag("--prt") {
+            b.prt = [Prt::Ca, Prt::Wm, Prt::Ss, Prt::He, Prt::It, Prt::Sd, Prt::Joat, Prt::Pp, Prt::Is, Prt::Ar].into_iter().find(|x| format!("{x:?}").eq_ignore_ascii_case(p)).expect("race");
+        }
+        b
     };
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     let threads = num("--threads", cores);
@@ -485,13 +576,15 @@ fn main() {
                     name: "expert",
                     prt: b.prt,
                     plan: bot_kit::plan_expert,
+                    set: settings("--expert-set"),
                 });
             }
             let names: Vec<&str> = who.iter().map(|b| b.name).collect();
             report(&names, &pairings, &play_all(&who, &pairings, threads));
         }
         Some("duel") => {
-            let (a, b) = (bot(1), bot(2));
+            let (a, mut b) = (bot(1), bot(2));
+            b.set = settings("--set2");
             let pairings = bot_pairings(&[b], num("--reps", 10) as u64, base);
             report(&[a.name], &pairings, &play_all(&[a], &pairings, threads));
         }

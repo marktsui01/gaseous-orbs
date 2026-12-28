@@ -109,12 +109,21 @@ pub fn plan_expert(turn: &Turn, _state: Option<&str>) -> (EmpireOrders, Option<S
     (expert_orders(turn), None)
 }
 
+thread_local! {
+    /// Knobs for the seat now planning, so the lab can play two settings of one bot against each other.
+    pub static SETTINGS: std::cell::RefCell<Vec<(&'static str, f64)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// A tunable number. Native lab runs can override it with `KNOB_<name>=<value>` without a rebuild.
 /// WASM bots always get `default`, because the sandbox has no environment variables. Once a value is
 /// settled, make it the default, or a plain constant.
 pub fn knob(name: &str, default: f64) -> f64 {
     if cfg!(target_arch = "wasm32") {
         return default;
+    }
+    let set = SETTINGS.with(|s| s.borrow().iter().find(|(n, _)| *n == name).map(|(_, v)| *v));
+    if let Some(v) = set {
+        return v;
     }
     std::env::var(format!("KNOB_{name}"))
         .ok()

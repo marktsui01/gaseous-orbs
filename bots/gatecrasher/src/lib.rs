@@ -17,10 +17,10 @@ pub fn plan(turn: &Turn, _state: Option<&str>) -> (EmpireOrders, Option<String>)
         view: forts::hide_forts(view),
     };
     let mut orders = bot_kit::expert_orders(&expert_turn);
-    forts::build_forts(view, &mut orders);
+    if bot_kit::knob("FORT", 1.0) > 0.0 { forts::build_forts(view, &mut orders); }
     let network = Network::new(view);
-    strike::command(view, &network, &mut orders);
-    route_fleets(view, &network, &mut orders);
+    if bot_kit::knob("STRIKE", 1.0) > 0.0 { strike::command(view, &network, &mut orders); }
+    if bot_kit::knob("ROUTE", 1.0) > 0.0 { route_fleets(view, &network, &mut orders); }
     (orders, None)
 }
 

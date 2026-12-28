@@ -130,7 +130,8 @@ pub fn modernise(view: &PlayerView, orders: &mut EmpireOrders) {
     let current = battleship(emp).and_then(|id| emp.designs.iter().find(|d| d.id == id));
     let wanted = blueprint(emp, view.width, enemy_uses_beams(view));
     let is_rival = |d: &ShipDesign| d.hull == HullId::Battleship && !is_ours(d);
-    if wanted.is_some() {
+    let only_when_short = bot_kit::knob("BB", 1.0) == 2.0;
+    if wanted.is_some() && !only_when_short {
         orders.new_designs.retain(|d| !is_rival(d));
     }
     if let Some(design) = wanted {
@@ -156,11 +157,14 @@ pub fn modernise(view: &PlayerView, orders: &mut EmpireOrders) {
         .filter(|d| is_rival(d))
         .map(|d| d.id)
         .collect();
-    for queue in orders.planet_queues.values_mut() {
+    for (pid, queue) in &mut orders.planet_queues {
+        let iron = view.owned_planets.iter().find(|p| p.id == *pid).map_or(0, |p| p.surface.ironium);
         for item in queue {
-            if matches!(item.kind, QueueItemKind::Ship(id) if rivals.contains(&id)) {
-                item.kind = QueueItemKind::Ship(ours);
-            }
+            let QueueItemKind::Ship(id) = item.kind else { continue };
+            if !rivals.contains(&id) { continue }
+            let need = emp.designs.iter().find(|d| d.id == id).map_or(0, |d| bot_kit::sim_core::rules::compute_design_stats_for_race(d, &emp.tech, &emp.race).cost.minerals.ironium);
+            if only_when_short && iron >= need * item.count.max(1) { continue }
+            item.kind = QueueItemKind::Ship(ours);
         }
     }
 }

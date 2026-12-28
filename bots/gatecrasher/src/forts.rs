@@ -78,7 +78,9 @@ fn fort_design(gate: ComponentId) -> Option<ShipDesign> {
 /// Designs the best fort the empire can build, and orders it wherever the planet can pay for it soon.
 pub fn build_forts(view: &PlayerView, orders: &mut EmpireOrders) {
     let emp = &view.empire;
-    let Some(wanted) = best_gate(emp).and_then(fort_design) else {
+    let bare = bot_kit::knob("BARE", 0.0) > 0.0;
+    let design = if bare { Some(ShipDesign { id: 0, name: FORT_NAME.to_string(), hull: HullId::OrbitalFort, slots: vec![] }) } else { best_gate(emp).and_then(fort_design) };
+    let Some(wanted) = design else {
         return;
     };
     let known = emp
@@ -97,7 +99,7 @@ pub fn build_forts(view: &PlayerView, orders: &mut EmpireOrders) {
         return;
     };
     for planet in &view.owned_planets {
-        if wants_fort(planet, fort, emp) {
+        if wants_fort(planet, fort, emp) && (bot_kit::knob("FORT", 1.0) < 2.0 || near_enemy(view, planet)) {
             let queue = orders
                 .planet_queues
                 .entry(planet.id)
@@ -110,6 +112,14 @@ pub fn build_forts(view: &PlayerView, orders: &mut EmpireOrders) {
             }
         }
     }
+}
+
+/// Close to a known enemy world, or to an enemy fleet in sight.
+fn near_enemy(view: &PlayerView, p: &Planet) -> bool {
+    let reach = bot_kit::knob("FRONT", 150.0) as f32;
+    let near = |x: f32, y: f32| (x - p.x).hypot(y - p.y) <= reach;
+    view.planet_reports.iter().any(|r| near(r.x, r.y) && r.intel.as_ref().and_then(|i| i.owner).is_some_and(|o| bot_kit::is_enemy(view, o)))
+        || view.scanned_fleets.iter().any(|f| near(f.x, f.y) && bot_kit::is_enemy(view, f.owner))
 }
 
 fn wants_fort(planet: &Planet, fort: &ShipDesign, emp: &Empire) -> bool {
