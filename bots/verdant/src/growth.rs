@@ -4,7 +4,6 @@
 use crate::empire::{all_ships, dist, is_idle, take_over, unowned};
 use crate::prospects::{hab_path, projected_income};
 use crate::yards::Yard;
-use bot_kit::knob;
 use bot_kit::sim_ai::ai_common::{at_same_pos, DesignIndex};
 use bot_kit::sim_ai::ai_t1::planet_can_refuel;
 use bot_kit::sim_core::rules::factory_cost_for_race;
@@ -18,6 +17,19 @@ use bot_kit::sim_core::turn::{
 use std::collections::{BTreeMap, BTreeSet};
 
 const SEED: u32 = 2_500;
+/// Share of its limit a world grows best at; only colonists above it are shipped out.
+const KEEP: f64 = 0.33;
+/// Share of its limit a young world is filled up to. Growth slows once a world is a quarter full.
+const FILL: f64 = 0.27;
+/// Worst habitability, in percent, worth a colony ship.
+const MIN_HAB: i32 = 20;
+/// Germanium a donor world keeps for its own factories.
+const GERMANIUM_KEPT: u32 = 200;
+const SLOWEST_CONVOY: u8 = 5;
+const FIRST_TRANSPORT_YEAR: u32 = 2_408;
+const MAX_COLONY_SHIPS: u32 = 12;
+const COLONY_SHIPS_PER_YARD: u32 = 2;
+const FREIGHTERS_PER_YARD: u32 = 3;
 
 /// One of our worlds, with what is on its way there and what we have promised away this turn.
 struct World<'a> {
@@ -32,14 +44,14 @@ struct World<'a> {
 
 impl World<'_> {
     fn keep(&self) -> u32 {
-        (f64::from(self.cap) * knob("KEEP", 0.33)) as u32
+        (f64::from(self.cap) * KEEP) as u32
     }
     fn surplus(&self) -> u32 {
         self.colonists.saturating_sub(self.keep())
     }
     /// Colonists it can take in while still growing at the full rate.
     fn room(&self) -> u32 {
-        let goal = (f64::from(self.cap) * knob("FILL", 0.27)) as u32;
+        let goal = (f64::from(self.cap) * FILL) as u32;
         goal.saturating_sub(self.colonists.saturating_add(self.incoming))
     }
     /// Germanium wanted for the factories the population can run.
@@ -65,7 +77,7 @@ pub fn expand(view: &PlayerView, orders: &mut EmpireOrders) {
     let emp = &view.empire;
     let didx = DesignIndex::new(emp);
     let mut worlds = worlds(view, &didx);
-    let mut targets = targets(view, &didx);
+    let mut targets = targets(view);
     settle(view, &didx, &mut worlds, &mut targets, orders);
     ferry(view, &didx, &mut worlds, orders);
     build_transports(view, &didx, &worlds, targets.len() as u32, orders);
@@ -102,7 +114,7 @@ fn worlds<'a>(view: &'a PlayerView, didx: &DesignIndex) -> Vec<World<'a>> {
 }
 
 /// Free worlds worth settling that nobody is flying to yet.
-fn targets(view: &PlayerView, didx: &DesignIndex) -> Vec<Target> {
+fn targets(view: &PlayerView) -> Vec<Target> {
     let claimed: BTreeSet<PlanetId> = view
         .owned_fleets
         .iter()
@@ -121,14 +133,13 @@ fn targets(view: &PlayerView, didx: &DesignIndex) -> Vec<Target> {
         })
         .map(|f| (f.x, f.y))
         .collect();
-    let _ = didx;
     view.planet_reports
         .iter()
         .filter(|pr| unowned(pr) && !claimed.contains(&pr.id))
         .filter(|pr| !armed.iter().any(|&(x, y)| dist(x, y, pr.x, pr.y) < 60.0))
         .filter_map(|pr| {
             let habs = hab_path(&view.empire, pr)?;
-            (f64::from(habs[1]) >= knob("MINHAB", 20.0) && habs[0] > 0).then_some(Target {
+            (habs[1] >= MIN_HAB && habs[0] > 0).then_some(Target {
                 id: pr.id,
                 x: pr.x,
                 y: pr.y,
@@ -180,29 +191,28 @@ fn settle(
         if let Some(h) = home {
             let w = &mut worlds[h];
             let best_cap = f64::from(target.habs[1].max(1)) / 100.0 * 1_100_000.0;
-            let goal = (best_cap * knob("FILL", 0.27)) as u32;
-            let slowest = 5;
-            for h in &view.owned_fleets {
-                if used.contains(&h.id)
-                    || !is_idle(h)
-                    || !at_same_pos(h.x, h.y, f.x, f.y)
-                    || !all_ships(h, didx, |c| c.is_freighter)
-                    || w.surplus() < room(&convoy, emp) + room(h, emp) / 2
-                    || room(&convoy, emp) + room(h, emp) / 2 > goal
+            let goal = (best_cap * FILL) as u32;
+            for hauler in &view.owned_fleets {
+                if used.contains(&hauler.id)
+                    || !is_idle(hauler)
+                    || !at_same_pos(hauler.x, hauler.y, f.x, f.y)
+                    || !all_ships(hauler, didx, |c| c.is_freighter)
+                    || w.surplus() < room(&convoy, emp) + room(hauler, emp) / 2
+                    || room(&convoy, emp) + room(hauler, emp) / 2 > goal
                 {
                     continue;
                 }
                 let mut joined = convoy.clone();
-                join(&mut joined, h);
+                join(&mut joined, hauler);
                 let mut full = joined.clone();
                 full.cargo_colonists += room(&full, emp);
-                if cruise_warp(&full, emp, to, 0.0) < slowest {
+                if cruise_warp(&full, emp, to, 0.0) < SLOWEST_CONVOY {
                     continue;
                 }
-                used.insert(h.id);
-                take_over(orders, h.id);
+                used.insert(hauler.id);
+                take_over(orders, hauler.id);
                 orders.fleet_ops.push(FleetOp::Merge {
-                    source_fleet_id: h.id,
+                    source_fleet_id: hauler.id,
                     target_fleet_id: f.id,
                 });
                 convoy = joined;
@@ -406,11 +416,7 @@ fn ferry(view: &PlayerView, didx: &DesignIndex, worlds: &mut [World], orders: &m
                     let ge = worlds[i]
                         .germanium_short(per_factory, per_10k, load_now)
                         .min(ge_share)
-                        .min(
-                            worlds[h]
-                                .germanium
-                                .saturating_sub(knob("GEKEEP", 200.0) as u32),
-                        );
+                        .min(worlds[h].germanium.saturating_sub(GERMANIUM_KEPT));
                     let people = load_now.min(worlds[i].room()).min((room_kt - ge) * 100);
                     orders
                         .fleet_ops
@@ -438,7 +444,7 @@ fn ferry(view: &PlayerView, didx: &DesignIndex, worlds: &mut [World], orders: &m
         if let Some(h) = here {
             let spare = worlds[h]
                 .germanium
-                .saturating_sub(knob("GEKEEP", 200.0) as u32)
+                .saturating_sub(GERMANIUM_KEPT)
                 .min(room_kt);
             if spare >= (room_kt / 3).clamp(50, 300) {
                 let best = (0..worlds.len())
@@ -521,8 +527,7 @@ fn build_transports(
     orders: &mut EmpireOrders,
 ) {
     let emp = &view.empire;
-    let age = f64::from(view.year.saturating_sub(2400));
-    if age < knob("SHIPYEAR", 8.0) {
+    if view.year < FIRST_TRANSPORT_YEAR {
         return;
     }
     let queued = |wanted: &dyn Fn(DesignId) -> u32| -> u32 {
@@ -549,7 +554,7 @@ fn build_transports(
         .map(|(&d, &n)| settlers(d) * n)
         .sum::<u32>();
     let mut ships_wanted = open_targets
-        .min(knob("COLMAX", 12.0) as u32)
+        .min(MAX_COLONY_SHIPS)
         .saturating_sub(idle_settlers + queued(&settlers));
 
     let spare: u64 = worlds
@@ -558,7 +563,7 @@ fn build_transports(
         .sum();
     let demand: u64 = worlds.iter().map(|w| u64::from(w.room())).sum::<u64>()
         + u64::from(open_targets.min(10)) * 50_000;
-    let lift_wanted = (spare.min(demand) as f64 * knob("LIFT", 1.0) / 100.0) as u32;
+    let lift_wanted = (spare.min(demand) / 100) as u32;
     let lift: u32 = view
         .owned_fleets
         .iter()
@@ -578,7 +583,7 @@ fn build_transports(
             let n = yard
                 .affordable(didx, id, Minerals::zero())
                 .min(ships_wanted)
-                .min(knob("COLRATE", 2.0) as u32);
+                .min(COLONY_SHIPS_PER_YARD);
             yard.order(didx, orders, id, n);
             ships_wanted -= n;
         }
@@ -591,9 +596,46 @@ fn build_transports(
             let n = yard
                 .affordable(didx, c.design.id, Minerals::zero())
                 .min(lift_short.div_ceil(hold))
-                .min(knob("FRRATE", 3.0) as u32);
+                .min(FREIGHTERS_PER_YARD);
             yard.order(didx, orders, c.design.id, n);
             lift_short = lift_short.saturating_sub(n * hold);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bot_kit::sim_core::state::BattlePlan;
+
+    #[test]
+    fn only_one_colony_ship_goes_to_a_world() {
+        let mut f = Fleet {
+            id: 7,
+            name: String::new(),
+            owner: 1,
+            x: 0.0,
+            y: 0.0,
+            ships: BTreeMap::from([(3, 2), (4, 1)]),
+            armor_damage: BTreeMap::new(),
+            cargo_colonists: 0,
+            cargo_minerals: Minerals::zero(),
+            fuel: 0,
+            repeat_orders: false,
+            battle_plan: BattlePlan::default(),
+            waypoints: vec![],
+        };
+        let mut orders = EmpireOrders::default();
+        split_spare_settlers(&mut f, &mut orders);
+        assert_eq!(f.ships, BTreeMap::from([(3, 1)]));
+        let split: Vec<_> = orders
+            .fleet_ops
+            .iter()
+            .map(|op| match op {
+                FleetOp::Split { ships, .. } => ships.clone(),
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        assert_eq!(split, vec![BTreeMap::from([(3, 1), (4, 1)])]);
     }
 }

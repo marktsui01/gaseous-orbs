@@ -8,8 +8,8 @@ use bot_kit::sim_core::rules::{
     component_spec, hull_spec, validate_design_strict_for_race, ComponentKind,
 };
 use bot_kit::sim_core::state::{
-    ComponentId, DesignId, Empire, EmpireOrders, HullId, PlayerView, QueueItemKind,
-    ShipDesign, SlotAssignment, SlotType,
+    ComponentId, DesignId, Empire, EmpireOrders, HullId, PlayerView, QueueItemKind, ShipDesign,
+    SlotAssignment, SlotType,
 };
 use std::collections::BTreeSet;
 
@@ -162,5 +162,49 @@ pub fn modernise(view: &PlayerView, orders: &mut EmpireOrders) {
                 item.kind = QueueItemKind::Ship(ours);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bot_kit::sim_ai::ai_t2::{build_warship_design_t2, SeenThreatProfile};
+    use bot_kit::sim_core::galaxy::generate_galaxy;
+    use bot_kit::sim_core::rules::compute_design_stats_for_race;
+    use bot_kit::sim_core::state::TechLevels;
+
+    fn empire(level: u8) -> Empire {
+        let universe = generate_galaxy(1, 20, 2);
+        let mut emp = universe.empires.values().next().unwrap().clone();
+        emp.tech = TechLevels {
+            energy: level,
+            weapons: level,
+            propulsion: level,
+            construction: level,
+            electronics: level,
+            biotechnology: level,
+        };
+        emp
+    }
+
+    #[test]
+    fn battleship_needs_a_fraction_of_the_ironium_of_experts() {
+        let emp = empire(14);
+        let iron = |d: &ShipDesign| {
+            compute_design_stats_for_race(d, &emp.tech, &emp.race)
+                .cost
+                .minerals
+                .ironium
+        };
+        let ours = blueprint(&emp, 1_200.0, false).unwrap();
+        let threats = SeenThreatProfile::default();
+        let experts =
+            build_warship_design_t2(&emp, HullId::Battleship, &threats, "x".into()).unwrap();
+        assert!(iron(&ours) * 4 < iron(&experts));
+    }
+
+    #[test]
+    fn no_battleship_before_the_hull_is_known() {
+        assert!(blueprint(&empire(12), 1_200.0, false).is_none());
     }
 }

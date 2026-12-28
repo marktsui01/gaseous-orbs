@@ -1,9 +1,7 @@
 //! Lookups shared by the planning modules.
 
 use bot_kit::sim_ai::ai_common::{fleet_is_moving, CachedDesign, DesignIndex};
-use bot_kit::sim_core::state::{
-    EmpireOrders, Fleet, FleetId, FleetOp, PlanetReportView, PlayerView,
-};
+use bot_kit::sim_core::state::{EmpireOrders, Fleet, FleetId, FleetOp, PlanetReportView};
 
 pub fn dist(ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     (ax - bx).hypot(ay - by)
@@ -16,19 +14,6 @@ pub fn all_ships(f: &Fleet, didx: &DesignIndex, wanted: impl Fn(&CachedDesign) -
             .iter()
             .filter(|(_, &n)| n > 0)
             .all(|(&d, _)| didx.get(d).is_some_and(&wanted))
-}
-
-pub fn count_ships(
-    view: &PlayerView,
-    didx: &DesignIndex,
-    wanted: impl Fn(&CachedDesign) -> bool,
-) -> u32 {
-    view.owned_fleets
-        .iter()
-        .flat_map(|f| &f.ships)
-        .filter(|(&d, _)| didx.get(d).is_some_and(&wanted))
-        .map(|(_, &n)| n)
-        .sum()
 }
 
 pub fn is_idle(f: &Fleet) -> bool {

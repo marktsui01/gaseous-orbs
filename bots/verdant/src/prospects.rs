@@ -8,7 +8,7 @@ const HORIZON: u32 = 30;
 /// Tech we expect to hold `years` from now. Biotechnology is cheap for this race and drives
 /// terraforming, so it is assumed to grow fastest.
 fn future_tech(now: &TechLevels, years: u32) -> TechLevels {
-    let mut t = now.clone();
+    let mut t = *now;
     let slow = (years / 5) as u8;
     let fast = (years / 4) as u8;
     t.energy = t.energy.saturating_add(slow).min(26);
@@ -62,4 +62,30 @@ pub fn hab_path(emp: &Empire, pr: &PlanetReportView) -> Option<[i32; 4]> {
         future_hab(emp, pr, 20)?,
         future_hab(emp, pr, 30)?,
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terraforming_can_make_a_poor_world_the_better_choice() {
+        let improving = projected_income([20, 60, 90, 100], 10_000, 5, 0.2);
+        let fair_forever = projected_income([40; 4], 10_000, 5, 0.2);
+        assert!(improving > fair_forever);
+    }
+
+    #[test]
+    fn a_long_flight_costs_income() {
+        let near = projected_income([60; 4], 10_000, 4, 0.2);
+        let far = projected_income([60; 4], 10_000, 15, 0.2);
+        assert!(near > far * 2.0);
+        assert_eq!(projected_income([60; 4], 10_000, 40, 0.2), 0.0);
+    }
+
+    #[test]
+    fn a_full_world_stops_growing() {
+        assert_eq!(grown(1_100_000.0, 100, 0.2), 1_100_000.0);
+        assert!((grown(100_000.0, 100, 0.2) - 120_000.0).abs() < 1.0);
+    }
 }

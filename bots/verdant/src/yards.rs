@@ -1,12 +1,9 @@
-//! Fills shipyards that Expert leaves mostly idle: it queues one order per yard at a time, so a rich
-//! world builds one ship and sends the rest of its output to research.
+//! What each shipyard can still afford this year.
 
-use bot_kit::knob;
 use bot_kit::sim_ai::ai_common::DesignIndex;
 use bot_kit::sim_core::rules::{hull_spec, planet_gross_resources};
 use bot_kit::sim_core::state::{
-    BuildQueueItem, Cost, DesignId, Empire, EmpireOrders, Minerals, Planet, PlayerView,
-    QueueItemKind,
+    BuildQueueItem, Cost, DesignId, Empire, EmpireOrders, Minerals, Planet, QueueItemKind,
 };
 
 /// What one yard can still pay for this year.
@@ -54,7 +51,7 @@ impl<'a> Yard<'a> {
             (spare.germanium, need.minerals.germanium),
         ]
         .into_iter()
-        .map(|(have, cost)| if cost == 0 { u32::MAX } else { have / cost })
+        .map(|(have, cost)| have.checked_div(cost).unwrap_or(u32::MAX))
         .min()
         .unwrap_or(0)
         .min(100)
@@ -90,66 +87,5 @@ impl<'a> Yard<'a> {
             boranium: cost.minerals.boranium.saturating_mul(count),
             germanium: cost.minerals.germanium.saturating_mul(count),
         });
-    }
-
-    /// Charges the ships and starbases already queued, which keep their claim on the budget.
-    fn charge_queue(&mut self, orders: &EmpireOrders, didx: &DesignIndex) {
-        let queue = orders
-            .planet_queues
-            .get(&self.planet.id)
-            .unwrap_or(&self.planet.queue);
-        for item in queue {
-            if let QueueItemKind::Ship(id) | QueueItemKind::Starbase(id) = item.kind {
-                if let Some(c) = didx.get(id) {
-                    self.charge(&c.stats.cost, item.count);
-                }
-            }
-        }
-    }
-}
-
-/// Mature yards turn what is left of this year's budget into warships.
-pub fn spend_surplus(view: &PlayerView, orders: &mut EmpireOrders) {
-    let emp = &view.empire;
-    let didx = DesignIndex::new(emp);
-    let Some(warship) =
-        crate::arsenal::battleship(emp).or_else(|| didx.best_warship_id_for_emp(emp))
-    else {
-        return;
-    };
-    let share = knob("WAR", 1.0);
-    if share <= 0.0 || f64::from(view.year) < 2400.0 + knob("WARYEAR", 60.0) {
-        return;
-    }
-    for p in &view.owned_planets {
-        let operable = (p.population / 10_000).saturating_mul(emp.race.factory_operable);
-        if f64::from(p.factories) < f64::from(operable) * knob("WARFAC", 0.8) {
-            continue;
-        }
-        let Some(mut yard) = Yard::open(p, emp, orders, &didx) else {
-            continue;
-        };
-        yard.charge_queue(orders, &didx);
-        yard.left.resources = (f64::from(yard.left.resources) * share) as u32;
-        let n = yard.affordable(&didx, warship, Minerals::zero());
-        // Behind Expert's own ships, so a starbase or bomber it is saving for is not delayed.
-        yard.append(orders, warship, n);
-    }
-}
-
-impl Yard<'_> {
-    fn append(&self, orders: &mut EmpireOrders, id: DesignId, count: u32) {
-        if count == 0 {
-            return;
-        }
-        let queue = orders
-            .planet_queues
-            .entry(self.planet.id)
-            .or_insert_with(|| self.planet.queue.clone());
-        let at = queue
-            .iter()
-            .position(|i| i.kind.is_auto())
-            .unwrap_or(queue.len());
-        queue.insert(at, BuildQueueItem::new(QueueItemKind::Ship(id), count));
     }
 }
