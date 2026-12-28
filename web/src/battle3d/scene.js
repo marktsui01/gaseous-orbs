@@ -254,7 +254,8 @@ export class BattleScene {
       const jitter = [(hash(s.t0 * 997, 1) - 0.5) * half[0] * 0.7, (hash(s.t0 * 997, 2) - 0.5) * half[1] * 0.6, (hash(s.t0 * 997, 3) - 0.5) * half[2] * 0.7];
       let to = target.map((v, i) => v + jitter[i] - dir[i] * reach * (s.shielded ? 1.15 : 0.35));
       const color = s.look.color;
-      const pw = s.look.power;
+      // Small ships beside big ones fire correspondingly finer shots.
+      const pw = s.look.power * clamp(Math.sqrt(tl.stacks[s.a].scale), 0.6, 1.25);
       if (!s.torp) {
         beams.push({ from, to, t0: s.t0, dur: s.look.style === "gatling" ? 0.7 : 0.5, color, width: 0.15 * pw, style: s.look.style, seed: s.seed });
         boards.push({ p: from, t0: s.t0, dur: 0.3, size: 1.5 * pw, color, kind: "flash" });

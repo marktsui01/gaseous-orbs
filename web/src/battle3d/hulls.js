@@ -1250,12 +1250,14 @@ const TURRET_SCALE = 1.3; // reads better at battle distances
 const BARREL = 0.3;
 
 /**
- * Builds one design in world units, centred on the origin, in the empire's colours.
+ * Builds one design in world units, centred on the origin, in the empire's colours. `enlarge` multiplies
+ * the hull's usual size.
  * Returns flat arrays per vertex: pos(3) normal(3) color(3) mat(metal, rough, glow) part(centre, random)
  * mount(pivot x, pivot z, 1 when it turns with the guns, 1 / scale).
  */
-export function buildHull(design, catalog, accent, detail = true) {
-  const { kind, scale } = hullForm(design?.hull);
+export function buildHull(design, catalog, accent, detail = true, enlarge = 1) {
+  const { kind, scale: base } = hullForm(design?.hull);
+  const scale = base * enlarge;
   const profile = visualProfile(design, catalog, detail);
   const model = BUILDERS[kind]
     ? BUILDERS[kind](enginePlasmaForTier(profile.engineTier), profile)

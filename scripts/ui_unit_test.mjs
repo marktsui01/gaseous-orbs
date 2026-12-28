@@ -72,7 +72,7 @@ async function stopServer(child) {
 // The 3D viewer overlaps moves and volleys for show; the outcome must still match the event log.
 async function testBattle3dTimeline(catalog) {
   const load = (file) => import(pathToFileURL(path.join(ROOT, "web", "src", "battle3d", file)).href);
-  const { buildTimeline, stackState } = await load("timeline.js");
+  const { buildTimeline, fleetScales, stackState } = await load("timeline.js");
   const { buildHull } = await load("hulls.js");
   const battles = JSON.parse(fs.readFileSync(path.join(ROOT, "web", "samples", "battles.json"), "utf8"));
   assert(battles.length > 0);
@@ -103,6 +103,16 @@ async function testBattle3dTimeline(catalog) {
       assert.equal(mine.filter((s) => s.hit).length, f.hits, `${label}: torpedo hits shown`);
     });
   }
+  // Big ships tower over small ones, and small ones grow when they have the field to themselves.
+  const { hullForm } = await load("hulls.js");
+  const drawn = (...hulls) => {
+    const scales = fleetScales(hulls.map((hull) => ({ count: 2, design: { hull } })));
+    return hulls.map((hull, i) => Math.max(...hullForm(hull).size) * scales[i]);
+  };
+  const [battleship, cruiser, frigate] = drawn("Battleship", "Cruiser", "Frigate");
+  assert(battleship > cruiser * 2 && cruiser > frigate * 2, "ship classes look alike in a mixed battle");
+  assert(drawn("Cruiser")[0] > cruiser * 1.5 && drawn("Frigate")[0] > frigate * 1.5, "small ships stay small on their own");
+  assert(drawn("Cruiser", "OrbitalStarbase")[1] > drawn("Cruiser", "OrbitalStarbase")[0], "a ship outgrows a starbase");
   const guns = catalog.components.filter((c) => c.kind.Beam || c.kind.Torpedo).slice(0, 2);
   for (const hull of catalog.hulls) {
     const design = { hull: hull.id, slots: guns.map((c) => ({ component: c.id, count: 4 })) };

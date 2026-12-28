@@ -16,7 +16,7 @@ import { buildHull } from "./hulls.js";
 /** One design's geometry plus its gun, engine and size metadata. */
 export function buildShip(stack, catalog, accentHex, detail) {
   const c = new Color(accentHex); // linear
-  const hull = buildHull(stack.design, catalog, [c.r, c.g, c.b], detail);
+  const hull = buildHull(stack.design, catalog, [c.r, c.g, c.b], detail, stack.scale);
   const g = new BufferGeometry();
   const set = (name, data, n) => g.setAttribute(name, new BufferAttribute(new Float32Array(data), n));
   set("position", hull.pos, 3);
@@ -50,7 +50,7 @@ const MOTION_BODY = `
     vec3 axis = normalize(vec3(r - 0.5, r2 - 0.5, aPart.w - 0.5) + 0.001);
     vec3 dir = normalize(aPart.xyz + axis * 1.4 + 0.001);
     // Fast burst that settles into a long drift.
-    fling = dir * ((1.0 - exp(-aState.x * 1.7)) * (1.2 + 4.5 * r) + aState.x * (0.25 + 0.7 * r2));
+    fling = dir * clamp(0.42 / aMount.w, 0.5, 1.5) * ((1.0 - exp(-aState.x * 1.7)) * (1.2 + 4.5 * r) + aState.x * (0.25 + 0.7 * r2));
     tumble = spin(axis, aState.x * (0.4 + 2.0 * r2));
   }`;
 const MOTION_APPLY = `

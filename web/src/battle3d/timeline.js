@@ -103,6 +103,37 @@ export function formation(count, [w, h, l]) {
   });
 }
 
+const BLOCK_LIMIT = 28; // widest a stack's formation may grow through enlargement, in world units
+
+/**
+ * How much to enlarge or shrink each stack's ships. The biggest ship present sets the scale: it is drawn
+ * large, and smaller ones shrink faster than their real proportions so it towers over them. With only
+ * small ships about, everything is enlarged so their detail shows. Beside a starbase nothing is enlarged,
+ * and the station itself is always drawn at its usual size.
+ */
+export function fleetScales(stacks) {
+  const forms = stacks.map((s) => hullForm(s.design?.hull));
+  const isShip = forms.map((f) => f.kind !== "starbase");
+  const lengths = forms.map((f) => Math.max(...f.size));
+  const biggest = Math.max(1, ...lengths.filter((_, i) => isShip[i]));
+  const scalesFor = (top) =>
+    lengths.map((len, i) => (isShip[i] ? (top * (0.1 + 0.9 * (len / biggest) ** 2.2)) / len : 1));
+  const crowded = (scales) =>
+    stacks.some((s, i) => {
+      if (scales[i] <= 1) return false;
+      const [w, h, l] = forms[i].size.map((v) => v * scales[i]);
+      const at = formation(s.count, [w, h, l]);
+      const span = (k) => Math.max(...at.map((p) => p[k])) - Math.min(...at.map((p) => p[k]));
+      return Math.max(span("x") + w, span("z") + l) > BLOCK_LIMIT;
+    });
+  if (!isShip.every(Boolean)) return scalesFor(biggest);
+  // From about 7 units for a lone scout to 20 for a dreadnought; a combat square is 20 across. Big stacks
+  // get less, so they stay near their own square.
+  let top = 7 + Math.max(0, biggest - 3) * 0.9;
+  while (top > biggest && crowded(scalesFor(top))) top = Math.max(biggest, top * 0.95);
+  return scalesFor(top);
+}
+
 function catmull(p0, p1, p2, p3, u) {
   const u2 = u * u;
   const u3 = u2 * u;
@@ -145,17 +176,19 @@ export function buildTimeline(replay, catalog = null) {
   const compsById = new Map((catalog?.components || []).map((c) => [c.id, c]));
   const rounds = groupRounds(replay);
 
+  const scales = fleetScales(replay.initial_stacks || []);
   const stacks = (replay.initial_stacks || []).map((s, i) => {
     const family = classifyHullVisual(s.design?.hull, catalog);
     const start = gridToWorld(s.start_x, s.start_y);
     const ang = i * 2.399;
     const lane = family === "starbase" ? 0 : 2.6;
-    const places = formation(s.count, hullForm(s.design?.hull).size);
+    const places = formation(s.count, hullForm(s.design?.hull).size.map((v) => v * scales[i]));
     return {
       index: i,
       id: s.stack_id,
       empire: s.empire_id,
       design: s.design,
+      scale: scales[i],
       family,
       count: s.count,
       value: SHIP_VALUE[family],
