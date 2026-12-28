@@ -3,10 +3,12 @@
 
 use bot_kit::sim_ai::ai_t2::{component_unlocked_any, hull_unlocked};
 use bot_kit::sim_core::rules::{
-    component_spec, compute_design_stats_for_race, hull_spec, validate_design_strict_for_race, ComponentKind,
+    component_spec, compute_design_stats_for_race, hull_spec, validate_design_strict_for_race,
+    ComponentKind,
 };
 use bot_kit::sim_core::state::{
-    ComponentId, DesignId, Empire, Fleet, HullId, ShipDesign, SlotAssignment, SlotType, TechField, TechLevels,
+    ComponentId, DesignId, Empire, Fleet, HullId, ShipDesign, SlotAssignment, SlotType, TechField,
+    TechLevels,
 };
 
 const NAME: &str = "Magpie ";
@@ -37,7 +39,11 @@ fn throughput(d: &ShipDesign, emp: &Empire) -> u32 {
     u32::from(warp).pow(2) * st.cargo_capacity
 }
 
-fn best_part(emp: &Empire, allowed: &[SlotType], rank: fn(&ComponentKind) -> u32) -> Option<ComponentId> {
+fn best_part(
+    emp: &Empire,
+    allowed: &[SlotType],
+    rank: fn(&ComponentKind) -> u32,
+) -> Option<ComponentId> {
     ComponentId::ALL
         .iter()
         .copied()
@@ -74,10 +80,18 @@ pub fn design(emp: &Empire, year: u32) -> Option<ShipDesign> {
         ComponentId::FerretScanner,
     ];
     let mut best: Option<((u32, u32), ShipDesign)> = None;
-    let choices = ComponentId::ALL.into_iter().flat_map(|e| [(e, 0), (e, 1), (e, 2)]);
+    let choices = ComponentId::ALL
+        .into_iter()
+        .flat_map(|e| [(e, 0), (e, 1), (e, 2)]);
     for (engine, pods) in choices {
         if !component_unlocked_any(emp, engine, &[SlotType::Engine])
-            || matches!(component_spec(engine).kind, ComponentKind::Engine { is_radiating: true, .. })
+            || matches!(
+                component_spec(engine).kind,
+                ComponentKind::Engine {
+                    is_radiating: true,
+                    ..
+                }
+            )
         {
             continue;
         }
@@ -94,12 +108,20 @@ pub fn design(emp: &Empire, year: u32) -> Option<ShipDesign> {
                         .find(|&c| component_unlocked_any(emp, c, def.allowed_types)),
                     SlotType::General => {
                         general += 1;
-                        let rank = if general <= pods { cargo_rank } else { fuel_rank };
+                        let rank = if general <= pods {
+                            cargo_rank
+                        } else {
+                            fuel_rank
+                        };
                         best_part(emp, def.allowed_types, rank)
                     }
                     _ => None,
                 }?;
-                Some(SlotAssignment { slot_index, component, count: def.max_count })
+                Some(SlotAssignment {
+                    slot_index,
+                    component,
+                    count: def.max_count,
+                })
             })
             .collect();
         let d = ShipDesign {
@@ -133,9 +155,8 @@ pub fn plan_designs(emp: &Empire, year: u32) -> Designs {
         .iter()
         .filter(|d| is_thief(d))
         .max_by_key(|d| (throughput(d, emp), d.id));
-    let new = design(emp, year).filter(|n| {
-        best.is_none_or(|b| throughput(n, emp) > throughput(b, emp) * 5 / 4)
-    });
+    let new = design(emp, year)
+        .filter(|n| best.is_none_or(|b| throughput(n, emp) > throughput(b, emp) * 5 / 4));
     Designs {
         build: best.map(|d| d.id),
         new,
@@ -157,7 +178,27 @@ pub fn next_tech(t: &TechLevels) -> Option<TechField> {
         (TechField::Propulsion, 7),
         (TechField::Energy, 3),
         (TechField::Electronics, 6),
-        (TechField::Propulsion, bot_kit::knob("PROP", 9.0) as u8),
+        (TechField::Propulsion, 9),
     ];
-    goals.into_iter().find(|(f, level)| t.get(*f) < *level).map(|(f, _)| f)
+    goals
+        .into_iter()
+        .find(|(f, level)| t.get(*f) < *level)
+        .map(|(f, _)| f)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn research_stops_once_the_goals_are_met() {
+        let mut tech = TechLevels::default();
+        let mut steps = 0;
+        while let Some(field) = next_tech(&tech) {
+            tech.set(field, tech.get(field) + 1);
+            steps += 1;
+            assert!(steps < 100);
+        }
+        assert_eq!((tech.construction, tech.propulsion), (8, 9));
+    }
 }
