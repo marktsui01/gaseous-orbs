@@ -1,8 +1,28 @@
-//! Tripwire (`Sd`). Starts as plain Expert; see `bots/PROPOSALS.md` for the plan.
+//! Tripwire (`Sd`): minefields as a weapon.
+//!
+//! Small mine layers fly to the enemy's shipyards, then to its colonies, park just outside, and each
+//! keeps one minefield that barely reaches the planet. Detonating it every year destroys ships the
+//! year they are built. The layers' own hull is immune.
+//! Everything else (economy, warships, research) is Expert's, planned as if the layers did not exist.
+
+mod fields;
+mod layers;
+mod siege;
 
 use bot_kit::sim_core::state::EmpireOrders;
 use bot_kit::Turn;
 
-pub fn plan(turn: &Turn, _state: Option<&str>) -> (EmpireOrders, Option<String>) {
-    (bot_kit::expert_orders(turn), None)
+pub fn plan(turn: &Turn, state: Option<&str>) -> (EmpireOrders, Option<String>) {
+    let mut memory: siege::Memory = bot_kit::load(state);
+    let own = layers::Layers::split_from(&turn.view);
+    let rest = Turn {
+        turn_index: turn.turn_index,
+        view: own.view_without_them(&turn.view),
+    };
+    let mut orders = bot_kit::expert_orders(&rest);
+    let sites = siege::plan_sites(turn);
+    own.plan_builds(turn, &sites, &mut orders);
+    own.plan_moves(turn, &sites, &mut memory, &mut orders);
+    fields::plan_detonations(turn, &sites, &mut orders);
+    (orders, bot_kit::save(&memory))
 }
