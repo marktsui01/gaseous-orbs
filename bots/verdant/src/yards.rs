@@ -112,7 +112,9 @@ impl<'a> Yard<'a> {
 pub fn spend_surplus(view: &PlayerView, orders: &mut EmpireOrders) {
     let emp = &view.empire;
     let didx = DesignIndex::new(emp);
-    let Some(warship) = didx.best_warship_id_for_emp(emp) else {
+    let Some(warship) =
+        crate::arsenal::battleship(emp).or_else(|| didx.best_warship_id_for_emp(emp))
+    else {
         return;
     };
     let share = knob("WAR", 1.0);

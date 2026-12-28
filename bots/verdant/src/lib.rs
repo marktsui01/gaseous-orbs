@@ -1,5 +1,6 @@
 //! Verdant (`Ca`): out-grows the opponent, then turns the bigger economy into warships.
 
+mod arsenal;
 mod empire;
 mod growth;
 mod prospects;
@@ -15,6 +16,9 @@ pub fn plan(turn: &Turn, _state: Option<&str>) -> (EmpireOrders, Option<String>)
         growth::expand(&turn.view, &mut orders);
     }
     research::steer(&turn.view, &mut orders);
+    if bot_kit::knob("BEAM", 1.0) > 0.0 {
+        arsenal::modernise(&turn.view, &mut orders);
+    }
     yards::spend_surplus(&turn.view, &mut orders);
     (orders, None)
 }
