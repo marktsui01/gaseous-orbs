@@ -252,12 +252,12 @@ mod tests {
     }
 
     #[test]
-    fn no_gates_or_a_short_hop_means_a_direct_flight() {
+    fn flies_without_gates_and_saves_fuel_when_a_jump_takes_as_long() {
         let direct = Network::default().fastest((0.0, 0.0), (50.0, 0.0), 5, 10);
         assert!(direct.gates.is_empty() && direct.years.floor() == 2.0);
         let gates = vec![gate(1, 0.0, 100, 250), gate(2, 20.0, 100, 250)];
         let hop = Network { gates }.fastest((0.0, 0.0), (20.0, 0.0), 5, 10);
-        assert!(hop.gates.is_empty());
+        assert_eq!(hop.gates, vec![0, 1]);
     }
 
     #[test]
