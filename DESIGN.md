@@ -41,6 +41,7 @@ gaseous-orbs/
 │   │       ├── lib.rs
 │   │       ├── state.rs        # UniverseState, Planet, Fleet, Empire, ShipDesign, PlayerView
 │   │       ├── galaxy.rs       # Seeded galaxy generator (400..2000 ly x 4 densities)
+│   │       ├── fair_start.rs   # Evens out starting positions (race-blind home moves + world-type swaps)
 │   │       ├── planet_names.rs # 3 selectable ~1,000-name planet naming themes
 │   │       ├── rules.rs        # 158 components, 36 hulls, 10 PRTs, 14 LRTs, hab & RP math
 │   │       ├── turn.rs         # 9-step annual simultaneous turn resolver
