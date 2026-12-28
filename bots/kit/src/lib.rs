@@ -18,7 +18,7 @@ pub use sim_core;
 pub const MAX_STATE_BYTES: usize = 65_536;
 
 /// The parts of `BotTurnRequest` a bot plans from.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct Turn {
     /// Years since the start of the game (0 on the first turn).
     pub turn_index: u32,
@@ -28,12 +28,23 @@ pub struct Turn {
 /// A bot: this turn plus last turn's saved state in, orders plus the next saved state out.
 pub type PlanFn = fn(&Turn, Option<&str>) -> (EmpireOrders, Option<String>);
 
+// Spelled out rather than `#[serde(flatten)] turn: Turn`: flatten cannot read maps with number keys.
 #[derive(Deserialize)]
 struct Request {
-    #[serde(flatten)]
-    turn: Turn,
+    turn_index: u32,
+    view: PlayerView,
     #[serde(default)]
     bot_state: Option<String>,
+}
+
+fn respond(plan: PlanFn, line: &str) -> Response {
+    let req: Request = serde_json::from_str(line).expect("valid BotTurnRequest");
+    let turn = Turn {
+        turn_index: req.turn_index,
+        view: req.view,
+    };
+    let (orders, bot_state) = plan(&turn, req.bot_state.as_deref());
+    Response { orders, bot_state }
 }
 
 #[derive(Serialize)]
@@ -51,9 +62,7 @@ pub fn run(plan: PlanFn) {
         if line.trim().is_empty() {
             continue;
         }
-        let req: Request = serde_json::from_str(&line).expect("valid BotTurnRequest");
-        let (orders, bot_state) = plan(&req.turn, req.bot_state.as_deref());
-        serde_json::to_writer(&mut out, &Response { orders, bot_state }).expect("write response");
+        serde_json::to_writer(&mut out, &respond(plan, &line)).expect("write response");
         out.write_all(b"\n").expect("write newline");
         out.flush().expect("flush");
     }
@@ -164,5 +173,23 @@ fn sighting(year: u32, f: &ScannedFleet) -> Sighting {
 pub fn is_enemy(view: &PlayerView, owner: EmpireId) -> bool {
     let me = view.empire.id;
     owner != me
-        && (view.teams.get(&owner).is_none() || view.teams.get(&owner) != view.teams.get(&me))
+        && (!view.teams.contains_key(&owner) || view.teams.get(&owner) != view.teams.get(&me))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The lab never goes through JSON, so this covers the format the arena really sends.
+    #[test]
+    fn reads_a_real_arena_request() {
+        let raw = include_str!("../../../docs/examples/bot_turn_request.json");
+        let mut req: serde_json::Value = serde_json::from_str(raw).unwrap();
+        req["bot_state"] = "remembered".into();
+        let echo: PlanFn = |t, s| (expert_orders(t), s.map(str::to_string));
+        assert_eq!(
+            respond(echo, &req.to_string()).bot_state.as_deref(),
+            Some("remembered")
+        );
+    }
 }
