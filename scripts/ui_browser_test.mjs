@@ -269,6 +269,7 @@ async function main() {
         "--headless",
         "--no-sandbox",
         "--disable-gpu",
+        "--enable-unsafe-swiftshader",
         "--disable-dev-shm-usage",
         `--remote-debugging-port=${cdpPort}`,
         "--window-size=1440,900",
@@ -2143,12 +2144,23 @@ async function main() {
     await cdp.click("#btn-lobby-delete", "Confirm Delete Setup");
     await cdp.waitFor(`document.getElementById("modal-lobby").classList.contains("hidden") && (document.getElementById("toast-container").textContent || "").includes("Deleted lobby")`, "Throwaway setup deleted");
 
-    // 8. Enforce zero runtime console errors & uncaught page exceptions
+    // 8. 3D battle viewer: every sample loads and plays, whichever one was showing before
+    await cdp.send("Page.navigate", { url: `${baseUrl}/battle3d.html?q=low` });
+    const battleReady = (i) =>
+      `window.battle3d?.state.index === ${i} && battle3d.state.t > 0 && document.getElementById("loading").classList.contains("done")`;
+    await cdp.waitFor(battleReady(0), "3D viewer plays the first battle", 30000);
+    const battleCount = await cdp.eval(`battle3d.state.battles.length`);
+    for (const i of [...Array(battleCount).keys()].reverse()) {
+      await cdp.eval(`(() => { const s = document.getElementById("battle-select"); s.value = "${i}"; s.dispatchEvent(new Event("change")); })()`);
+      await cdp.waitFor(battleReady(i), `3D battle ${i + 1} plays after switching`, 30000);
+    }
+
+    // 9. Enforce zero runtime console errors & uncaught page exceptions
     assert.deepEqual(cdp.consoleErrors, [], `Browser console errors: ${cdp.consoleErrors.join(" | ")}`);
     assert.deepEqual(cdp.pageExceptions, [], `Uncaught page exceptions: ${cdp.pageExceptions.join(" | ")}`);
 
     console.log(
-      `UI BROWSER PASS: 8 flows verified in headless Chromium (0 console errors, 0 exceptions${screenshotDir ? `, screenshots -> ${screenshotDir}` : ""})`
+      `UI BROWSER PASS: 9 flows verified in headless Chromium (0 console errors, 0 exceptions${screenshotDir ? `, screenshots -> ${screenshotDir}` : ""})`
     );
   } catch (err) {
     if (cdp) {

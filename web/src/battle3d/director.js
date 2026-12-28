@@ -98,6 +98,8 @@ export function buildDirector(tl, shipInfo, { reducedMotion = false, board = fal
   }
 
   // ---- Shot generators: each returns { pose(t), subjects } for a candidate (side, lift, reach) ----
+  // Small ships are filmed from further back when they face a bigger one, or being closer makes them look its equal.
+  const standBack = (near, far) => clamp(Math.sqrt(radius[far] / radius[near]), 1, 1.8);
   const angleTo = (a, b) => norm([b[0] - a[0], 0, b[2] - a[2]]);
 
   const makers = {
@@ -175,7 +177,7 @@ export function buildDirector(tl, shipInfo, { reducedMotion = false, board = fal
       const B0 = stackAt(f.b, t);
       const dir = angleTo(A0, B0);
       const right = rotY(dir, Math.PI / 2);
-      const r = radius[f.a];
+      const r = radius[f.a] * standBack(f.a, f.b);
       return {
         subjects: (tt) => [
           { p: shipAt(lead.a, lead.as, tt), i: f.a, ship: lead.as, near: true },
@@ -210,7 +212,7 @@ export function buildDirector(tl, shipInfo, { reducedMotion = false, board = fal
         pose: (t) => {
           const u = (t - shot.t0) / (shot.t1 - shot.t0);
           const B = shipAt(f.b, v, Math.min(t, tl.stacks[f.b].ships[v].deathT));
-          const d = (r * 2.5 + s * 0.8 + 3) * c.reach * lerp(1.1, 0.92, smooth(u));
+          const d = (r * 2.5 + s * 0.8 + 3) * standBack(f.b, f.a) * c.reach * lerp(1.1, 0.92, smooth(u));
           const out = rotY(dir, c.side * (c.angle + u * 0.16));
           return {
             pos: add(add(B, out, d), [0, 1, 0], r * (0.35 + c.lift * 1.2)),

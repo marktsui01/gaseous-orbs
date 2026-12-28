@@ -63,6 +63,18 @@ async function loadBattle(i) {
   setPlaying(false);
   // Let the loading screen paint before the heavy synchronous work.
   await new Promise((r) => setTimeout(r, 60));
+  try {
+    showBattle(i);
+  } catch (err) {
+    state.tl = null;
+    fail(`Couldn't show this battle: ${err.message}.`);
+    throw err;
+  }
+  $("loading").classList.add("done");
+  setPlaying(true);
+}
+
+function showBattle(i) {
   state.index = i;
   const b = state.battles[i];
   $("battle-select").value = String(i);
@@ -72,7 +84,8 @@ async function loadBattle(i) {
   state.seen = 0;
   state.caption = null;
   state.log = buildLog(state.tl, colorOf);
-  select(null);
+  state.selected = null;
+  coverSide();
   $("site-year").textContent = `Year ${b.year}`;
   $("site-name").textContent = b.planet_name ? `Battle of ${b.planet_name}` : "Battle in deep space";
   $("forces").innerHTML = state.tl.empires
@@ -84,8 +97,6 @@ async function loadBattle(i) {
   state.tags = [...$("labels").children].map((el) => ({ el, count: el.querySelector("span"), s: el.querySelector(".s"), a: el.querySelector(".a") }));
   bakeGraph();
   draw();
-  $("loading").classList.add("done");
-  setPlaying(true);
 }
 
 // ---- Clock ---------------------------------------------------------------------------------------
@@ -119,7 +130,7 @@ function select(i) {
   state.selected = i === state.selected ? null : i;
   state.scene.selected = state.selected;
   coverSide();
-  if (state.tl && state.tags.length) draw();
+  draw();
 }
 
 function jumpRound(dir) {
@@ -132,6 +143,7 @@ let last = 0;
 let slowFrames = 0;
 let fastFrames = 0;
 function frame(now) {
+  requestAnimationFrame(frame);
   const dt = Math.min(0.1, (now - last) / 1000 || 0);
   last = now;
   if (state.playing) {
@@ -139,8 +151,7 @@ function frame(now) {
     if (state.t >= state.tl.duration) setPlaying(false);
     adaptQuality(dt);
   }
-  if (!document.hidden) draw();
-  requestAnimationFrame(frame);
+  if (!document.hidden && state.tl) draw();
 }
 
 /** Trades resolution for smoothness when the device can't keep up. */
