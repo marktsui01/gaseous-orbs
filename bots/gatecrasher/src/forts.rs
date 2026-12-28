@@ -1,6 +1,5 @@
 //! Gate forts: the cheapest starbase that carries a stargate, built over every colony that lacks one.
 
-use bot_kit::knob;
 use bot_kit::sim_ai::ai_t2::component_unlocked;
 use bot_kit::sim_core::rules::{
     component_spec, compute_design_stats_for_race, hull_spec, planet_gross_resources,
@@ -10,6 +9,9 @@ use bot_kit::sim_core::state::{
     BuildQueueItem, ComponentId, Empire, EmpireOrders, HullId, Planet, PlayerView, QueueItemKind,
     ShipDesign, SlotAssignment, SlotType,
 };
+
+/// A fort goes to the front of the queue once it costs at most this many years of output.
+const PAYABLE_YEARS: u32 = 4;
 
 const FORT_NAME: &str = "Gate Fort";
 
@@ -125,9 +127,8 @@ fn wants_fort(planet: &Planet, fort: &ShipDesign, emp: &Empire) -> bool {
     }
     let cost = starbase_upgrade_cost_for_race(current, fort, &emp.tech, &emp.race);
     let has = &planet.surface;
-    let years = knob("FORT_YEARS", 4.0) as u32;
     has.ironium >= cost.minerals.ironium
         && has.boranium >= cost.minerals.boranium
         && has.germanium >= cost.minerals.germanium
-        && cost.resources <= planet_gross_resources(planet, emp).saturating_mul(years)
+        && cost.resources <= planet_gross_resources(planet, emp).saturating_mul(PAYABLE_YEARS)
 }
