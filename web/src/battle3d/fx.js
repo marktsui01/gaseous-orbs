@@ -39,6 +39,9 @@ function fxMaterial(uniforms, vertexShader, fragmentShader, extra = {}) {
   });
 }
 
+// Premultiplied "over" blending instead of additive: custom, one, one minus source alpha.
+const OVER = { blending: 5, blendSrc: 201, blendDst: 205 };
+
 /** Instanced strip geometry: x in [-1, 1] across, y in [0, 1] along. */
 function stripGeometry(segments) {
   const g = new InstancedBufferGeometry();
@@ -79,29 +82,30 @@ function finish(g, mat, order) {
 
 const BEAM_STYLE = { beam: 0, gatling: 1, sapper: 2 };
 
-/** rows: { from, to, t0, dur, color, width, style } */
+/** rows: { from, to, fromEnd, toEnd, t0, dur, color, width, style }. Both ends follow their ships while it burns. */
 export function makeBeams(beams, uniforms) {
   const rows = beams.map((b) => [
-    ...b.from, ...b.to, b.t0, b.dur, ...b.color, b.width, BEAM_STYLE[b.style] || 0, b.seed,
+    ...b.from, ...b.to, ...b.fromEnd, ...b.toEnd, b.t0, b.dur, ...b.color, b.width, BEAM_STYLE[b.style] || 0, b.seed,
   ]);
   const g = instanced(
     stripGeometry(1),
-    [["aFrom", 3], ["aTo", 3], ["aTime", 2], ["aColor", 3], ["aMisc", 3]],
+    [["aFrom", 3], ["aTo", 3], ["aFromEnd", 3], ["aToEnd", 3], ["aTime", 2], ["aColor", 3], ["aMisc", 3]],
     rows
   );
   const mat = fxMaterial(
     uniforms,
     `uniform float uTime; uniform float uPx;
-    attribute vec3 aFrom, aTo, aColor, aMisc; attribute vec2 aTime;
+    attribute vec3 aFrom, aTo, aFromEnd, aToEnd, aColor, aMisc; attribute vec2 aTime;
     varying vec2 vUv; varying vec3 vCol; varying float vAge, vLen, vStyle, vSeed;
     void main() {
       float u = (uTime - aTime.x) / aTime.y;
-      vAge = u; vCol = aColor; vStyle = aMisc.y; vSeed = aMisc.z; vLen = length(aTo - aFrom);
+      vAge = u; vCol = aColor; vStyle = aMisc.y; vSeed = aMisc.z;
+      vec3 a = mix(aFrom, aFromEnd, u), b = mix(aTo, aToEnd, u);
+      vLen = length(b - a);
       vUv = vec2(position.x, position.y);
       if (u < 0.0 || u > 1.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
-      vec3 p = mix(aFrom, aTo, position.y);
-      vec4 mv = viewMatrix * vec4(p, 1.0);
-      vec3 dir = mat3(viewMatrix) * normalize(aTo - aFrom);
+      vec4 mv = viewMatrix * vec4(mix(a, b, position.y), 1.0);
+      vec3 dir = mat3(viewMatrix) * normalize(b - a);
       vec3 side = normalize(cross(dir, normalize(-mv.xyz)));
       float w = max(aMisc.x * 3.2, -mv.z * uPx * 3.0);
       mv.xyz += side * position.x * w;
@@ -219,10 +223,10 @@ export function makeTorpedoes(torps, uniforms) {
 
 const KIND = { flash: 0, fireball: 1, ring: 2, warp: 3, smoke: 4 };
 
-/** rows: { p, t0, dur, size, color, kind, dir } */
+/** rows: { p, t0, dur, size, color, kind, dir }. A flash's `drift` is how far it moves while it lasts. */
 export function makeBillboards(items, uniforms) {
   const rows = items.map((b) => [
-    ...b.p, b.t0, b.dur, b.size, KIND[b.kind], ...b.color, b.seed ?? hash(b.t0 * 1000, b.size * 100), ...(b.dir || [0, 1, 0]),
+    ...b.p, b.t0, b.dur, b.size, KIND[b.kind], ...b.color, b.seed ?? hash(b.t0 * 1000, b.size * 100), ...(b.kind === "flash" ? b.drift || [0, 0, 0] : b.dir || [0, 1, 0]),
   ]);
   const g = instanced(
     stripGeometry(1),
@@ -236,7 +240,7 @@ export function makeBillboards(items, uniforms) {
       float u = (uTime - aData.x) / aData.y;
       vUv = vec2(position.x, position.y * 2.0 - 1.0); vCol = aColor; vAge = u; vKind = aData.w;
       if (u < 0.0 || u > 1.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
-      vec4 mv = viewMatrix * vec4(aPos, 1.0);
+      vec4 mv = viewMatrix * vec4(aPos + (vKind < 0.5 ? aDir * u : vec3(0.0)), 1.0);
       if (vKind > 1.5 && vKind < 2.5) { // shockwave: flat disc facing aDir
         vec3 n = normalize(aDir);
         vec3 s = normalize(cross(n, abs(n.y) > 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0)));
@@ -301,10 +305,7 @@ export function makeBillboards(items, uniforms) {
 
 export function makeSmoke(items, uniforms) {
   const mesh = makeBillboards(items, uniforms);
-  // Premultiplied "over" blending instead of additive.
-  mesh.material.blending = 5; // CustomBlending
-  mesh.material.blendSrc = 201; // One
-  mesh.material.blendDst = 205; // OneMinusSrcAlpha
+  Object.assign(mesh.material, OVER);
   mesh.renderOrder = 2;
   return mesh;
 }
@@ -374,61 +375,123 @@ export function makeSparks(bursts, uniforms) {
 
 // ---- Shields -----------------------------------------------------------------------------------
 
-/** One bubble per ship. aHit = local impact direction + age; aLook = strength, collapse age. */
+const CELLS = 6; // honeycomb cells along each edge of the icosahedron
+const FINE = 2; // mesh triangles along each cell
+
+/**
+ * A sphere tiled with a true honeycomb. Every corner of the coarse triangles is the centre of a cell, so
+ * the lattice has the same size everywhere, with no seam and no pinched poles.
+ */
+function honeycombSphere() {
+  const base = new IcosahedronGeometry(1, 0).attributes.position.array;
+  const n = CELLS * FINE;
+  const pos = [];
+  const bary = [];
+  const ids = [];
+  const cellId = (p) => hash(Math.round(p[0] * 500), Math.round(p[1] * 500), Math.round(p[2] * 500));
+  for (let f = 0; f < base.length; f += 9) {
+    const [A, B, C] = [0, 3, 6].map((o) => [base[f + o], base[f + o + 1], base[f + o + 2]]);
+    const at = (i, j, m) => {
+      const p = A.map((v, k) => v + ((B[k] - v) * i) / m + ((C[k] - v) * j) / m);
+      const l = Math.hypot(...p);
+      return p.map((v) => v / l);
+    };
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j < n - i; j++) {
+        const tris = [[[i, j], [i + 1, j], [i, j + 1]]];
+        if (i + j < n - 1) tris.push([[i + 1, j], [i + 1, j + 1], [i, j + 1]]);
+        for (const tri of tris) {
+          // The coarse triangle around this one, and where each corner lies within it.
+          const mid = [0, 1].map((k) => tri.reduce((m, p) => m + p[k], 0) / 3 / FINE);
+          const [I, J] = mid.map(Math.floor);
+          const down = mid[0] - I + mid[1] - J > 1;
+          const corners = down ? [[I + 1, J + 1], [I, J + 1], [I + 1, J]] : [[I, J], [I + 1, J], [I, J + 1]];
+          const id = corners.map((c) => cellId(at(c[0], c[1], CELLS)));
+          for (const [a, b] of tri) {
+            const [u, v] = down ? [I + 1 - a / FINE, J + 1 - b / FINE] : [a / FINE - I, b / FINE - J];
+            pos.push(...at(a, b, n));
+            bary.push(1 - u - v, u, v);
+            ids.push(...id);
+          }
+        }
+      }
+    }
+  }
+  const g = new BufferGeometry();
+  g.setAttribute("position", new BufferAttribute(new Float32Array(pos), 3));
+  g.setAttribute("aBary", new BufferAttribute(new Float32Array(bary), 3));
+  g.setAttribute("aCell", new BufferAttribute(new Float32Array(ids), 3));
+  return g;
+}
+
+/** One bubble per ship. aHitA/aHitB = direction and age of the last two impacts; aLook = strength, collapse age. */
 export function makeShields(count, uniforms) {
-  const g = new IcosahedronGeometry(1, 5);
-  const hit = new InstancedBufferAttribute(new Float32Array(count * 4), 4).setUsage(DynamicDrawUsage);
-  const look = new InstancedBufferAttribute(new Float32Array(count * 2), 2).setUsage(DynamicDrawUsage);
-  g.setAttribute("aHit", hit);
+  const g = honeycombSphere();
+  const dynamic = (n) => new InstancedBufferAttribute(new Float32Array(count * n), n).setUsage(DynamicDrawUsage);
+  const hits = [dynamic(4), dynamic(4)];
+  const look = dynamic(2);
+  g.setAttribute("aHitA", hits[0]);
+  g.setAttribute("aHitB", hits[1]);
   g.setAttribute("aLook", look);
   const mat = fxMaterial(
     uniforms,
-    `attribute vec4 aHit; attribute vec2 aLook;
-    varying vec3 vN, vP, vView; varying vec4 vHit; varying vec2 vLook; varying float vNear;
+    `attribute vec4 aHitA, aHitB; attribute vec2 aLook; attribute vec3 aBary, aCell;
+    varying vec3 vN, vP, vView, vBary; flat varying vec3 vCell; varying vec4 vHitA, vHitB; varying vec2 vLook; varying float vNear;
     void main() {
-      vP = position; vHit = aHit; vLook = aLook;
-      vec3 p = position * (1.0 + (aLook.y >= 0.0 ? aLook.y * 0.35 : 0.0));
-      vec4 mv = viewMatrix * modelMatrix * instanceMatrix * vec4(p, 1.0);
-      vN = normalize(mat3(viewMatrix) * mat3(instanceMatrix) * position);
+      vP = position; vHitA = aHitA; vHitB = aHitB; vLook = aLook; vBary = aBary; vCell = aCell;
+      mat4 mvm = viewMatrix * modelMatrix * instanceMatrix;
+      vec4 mid = mvm * vec4(0.0, 0.0, 0.0, 1.0);
+      vec3 o = mat3(mvm) * position * (1.0 + (aLook.y >= 0.0 ? aLook.y * 0.35 : 0.0));
+      vN = normalize(o);
+      vec4 mv = vec4(mid.xyz + o, 1.0);
       vView = normalize(-mv.xyz);
+      // A wide lens stretches spheres into eggs towards the edge of the frame. Widen them to match.
+      float away = length(mid.xy);
+      if (mid.z < -0.1 && away > 1e-3) {
+        vec2 r = mid.xy / away;
+        vec2 across = o.xy - r * dot(o.xy, r);
+        mv.xy += across * (min(length(mid.xyz) / -mid.z, 1.45) - 1.0);
+      }
       vNear = smoothstep(6.0, 60.0, -mv.z); // a bubble right by the lens must not white out the frame
       gl_Position = projectionMatrix * mv;
     }`,
-    `uniform float uTime;
-    varying vec3 vN, vP, vView; varying vec4 vHit; varying vec2 vLook; varying float vNear;
-    float hex(vec2 p) {
-      p *= vec2(1.0, 1.1547); vec2 f = vec2(p.x, p.y + 0.5 * mod(floor(p.x), 2.0));
-      vec2 q = abs(fract(f) - 0.5);
-      return smoothstep(0.36, 0.5, max(q.x * 0.9 + q.y * 0.35, q.y));
+    `varying vec3 vN, vP, vView, vBary; flat varying vec3 vCell; varying vec4 vHitA, vHitB; varying vec2 vLook; varying float vNear;
+    float impact(vec4 hit, vec3 q, float cells) {
+      if (hit.w < 0.0 || hit.w >= 1.0) return 0.0;
+      float d = acos(clamp(dot(q, normalize(hit.xyz)), -1.0, 1.0));
+      float k = 1.0 - hit.w;
+      float splash = exp(-d * d * 3.2) * k * k;
+      float ripple = exp(-pow((d - hit.w * 2.6) * 6.0, 2.0)) * k;
+      return splash * (0.35 + 2.4 * cells) + ripple * (0.22 + 1.1 * cells);
     }
     void main() {
-      float fres = pow(1.0 - abs(dot(normalize(vN), normalize(vView))), 2.5);
+      float rim = pow(1.0 - abs(dot(normalize(vN), normalize(vView))), 2.5);
       vec3 q = normalize(vP);
-      vec2 sph = vec2(atan(q.z, q.x) * 5.0, q.y * 7.0);
-      float cells = hex(sph);
-      vec3 blue = vec3(0.25, 0.65, 1.0);
-      float a = 0.0; vec3 c = vec3(0.0);
-      if (vHit.w >= 0.0 && vHit.w < 1.0) {
-        float d = acos(clamp(dot(q, normalize(vHit.xyz)), -1.0, 1.0));
-        float k = 1.0 - vHit.w;
-        float splash = exp(-d * d * 3.5) * k * k;
-        float ripple = exp(-pow((d - vHit.w * 2.6) * 7.0, 2.0)) * k;
-        c += mix(blue, vec3(1.0), splash * 0.7) * (splash * (0.9 + 2.2 * cells) + ripple * (0.5 + cells) + fres * k * 0.6);
-      }
-      c += blue * fres * vLook.x * 0.05;
+      // Cell walls run where the two nearest cell centres are equally far.
+      float hi = max(vBary.x, max(vBary.y, vBary.z));
+      float lo = min(vBary.x, min(vBary.y, vBary.z));
+      float wall = hi - (1.0 - hi - lo);
+      float px = fwidth(vBary.x) + fwidth(vBary.y);
+      float cells = mix(1.0 - smoothstep(0.05, 0.13 + px, wall), 0.16, smoothstep(0.25, 0.8, px));
+      float id = hi == vBary.x ? vCell.x : hi == vBary.y ? vCell.y : vCell.z;
+      float recent = max(vHitA.w >= 0.0 ? 1.0 - vHitA.w : 0.0, vHitB.w >= 0.0 ? 1.0 - vHitB.w : 0.0);
+      float e = max(impact(vHitA, q, cells), impact(vHitB, q, cells)) + rim * recent * 0.55 + rim * vLook.x * 0.05;
       if (vLook.y >= 0.0 && vLook.y < 1.0) {
         // Collapse: the lattice flares, then breaks up cell by cell.
-        float shard = h21(floor(sph * 1.4));
-        float gone = smoothstep(shard, shard + 0.15, vLook.y * 1.3);
-        c += mix(blue, vec3(1.0), 0.4) * (cells * 2.6 + fres * 2.0 + 0.12) * (1.0 - gone) * (1.0 - vLook.y);
+        float gone = smoothstep(id, id + 0.15, vLook.y * 1.3);
+        e += (cells * 2.0 + rim * 1.5 + 0.12) * (1.0 - gone) * (1.0 - vLook.y);
       }
-      gl_FragColor = vec4(c * 0.6 * mix(0.12, 1.0, vNear), 1.0);
-    }`
+      // Coverage levels off, so overlapping bubbles and massed hits stay blue instead of adding up to white.
+      float a = (1.0 - exp(-e * 1.1)) * 0.85 * mix(0.15, 1.0, vNear);
+      vec3 c = mix(vec3(0.16, 0.5, 1.0), vec3(0.6, 0.88, 1.0), smoothstep(0.35, 0.85, a));
+      gl_FragColor = vec4(c * a * 1.15, a * 0.8);
+    }`,
+    OVER
   );
   const mesh = new InstancedMesh(g, mat, count);
   mesh.frustumCulled = false;
   mesh.renderOrder = 4;
-  mesh.userData = { hit, look };
+  mesh.userData = { hits, look };
   return mesh;
 }
 

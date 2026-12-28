@@ -2,6 +2,7 @@
 //
 // URL options: ?battle=N  ?t=SECONDS  ?paused  ?view=cinematic|balanced|tactical  ?q=high|medium|low
 import { escHtml } from "../api.js";
+import { BattleAudio } from "./audio.js";
 import { BattleScene, colorOf, VIEWS } from "./scene.js";
 import { buildLog, describeFire, distance, drawDetails, drawLog, drawMap, pickOnMap } from "./tactical.js";
 import { boardPos, buildTimeline, clamp, rateAt, stackPose, stackState, strengthAt } from "./timeline.js";
@@ -15,6 +16,19 @@ const state = {
   t: 0, seen: 0, playing: false, speed: 1, labels: true, map: true, log: null, showLog: false,
   selected: null, comps: new Map(), tags: [], chips: [], graph: null, caption: null,
 };
+
+// Sound is on unless the viewer turned it off, but it can only begin once they click or press a key.
+const audio = new BattleAudio();
+const saved = (value) => {
+  try {
+    if (value === undefined) return localStorage.getItem("battle3d.sound");
+    localStorage.setItem("battle3d.sound", value);
+  } catch {
+    // Storage may be blocked; the choice then lasts until the page closes.
+  }
+  return null;
+};
+let wantSound = saved() !== "off";
 
 const empireName = (id) => `Empire ${id}`;
 const fmt = (n) => Number(n || 0).toLocaleString("en-US");
@@ -80,6 +94,7 @@ function showBattle(i) {
   $("battle-select").value = String(i);
   state.tl = buildTimeline(b, state.catalog);
   state.scene.load(state.tl, state.catalog);
+  audio.load(state.tl);
   state.t = 0;
   state.seen = 0;
   state.caption = null;
@@ -94,7 +109,7 @@ function showBattle(i) {
   $("labels").innerHTML = state.tl.stacks
     .map((s) => `<div class="tag" style="--c:${colorOf(s.empire)}"><b>${escHtml(s.design.name)}</b> <span></span><div class="bars"><i class="s"></i><i class="a"></i></div></div>`)
     .join("");
-  state.tags = [...$("labels").children].map((el) => ({ el, count: el.querySelector("span"), s: el.querySelector(".s"), a: el.querySelector(".a") }));
+  state.tags = [...$("labels").children].map((el) => ({ el, count: el.querySelector("span"), s: el.querySelector(".s"), a: el.querySelector(".a"), width: el.offsetWidth + 14 }));
   bakeGraph();
   draw();
 }
@@ -105,6 +120,22 @@ function setPlaying(on) {
   if (on && state.tl && state.t >= state.tl.duration - 0.05) seek(0);
   state.playing = on;
   $("btn-play").textContent = on ? "Pause" : "Play";
+  updateSound();
+}
+
+/** Sound runs only while a battle is playing in a visible tab. */
+function updateSound() {
+  $("btn-sound").setAttribute("aria-pressed", String(wantSound && Boolean(audio.ctx)));
+  if (!audio.ctx) return;
+  if (wantSound && state.playing && !document.hidden) audio.start();
+  else audio.stop();
+}
+
+function toggleSound(on) {
+  wantSound = on;
+  saved(on ? "on" : "off");
+  if (on) audio.start();
+  updateSound();
 }
 
 function seek(t) {
@@ -151,7 +182,9 @@ function frame(now) {
     if (state.t >= state.tl.duration) setPlaying(false);
     adaptQuality(dt);
   }
-  if (!document.hidden && state.tl) draw();
+  if (document.hidden || !state.tl) return;
+  draw();
+  if (state.playing) audio.update(state.t, slowness(), (i) => state.scene.hear(i));
 }
 
 /** Trades resolution for smoothness when the device can't keep up. */
@@ -172,11 +205,14 @@ function adaptQuality(dt) {
 
 // ---- Drawing -------------------------------------------------------------------------------------
 
+/** 0 at normal speed, 1 in full slow motion. */
+const slowness = () => (reducedMotion ? 0 : (1 - rateAt(state.tl, state.t)) / 0.72);
+
 function draw() {
   const { tl, scene, t } = state;
   if (!tl) return;
   state.seen = Math.max(state.seen, t);
-  const slow = reducedMotion ? 0 : (1 - rateAt(tl, t)) / 0.72;
+  const slow = slowness();
   scene.update(t);
   scene.render(slow);
   drawForces();
@@ -212,37 +248,54 @@ function drawForces() {
   }
 }
 
+/**
+ * Names the stacks. Over the board every stack gets a full tag. In close-ups only the two sides of the
+ * exchange (and a picked stack) do; the rest get just a name, and only where there is room. Phones leave
+ * out the bars except for those involved.
+ */
 function drawLabels(slow) {
   const { tl, scene, t } = state;
   $("labels").style.opacity = state.labels ? String(1 - slow * 0.8) : "0";
   const placed = (state.placed = []);
   if (!state.labels) return;
-  const intel = $("intel").getBoundingClientRect();
-  const map = $("board-map").getBoundingClientRect(); // on phones it sits apart, top right
-  const covered = (x, y) => [intel, map].some((r) => r.width && x > r.left - 60 && x < r.right + 60 && y > r.top && y < r.bottom + 30);
-  state.tags.forEach((tag, i) => {
+  const panels = [$("intel"), $("board-map")].map((el) => el.getBoundingClientRect()); // on phones the map sits apart
+  const fire = scene.fireAt(t);
+  const lead = (i) => (i === state.selected ? 3 : fire && i === fire.a ? 2 : fire && i === fire.b ? 1 : 0);
+  const spots = state.tags.map((tag, i) => {
     const s = tl.stacks[i];
     const st = stackState(s, t);
-    const p = stackPose(tl, s, t);
-    const at = st.onField && t > s.warpIn + 0.5 && t < tl.endT + 1 ? scene.project(p.x, p.y + scene.info[i].half[1] * 1.6 + 1.6, p.z) : null;
-    tag.el.classList.toggle("picked", i === state.selected);
-    // Nudge labels upward until they no longer overlap.
+    const live = scene.live.stacks[i];
+    const p = stackPose(scene.live, live, t);
+    const top = p.y + (live.block[1] + 0.8) * p.mag;
+    const shown = st.onField && t > s.warpIn + 0.5 && t < tl.endT + 1;
+    return { i, tag, s, st, at: shown ? scene.project(p.x, top, p.z) : null, climb: scene.overview || !fire || lead(i) > 0 };
+  });
+  spots.sort((a, b) => lead(b.i) - lead(a.i) || b.s.value * b.s.count - a.s.value * a.s.count);
+  const roomy = innerWidth > 720;
+  for (const { i, tag, s, st, at, climb } of spots) {
+    const full = climb && (roomy || lead(i) > 0);
+    const half = tag.width / 2;
+    const h = full ? 34 : 20;
+    const clash = (y) => placed.find((q) => Math.abs(q.x - at.x) < q.half + half + 8 && y > q.y - q.h - 2 && y - h < q.y + 2);
     let y = at?.y;
-    for (let g = 0; at && g < 6; g++) {
-      const clash = placed.find((q) => Math.abs(q.x - at.x) < 150 && Math.abs(q.y - y) < 34);
-      if (!clash) break;
-      y = clash.y - 35;
+    let hit = at && clash(y);
+    // Tags that matter climb until they are clear; the others simply give way.
+    for (let g = 0; hit && climb && g < 7; g++) {
+      y = hit.y - hit.h - 3;
+      hit = clash(y);
     }
-    // Keep clear of the force summary and map.
-    const show = at && !covered(at.x, y);
-    tag.el.style.display = show ? "" : "none";
-    if (!show) return;
-    placed.push({ x: at.x, y });
+    const covered = at && panels.some((r) => r.width && at.x + half > r.left && at.x - half < r.right && y > r.top && y - h < r.bottom);
+    const show = Boolean(at && !hit && !covered);
+    tag.el.classList.toggle("off", !show);
+    tag.el.classList.toggle("minor", !full);
+    tag.el.classList.toggle("picked", i === state.selected);
+    if (!show) continue;
+    placed.push({ x: at.x, y, h, half });
     tag.el.style.transform = `translate(${at.x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -100%)`;
     tag.count.textContent = s.count > 1 ? `×${st.alive}` : "";
     tag.s.style.setProperty("--w", `${s.maxShields ? (st.shields / s.maxShields) * 100 : 0}%`);
     tag.a.style.setProperty("--w", `${(st.armor / s.maxArmor) * 100}%`);
-  });
+  }
 }
 
 /** Distance read-outs on the firing lines, while the board is in view. */
@@ -381,6 +434,15 @@ function drawGraph() {
 
 function bindControls() {
   const toggle = (id, on) => $(id).setAttribute("aria-pressed", String(on));
+  let soundBegan = -1e9;
+  const beginSound = () => {
+    if (wantSound && !audio.ctx && audio.start()) soundBegan = performance.now();
+    updateSound();
+  };
+  addEventListener("pointerup", beginSound);
+  addEventListener("keydown", beginSound);
+  document.addEventListener("visibilitychange", updateSound);
+
   const actions = {
     play: () => setPlaying(!state.playing),
     camera: () => {
@@ -401,12 +463,15 @@ function bindControls() {
       coverSide();
       draw();
     },
+    // The first click anywhere starts sound; if it was on this button, leave it on.
+    sound: () => toggleSound(performance.now() - soundBegan < 400 || !wantSound || !audio.ctx),
     labels: () => toggle("btn-labels", (state.labels = !state.labels)),
     full: () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.()),
   };
   $("btn-play").onclick = actions.play;
   $("btn-camera").onclick = actions.camera;
   $("btn-labels").onclick = actions.labels;
+  $("btn-sound").onclick = actions.sound;
   $("btn-map").onclick = actions.map;
   $("btn-log").onclick = actions.log;
   $("btn-close").onclick = () => select(null);
@@ -460,7 +525,7 @@ function bindControls() {
   });
 
   const keys = {
-    " ": actions.play, c: actions.camera, l: actions.labels, m: actions.map, b: actions.log, f: actions.full,
+    " ": actions.play, c: actions.camera, l: actions.labels, s: actions.sound, m: actions.map, b: actions.log, f: actions.full,
     1: () => setView("cinematic"), 2: () => setView("balanced"), 3: () => setView("tactical"), Escape: () => select(null),
     "[": () => jumpRound(-1), "]": () => jumpRound(1),
     ArrowLeft: () => seek(state.t - 2), ArrowRight: () => seek(state.t + 2),
@@ -494,5 +559,5 @@ function bindControls() {
 }
 
 // Used by automated checks to jump to exact moments.
-window.battle3d = { state, seek, setPlaying, loadBattle, setView, select };
+window.battle3d = { state, audio, seek, setPlaying, loadBattle, setView, select };
 boot();

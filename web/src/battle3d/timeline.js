@@ -8,6 +8,7 @@ import { buildReplayFrames, classifyHullVisual } from "../vcr_viewer.js";
 import { hullForm } from "./hulls.js";
 
 export const CELL = 20;
+export const BOARD_Y = -14; // height of the combat board beneath the fight
 const DT = 0.05;
 const INTRO = 5;
 const OUTRO = 7;
@@ -182,7 +183,9 @@ export function buildTimeline(replay, catalog = null) {
     const start = gridToWorld(s.start_x, s.start_y);
     const ang = i * 2.399;
     const lane = family === "starbase" ? 0 : 2.6;
-    const places = formation(s.count, hullForm(s.design?.hull).size.map((v) => v * scales[i]));
+    const size = hullForm(s.design?.hull).size.map((v) => v * scales[i]);
+    const places = formation(s.count, size);
+    const reach = (axis, k) => Math.max(...places.map((o) => Math.abs(o[axis]))) + size[k] / 2;
     return {
       index: i,
       id: s.stack_id,
@@ -191,6 +194,8 @@ export function buildTimeline(replay, catalog = null) {
       scale: scales[i],
       family,
       count: s.count,
+      length: size[2],
+      block: [reach("x", 0), reach("y", 1), reach("z", 2)], // half extents of the whole formation
       value: SHIP_VALUE[family],
       maxShields: s.max_shields,
       maxArmor: s.max_armor,
@@ -205,7 +210,6 @@ export function buildTimeline(replay, catalog = null) {
       ships: Array.from({ length: s.count }, (_, k) => ({
         offset: places[k],
         deathT: Infinity,
-        flashes: [],
       })),
       aims: [],
       warpIn: 0,
@@ -308,11 +312,13 @@ export function buildTimeline(replay, catalog = null) {
       const pool = survivors.length ? survivors : bShips;
 
       const shielded = before.shields > 0;
+      const aimAt = {}; // which ship each attacker's guns turn to
       for (let i = 0; i < n; i++) {
         const t0 = launch + (n > 1 ? (i / (n - 1)) * spread : 0);
         const t1 = t0 + travel;
         const kills = killer.get(i) || [];
         const bs = kills.length ? kills[0] : pool[Math.floor(hash(i, f.idx, 3) * pool.length)];
+        aimAt[aShips[i % aShips.length]] ??= bs;
         shots.push({
           torp: f.torp,
           fire: fires.length,
@@ -328,13 +334,12 @@ export function buildTimeline(replay, catalog = null) {
           look,
           seed: hash(i, f.idx, 9),
         });
-        if (isHit.has(i) && shielded) b.ships[bs].flashes.push({ t: t1, a: a.index, as: aShips[i % aShips.length] });
         kills.forEach((v, j) => {
           b.ships[v].deathT = t1 + 0.04 + j * 0.13;
         });
       }
 
-      a.aims.push({ t: launch - 0.5, target: b.index });
+      a.aims.push({ t: launch - 0.5, target: b.index, at: aimAt });
       b.aims.push({ t: impact, target: a.index, weak: true });
       a.lastLaunch = Math.max(a.lastLaunch, launch + spread);
       b.lastState = impact;
@@ -416,6 +421,7 @@ export function buildTimeline(replay, catalog = null) {
     empires: teamOrder,
   };
   bakePoses(tl);
+  spreadStacks(tl);
   tl.slow = pickSlowMoments(tl);
   return tl;
 
@@ -507,6 +513,177 @@ function bakePoses(tl) {
   }
 }
 
+const SETTLE = 0.45; // seconds a stack takes to ease into a new place
+
+/** Runs `want(i, sample)` for every stack and eases towards it, storing the result with `put`. */
+function easeInto(tl, dims, want, put) {
+  const pos = tl.stacks.map(() => null);
+  const vel = tl.stacks.map(() => Array(dims).fill(0));
+  const w = 2 / SETTLE;
+  for (let n = 0; n < tl.samples; n++) {
+    const goals = want(n);
+    tl.stacks.forEach((_, i) => {
+      if (!goals[i]) return put(i, n, pos[i] || Array(dims).fill(0));
+      pos[i] ||= [...goals[i]];
+      for (let d = 0; d < dims; d++) {
+        vel[i][d] += (w * w * (goals[i][d] - pos[i][d]) - 2 * w * vel[i][d]) * DT;
+        pos[i][d] += vel[i][d] * DT;
+      }
+      put(i, n, pos[i]);
+    });
+  }
+}
+
+const leaves = (s) => Math.min(s.destroyedT, s.warpOut);
+const AHEAD = [0, 6, 12, 18]; // samples to look ahead, so stacks part before they meet
+
+/**
+ * Keeps stacks out of each other. The game lets any number share a square; here they fly above one
+ * another, always in the same order, and opponents in one square also back off to face each other.
+ */
+function spreadStacks(tl) {
+  const { stacks } = tl;
+  const order = stacks.map((_, i) => i).sort((a, b) => stacks[a].lane.y - stacks[b].lane.y || a - b);
+  const fixed = stacks.map((s) => s.family === "starbase");
+  const floor = stacks.map((s) => BOARD_Y + 1.5 + s.block[1]);
+  const wide = (i, n, ux, uz) => {
+    const h = stacks[i].pose.h[n];
+    const across = ux * Math.cos(h) - uz * Math.sin(h);
+    const along = ux * Math.sin(h) + uz * Math.cos(h);
+    return Math.hypot(across * stacks[i].block[0], along * stacks[i].block[2]) * 1.12;
+  };
+  const push = stacks.map((s) => ({ x: new Float32Array(tl.samples), y: new Float32Array(tl.samples), z: new Float32Array(tl.samples) }));
+  easeInto(
+    tl,
+    3,
+    (n) => {
+      const t = n * DT;
+      const here = order.filter((i) => t < leaves(stacks[i]) + 0.1);
+      const x = stacks.map(() => 0);
+      const z = stacks.map(() => 0);
+      const y = stacks.map((s, i) => (fixed[i] ? s.lane.y : Math.max(s.lane.y, floor[i])));
+      const pairs = [];
+      here.forEach((a, k) => {
+        for (const b of here.slice(k + 1)) {
+          let near = null;
+          for (const m of AHEAD) {
+            const j = Math.min(tl.samples - 1, n + m);
+            const dx = stacks[b].pose.x[j] - stacks[a].pose.x[j];
+            const dz = stacks[b].pose.z[j] - stacks[a].pose.z[j];
+            const d = Math.hypot(dx, dz);
+            if (!near || d < near.d) near = { d, ux: d > 0.1 ? dx / d : 1, uz: d > 0.1 ? dz / d : 0 };
+          }
+          const r = wide(a, n, near.ux, near.uz) + wide(b, n, near.ux, near.uz);
+          if (near.d >= r) continue;
+          if (stacks[a].empire !== stacks[b].empire && near.d < CELL * 0.75) {
+            const back = Math.min(r, CELL * 0.75) - near.d;
+            const shared = fixed[a] || fixed[b] ? 1 : 0.5;
+            const [ka, kb] = [fixed[a] ? 0 : shared * back, fixed[b] ? 0 : shared * back];
+            x[a] -= near.ux * ka;
+            z[a] -= near.uz * ka;
+            x[b] += near.ux * kb;
+            z[b] += near.uz * kb;
+            near.d += back;
+          }
+          const gap = (stacks[a].block[1] + stacks[b].block[1]) * 1.05 + 0.8;
+          pairs.push({ a, b, gap: gap * Math.sqrt(Math.max(0, 1 - (near.d / r) ** 4)) });
+        }
+      });
+      for (let pass = 0; pass < 8; pass++) {
+        for (const { a, b, gap } of pairs) {
+          const short = gap - (y[b] - y[a]);
+          if (short <= 0) continue;
+          // The lower stack gives way downwards until it reaches the board.
+          const down = fixed[a] ? 0 : Math.min(fixed[b] ? short : short / 2, y[a] - floor[a]);
+          y[a] -= down;
+          if (!fixed[b]) y[b] += short - down;
+        }
+      }
+      return stacks.map((_, i) => {
+        if (t >= leaves(stacks[i]) + 0.1) return null;
+        const k = Math.min(1, (CELL * 0.42) / (Math.hypot(x[i], z[i]) || 1));
+        return [x[i] * k, y[i], z[i] * k];
+      });
+    },
+    (i, n, [x, y, z]) => {
+      push[i].x[n] = x;
+      push[i].y[n] = y;
+      push[i].z[n] = z;
+    }
+  );
+  stacks.forEach((s, i) => {
+    s.pose.y = push[i].y;
+    for (let n = 0; n < tl.samples; n++) {
+      s.pose.x[n] += push[i].x[n];
+      s.pose.z[n] += push[i].z[n];
+    }
+  });
+}
+
+/**
+ * The same battle arranged for looking down on the whole board: every stack sits just above its own
+ * square, enlarged to fill it (or the empty squares around it), and stacks sharing a square stand side
+ * by side. Everything but the poses is shared with `tl`.
+ */
+export function boardView(tl) {
+  const n = tl.samples;
+  const stacks = tl.stacks.map((s) => ({ ...s, pose: { ...s.pose, x: new Float32Array(n), y: new Float32Array(n), z: new Float32Array(n), mag: new Float32Array(n) } }));
+  const cells = tl.stacks.map(() => null);
+  easeInto(
+    tl,
+    3,
+    (j) => {
+      const t = j * DT + SETTLE * 0.6;
+      tl.stacks.forEach((s, i) => {
+        const p = boardPos(s, t);
+        cells[i] = j * DT < leaves(s) + 0.1 ? [Math.round(p.x), Math.round(p.y)] : null;
+      });
+      const goals = tl.stacks.map((s, i) => {
+        const c = cells[i];
+        if (!c) return null;
+        const apart = (o) => Math.max(Math.abs(o[0] - c[0]), Math.abs(o[1] - c[1]));
+        const mates = cells.flatMap((o, k) => (o && apart(o) === 0 ? [k] : []));
+        const nearest = Math.min(3, ...cells.filter((o) => o && apart(o) > 0).map(apart));
+        // Alone, a stack may fill its square and spill over empty neighbours. Sharing, they line up in
+        // rows down the square, and bigger blocks get more of it.
+        const across = clamp(nearest * CELL * 0.8, CELL * 1.05, CELL * 1.6);
+        if (mates.length === 1) return [0, 0, clamp(across / (2 * Math.max(s.block[0], s.block[2])), 0.3, 2.6)];
+        const extent = (k, along) => {
+          const [bx, , bz] = tl.stacks[k].block;
+          const h = tl.stacks[k].pose.h[j];
+          return along ? Math.abs(Math.sin(h)) * bz + Math.abs(Math.cos(h)) * bx : Math.abs(Math.cos(h)) * bz + Math.abs(Math.sin(h)) * bx;
+        };
+        const need = mates.map((k) => extent(k, false) ** 0.8);
+        const sum = need.reduce((m, v) => m + v, 0);
+        const depth = nearest > 1 ? CELL * 1.35 : CELL * 1.1;
+        const at = mates.indexOf(i);
+        const slot = (depth * need[at]) / sum;
+        const before = (depth * need.slice(0, at).reduce((m, v) => m + v, 0)) / sum;
+        const mag = Math.min((slot * 0.95) / (2 * extent(i, false)), across / (2 * extent(i, true)));
+        return [0, before + slot / 2 - depth / 2, clamp(mag, 0.3, 2.6)];
+      });
+      // Whatever the room, a bigger hull still looks clearly bigger.
+      const len = tl.stacks.map((s) => s.length);
+      for (const i of len.map((_, k) => k).sort((p, q) => len[q] - len[p])) {
+        if (!goals[i]) continue;
+        goals.forEach((g, k) => {
+          if (g && len[k] < len[i] * 0.98) g[2] = Math.min(g[2], (goals[i][2] * len[i] * (len[k] / len[i]) ** 0.6) / len[k]);
+        });
+      }
+      return goals;
+    },
+    (i, j, [x, z, mag]) => {
+      const p = rawPosition(tl.stacks[i], j * DT);
+      const o = stacks[i].pose;
+      o.x[j] = p.x + x;
+      o.z[j] = p.z + z;
+      o.y[j] = BOARD_Y + 1.5 + stacks[i].block[1] * mag;
+      o.mag[j] = mag;
+    }
+  );
+  return { ...tl, stacks };
+}
+
 /** The few impacts worth slowing down for, spaced so they stay special. */
 function pickSlowMoments(tl) {
   const ranked = tl.fires.filter((f) => f.kills > 0).sort((a, b) => b.score - a.score);
@@ -539,7 +716,8 @@ export function stackPose(tl, s, t, out = {}) {
   const p = s.pose;
   out.x = lerp(p.x[i], p.x[i + 1], u);
   out.z = lerp(p.z[i], p.z[i + 1], u);
-  out.y = s.lane.y;
+  out.y = lerp(p.y[i], p.y[i + 1], u);
+  out.mag = p.mag ? lerp(p.mag[i], p.mag[i + 1], u) : 1;
   out.h = lerp(p.h[i], p.h[i + 1], u);
   out.roll = lerp(p.roll[i], p.roll[i + 1], u);
   out.v = lerp(p.v[i], p.v[i + 1], u);
@@ -557,10 +735,11 @@ export function shipPose(tl, s, k, t, out = {}) {
   const wob = s.family === "starbase" ? 0 : 1;
   const sin = Math.sin(p.h);
   const cos = Math.cos(p.h);
-  const o = ship.offset;
-  out.x = p.x + o.x * cos + o.z * sin + Math.sin(tt * 0.7 + seed * 40) * 0.25 * wob;
-  out.y = p.y + o.y + Math.sin(tt * 0.9 + seed * 60) * 0.35 * wob;
-  out.z = p.z - o.x * sin + o.z * cos;
+  const [ox, oy, oz] = [ship.offset.x * p.mag, ship.offset.y * p.mag, ship.offset.z * p.mag];
+  out.mag = p.mag;
+  out.x = p.x + ox * cos + oz * sin + Math.sin(tt * 0.7 + seed * 40) * 0.25 * wob;
+  out.y = p.y + oy + Math.sin(tt * 0.9 + seed * 60) * 0.35 * wob;
+  out.z = p.z - ox * sin + oz * cos;
   out.h = p.h + Math.sin(tt * 0.5 + seed * 30) * 0.04 * wob;
   out.roll = p.roll + Math.sin(tt * 0.6 + seed * 20) * 0.05 * wob;
   out.pitch = Math.sin(tt * 0.45 + seed * 50) * 0.03 * wob;
@@ -596,6 +775,44 @@ export function shipPose(tl, s, k, t, out = {}) {
     out.stretch = e;
   }
   return out;
+}
+
+/** Where a point fixed to a ship is in the world. `yaw` turns `p` about the ship's axis first, around `pivot`. */
+export function shipPoint(pose, p, pivot = null, yaw = 0) {
+  let [x, y, z] = p;
+  if (pivot) {
+    const [s, c] = [Math.sin(yaw), Math.cos(yaw)];
+    [x, y, z] = [pivot[0] + x * c + z * s, pivot[1] + y, pivot[2] - x * s + z * c];
+  }
+  // Roll, then pitch, then heading, as the renderer does.
+  const [sr, cr, sp, cp] = [Math.sin(pose.roll), Math.cos(pose.roll), Math.sin(pose.pitch), Math.cos(pose.pitch)];
+  const [sh, ch] = [Math.sin(pose.h), Math.cos(pose.h)];
+  [x, y] = [x * cr - y * sr, x * sr + y * cr];
+  [y, z] = [y * cp - z * sp, y * sp + z * cp];
+  const m = pose.mag;
+  return [pose.x + (x * ch + z * sh) * m, pose.y + y * m, pose.z + (z * ch - x * sh) * m];
+}
+
+const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+const aimed = {};
+/** How far a ship's turrets are turned from the bow: they swing from one target to the next. */
+export function turretYaw(tl, s, k, t, pose) {
+  let cur = null;
+  let prev = null;
+  for (const a of s.aims) {
+    if (a.weak) continue;
+    if (a.t > t) break;
+    prev = cur;
+    cur = a;
+  }
+  if (!cur) return 0;
+  const towards = (a) => {
+    const foe = tl.stacks[a.target];
+    const at = a.at[k] === undefined ? stackPose(tl, foe, t, aimed) : shipPose(tl, foe, a.at[k], t, aimed);
+    return wrap(Math.atan2(at.x - pose.x, at.z - pose.z) - pose.h);
+  };
+  const from = prev ? towards(prev) : 0;
+  return from + wrap(towards(cur) - from) * smooth((t - cur.t) / 0.45);
 }
 
 export function stackState(s, t) {

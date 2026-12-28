@@ -251,7 +251,9 @@ class MeshBuilder {
 
   /* Fixed armored multi-tube torpedo launch casemate with deep circular dark bores & warhead pips. */
   addTorpedoTubeBank(cx, cy, cz, cols, rows, pitch, mat = MAT.GUNMETAL, dirSign = 1) {
-    this.tubes.push([cx, cy, cz]);
+    const bores = [];
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) bores.push([(c - (cols - 1) * 0.5) * pitch, (r - (rows - 1) * 0.5) * pitch, 0]);
+    this.tubes.push({ at: [cx, cy, cz], bores });
     const w = cols * pitch + 0.04;
     const h = rows * pitch + 0.036;
     const d = 0.08;
@@ -1247,13 +1249,22 @@ export function visualProfile(design, catalog, detail = true) {
 }
 
 const TURRET_SCALE = 1.3; // reads better at battle distances
-const BARREL = 0.3;
+// Barrel tips of each weapon mount relative to its pivot, matching buildTurretMesh.
+const MUZZLES = {
+  beamHeavy: [-0.048, 0, 0.048].map((x) => [x * 0.62, 0, 0.39 * 0.62]),
+  beamLight: [-0.036, 0.036].map((x) => [x * 0.46, 0, 0.39 * 0.46]),
+  gatling: [[0, 0, 0.36 * 0.54]],
+  sapper: [[0, 0, 0.34 * 0.58]],
+  torpHeavy: [-0.07, 0, 0.07].flatMap((x) => [-0.001, 0.061].map((y) => [x * 0.68, y * 0.68, 0.16 * 0.68])),
+  torpLight: [-0.035, 0.035].flatMap((x) => [-0.001, 0.061].map((y) => [x * 0.5, y * 0.5, 0.16 * 0.5])),
+};
 
 /**
  * Builds one design in world units, centred on the origin, in the empire's colours. `enlarge` multiplies
  * the hull's usual size.
  * Returns flat arrays per vertex: pos(3) normal(3) color(3) mat(metal, rough, glow) part(centre, random)
  * mount(pivot x, pivot z, 1 when it turns with the guns, 1 / scale).
+ * Each gun has the barrel tips (`muzzles`) relative to its pivot; `fixed` ones are tubes built into the bow.
  */
 export function buildHull(design, catalog, accent, detail = true, enlarge = 1) {
   const { kind, scale: base } = hullForm(design?.hull);
@@ -1314,13 +1325,23 @@ export function buildHull(design, catalog, accent, detail = true, enlarge = 1) {
     const c = [...place([m.x, m.y, m.z]), rand(i + 5)];
     emit(base, [m.x, m.y, m.z], TURRET_SCALE, () => c, true);
     emit(barrel, [m.x, m.y + m.pivotY * TURRET_SCALE, m.z], TURRET_SCALE, () => c, true);
-    guns.push({ beam: !m.kind.startsWith("torp"), pivot: place([m.x, m.y + m.pivotY * TURRET_SCALE, m.z]), reach: BARREL * TURRET_SCALE * scale });
+    guns.push({
+      beam: !m.kind.startsWith("torp"),
+      style: m.kind.startsWith("beam") ? "beam" : m.kind,
+      fixed: false,
+      pivot: place([m.x, m.y + m.pivotY * TURRET_SCALE, m.z]),
+      muzzles: MUZZLES[m.kind].map((p) => p.map((v) => v * TURRET_SCALE * scale)),
+    });
   });
-  for (const t of model.bodies.flatMap((b) => b.tubes)) guns.push({ beam: false, pivot: place(t), reach: 0 });
+  for (const t of model.bodies.flatMap((b) => b.tubes)) guns.push({ beam: false, style: "tube", fixed: true, pivot: place(t.at), muzzles: t.bores.map((p) => p.map((v) => v * scale)) });
+
+  let far = 0;
+  for (let i = 0; i < out.pos.length; i += 3) far = Math.max(far, Math.hypot(out.pos[i], out.pos[i + 1], out.pos[i + 2]));
 
   return {
     ...out,
     count: out.pos.length / 3,
+    bubble: far * 1.04 + 0.15, // radius of the sphere that holds the whole ship
     half: size.map((v) => (v * scale) / 2),
     guns,
     nozzles: model.bodies.flatMap((b) => b.nozzles).map((n) => [...place(n.slice(0, 3)), n[3] * scale]),

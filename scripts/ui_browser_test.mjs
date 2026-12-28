@@ -2154,6 +2154,18 @@ async function main() {
       await cdp.eval(`(() => { const s = document.getElementById("battle-select"); s.value = "${i}"; s.dispatchEvent(new Event("change")); })()`);
       await cdp.waitFor(battleReady(i), `3D battle ${i + 1} plays after switching`, 30000);
     }
+    // Sound waits for the first key press or click, then its button turns it off and on.
+    const sound = () => cdp.eval(`[battle3d.audio.ctx?.state ?? "none", battle3d.audio.on, document.getElementById("btn-sound").getAttribute("aria-pressed")].join()`);
+    assert.equal(await sound(), "none,false,false", "3D viewer is silent before the first click");
+    const press = async () => {
+      for (const type of ["keyDown", "keyUp"]) await cdp.send("Input.dispatchKeyEvent", { type, key: "s", code: "KeyS", windowsVirtualKeyCode: 83, text: type === "keyDown" ? "s" : undefined });
+    };
+    await press();
+    await cdp.waitFor(`battle3d.audio.ctx?.state === "running" && battle3d.audio.on`, "3D viewer sound starts on a key press", 5000);
+    assert.equal(await sound(), "running,true,true", "Sound button shows sound is on");
+    await new Promise((r) => setTimeout(r, 450));
+    await press();
+    assert.equal(await sound(), "running,false,false", "S turns the sound off again");
 
     // 9. Enforce zero runtime console errors & uncaught page exceptions
     assert.deepEqual(cdp.consoleErrors, [], `Browser console errors: ${cdp.consoleErrors.join(" | ")}`);

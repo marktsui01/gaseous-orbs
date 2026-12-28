@@ -7,9 +7,8 @@ import {
   BoxGeometry, CanvasTexture, Color, DynamicDrawUsage, Group, InstancedBufferAttribute, InstancedBufferGeometry,
   LinearFilter, Mesh, PlaneGeometry, ShaderMaterial, Vector2,
 } from "../../vendor/three.min.js";
-import { boardPos, CELL, clamp, gridToWorld, stackPose, stackState } from "./timeline.js";
+import { BOARD_Y, boardPos, CELL, clamp, gridToWorld, stackPose, stackState } from "./timeline.js";
 
-export const BOARD_Y = -14;
 const EDGE = CELL * 5;
 const MARGIN = 1; // squares of space around the board for the numbers
 
@@ -99,7 +98,7 @@ export class Board {
             vec3 c = vec3(0.24, 0.55, 0.85) * line * 0.55 + vec3(0.4, 0.75, 1.0) * rim * 0.6 + vec3(0.6, 0.8, 1.0) * num * 0.8;
             float a = max(max(line * 0.5, rim * 0.8), num * 0.85);
             // A dark sheet under the lines keeps the board readable over a bright planet.
-            float sheet = 0.6 * inside * uLevel;
+            float sheet = 0.74 * inside * uLevel;
             gl_FragColor = vec4(c / max(a + sheet, 0.001), clamp((a + sheet) * uLevel, 0.0, 1.0));
           }`,
       })
@@ -133,12 +132,12 @@ export class Board {
          float w = max(fwidth(vP.x) + fwidth(vP.y), 0.02);
          float a;
          if (vS.y < 0.5) { // occupied square
-           a = 0.3 + 0.7 * (1.0 - smoothstep(0.5, 0.5 + w, d));
+           a = 0.1 + 0.9 * (1.0 - smoothstep(0.5, 0.5 + w, d));
          } else if (vS.y > 2.5) { // part of an empire's combined reach: outlined only at its outer edge
            vec4 gap = vec4(vHalf.x + vL.x, vHalf.x - vL.x, vHalf.y + vL.y, vHalf.y - vL.y);
            vec4 near = (1.0 - smoothstep(0.45, 0.45 + w, gap)) * vSides;
            vec4 soft = exp(-gap * 0.4) * vSides;
-           a = 0.13 + max(max(near.x, near.y), max(near.z, near.w)) + 0.2 * max(max(soft.x, soft.y), max(soft.z, soft.w));
+           a = 0.055 + max(max(near.x, near.y), max(near.z, near.w)) + 0.2 * max(max(soft.x, soft.y), max(soft.z, soft.w));
          } else {
            float border = 1.0 - smoothstep(0.35, 0.35 + w, d);
            float along = e.x < e.y ? vL.y : vL.x;
@@ -190,11 +189,10 @@ export class Board {
    * reach: stack index -> strength of its own weapon-range square.
    * zones: strength of each empire's combined reach.
    */
-  update(t, { level, reach, zones, selected }) {
+  update(tl, t, { level, reach, zones, selected }) {
     this.group.visible = level > 0.01;
     this.level.value = level;
     if (!this.group.visible) return;
-    const { tl } = this;
     for (const m of [this.zones, this.strips, this.stalks]) begin(m);
     if (zones > 0.01) this.drawEmpireReach(t, zones * level);
     const world = (p) => [(p.x - 4.5) * CELL, (p.y - 4.5) * CELL];

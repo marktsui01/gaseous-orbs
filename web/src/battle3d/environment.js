@@ -270,6 +270,7 @@ export function buildEnvironment(renderer, scene, replay, quality) {
 
   return {
     sun,
+    fill,
     hasPlanet: Boolean(p),
     update(t, pxH) {
       if (group.userData.spin) group.userData.spin.rotation.y = rnd(9) * 6.28 + t * 0.004;

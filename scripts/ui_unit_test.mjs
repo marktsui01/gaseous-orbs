@@ -72,8 +72,9 @@ async function stopServer(child) {
 // The 3D viewer overlaps moves and volleys for show; the outcome must still match the event log.
 async function testBattle3dTimeline(catalog) {
   const load = (file) => import(pathToFileURL(path.join(ROOT, "web", "src", "battle3d", file)).href);
-  const { buildTimeline, fleetScales, stackState } = await load("timeline.js");
+  const { boardPos, boardView, buildTimeline, fleetScales, shipPose, stackState } = await load("timeline.js");
   const { buildHull } = await load("hulls.js");
+  const { buildCues } = await load("audio.js");
   const battles = JSON.parse(fs.readFileSync(path.join(ROOT, "web", "samples", "battles.json"), "utf8"));
   assert(battles.length > 0);
   for (const battle of battles) {
@@ -102,6 +103,38 @@ async function testBattle3dTimeline(catalog) {
       assert.equal(mine.length, f.shots, `${label}: torpedoes shown`);
       assert.equal(mine.filter((s) => s.hit).length, f.hits, `${label}: torpedo hits shown`);
     });
+
+    // Stacks may share a square, but their ships must not fly through each other.
+    const halves = tl.stacks.map((s) => buildHull(s.design, catalog, [1, 1, 1], false, s.scale).half);
+    let clashes = 0;
+    let samples = 0;
+    for (let t = tl.intro; t < tl.endT; t += 0.5) {
+      const ships = tl.stacks.flatMap((s, i) => (stackState(s, t).onField ? s.ships.flatMap((ship, k) => (ship.deathT > t ? [{ i, ...shipPose(tl, s, k, t) }] : [])) : []));
+      samples += 1;
+      if (ships.some((a, n) => ships.slice(n + 1).some((b) => {
+        const [ha, hb] = [halves[a.i], halves[b.i]];
+        return a.i !== b.i && Math.abs(a.y - b.y) < (ha[1] + hb[1]) * 0.8 && Math.hypot(a.x - b.x, a.z - b.z) < (ha[0] + hb[0]) * 0.8;
+      }))) clashes += 1;
+    }
+    assert(clashes <= samples * 0.02, `${label}: ships of different stacks overlap in ${clashes} of ${samples} moments`);
+    // Seen from above, a lone stack sits on the square the rules put it in.
+    const top = boardView(tl);
+    tl.stacks.forEach((s, i) => {
+      const at = boardPos(s, tl.intro - 0.1);
+      const alone = tl.stacks.every((o) => o === s || Math.max(Math.abs(boardPos(o, tl.intro - 0.1).x - at.x), Math.abs(boardPos(o, tl.intro - 0.1).y - at.y)) >= 1);
+      const n = Math.round((tl.intro - 0.1) / 0.05);
+      if (alone) assert(Math.hypot(top.stacks[i].pose.x[n] / 20 + 4.5 - at.x, top.stacks[i].pose.z[n] / 20 + 4.5 - at.y) < 0.1, `${label} #${s.id}: drawn off its square`);
+    });
+
+    // Every volley and every lost ship can be heard.
+    const cues = buildCues(tl);
+    assert(cues.every((c, i) => c.t >= 0 && c.t <= tl.duration && (!i || c.t >= cues[i - 1].t)), `${label}: sounds out of order`);
+    for (const f of tl.fires) assert(cues.some((c) => c.stack === f.a && Math.abs(c.t - f.launch) < 1e-6), `${label}: a volley makes no sound`);
+    tl.stacks.forEach((s, i) => {
+      for (const { deathT } of s.ships) {
+        if (deathT < Infinity) assert(cues.some((c) => c.kind === "explosion" && c.stack === i && deathT - c.t >= 0 && deathT - c.t < 0.22), `${label} #${s.id}: a ship dies silently`);
+      }
+    });
   }
   // Big ships tower over small ones, and small ones grow when they have the field to themselves.
   const { hullForm } = await load("hulls.js");
@@ -120,6 +153,16 @@ async function testBattle3dTimeline(catalog) {
     assert(mesh.count >= 300, `${hull.id}: hull has almost no geometry`);
     for (const key of ["pos", "normal", "color", "mat", "part", "mount"]) {
       assert(mesh[key].every(Number.isFinite), `${hull.id}: broken ${key} values`);
+    }
+    // Shots start at `muzzles`, so each must sit at the end of a barrel that was really modelled.
+    const reach = mesh.half[2] * 0.03;
+    for (const gun of mesh.guns) {
+      for (const tip of gun.muzzles) {
+        const at = tip.map((v, a) => v + gun.pivot[a]);
+        let near = Infinity;
+        for (let i = 0; i < mesh.pos.length; i += 3) near = Math.min(near, Math.hypot(mesh.pos[i] - at[0], mesh.pos[i + 1] - at[1], mesh.pos[i + 2] - at[2]));
+        assert(near < reach, `${hull.id}: a ${gun.style} fires from ${near.toFixed(2)} away from its barrel`);
+      }
     }
   }
 }

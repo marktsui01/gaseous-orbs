@@ -25,8 +25,8 @@ export function buildShip(stack, catalog, accentHex, detail) {
   set("aMat", hull.mat, 3);
   set("aPart", hull.part, 4);
   set("aMount", hull.mount, 4);
-  const { half, guns, nozzles, ranges } = hull;
-  return { geometry: g, half, radius: Math.hypot(half[0], half[2]) * 0.9, guns, nozzles, ranges };
+  const { half, bubble, guns, nozzles, ranges } = hull;
+  return { geometry: g, half, bubble, radius: Math.hypot(half[0], half[2]) * 0.9, guns, nozzles, ranges };
 }
 
 // Shared by the visible and the shadow pass, so both move the same way.

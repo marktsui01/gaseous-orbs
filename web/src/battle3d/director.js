@@ -4,8 +4,7 @@
 //
 // With `board` on, every round's movement is shown from above over the combat board, always from the
 // same side, so close-ups can be placed on the grid.
-import { boardPos, CELL, clamp, gridToWorld, hash, lerp, shipPose, smooth, stackPose, stackState } from "./timeline.js";
-import { BOARD_Y } from "./board.js";
+import { BOARD_Y, boardPos, CELL, clamp, gridToWorld, hash, lerp, shipPose, smooth, stackPose, stackState } from "./timeline.js";
 import { PLANET_POS, SUN_DIR } from "./environment.js";
 
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -23,8 +22,7 @@ const rotY = (d, a) => [d[0] * Math.cos(a) + d[2] * Math.sin(a), d[1], -d[0] * M
  * Looks down at the board from its near side, fitting world points into the part of the screen that
  * the panels leave free. `lens` gives the aspect and the covered fraction of each edge.
  */
-export function boardPose(points, { aspect, left = 0, right = 0, top = 0, bottom = 0, lift = 0 }, fov = 36) {
-  const el = 0.95;
+export function boardPose(points, { aspect, left = 0, right = 0, top = 0, bottom = 0, lift = 0 }, fov = 36, el = 0.95) {
   const [sin, cos] = [Math.sin(el), Math.cos(el)];
   const tanV = Math.tan((fov * Math.PI) / 360);
   const [tx, ty] = [tanV * aspect * (0.96 - left - right), tanV * (0.98 - top - bottom)];
@@ -56,8 +54,8 @@ export function usedBoard(tl) {
   return [[x[0], z[0]], [x[1], z[0]], [x[1], z[1]], [x[0], z[1]]].map((p) => [p[0], BOARD_Y, p[1]]);
 }
 
-/** Whether a world point is inside the picture. */
-export function inFrame(p, cam, aspect, margin = 0.95) {
+/** Whether a world point is inside the picture. `slide` is how far the picture is moved right, in half-widths. */
+export function inFrame(p, cam, aspect, margin = 0.95, slide = 0) {
   const f = norm(sub(cam.look, cam.pos));
   const r = norm([-f[2], 0, f[0]]);
   const u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
@@ -65,7 +63,7 @@ export function inFrame(p, cam, aspect, margin = 0.95) {
   const z = dot(v, f);
   if (z <= 0) return false;
   const tan = Math.tan((cam.fov * Math.PI) / 360);
-  return Math.abs(dot(v, r)) < z * tan * aspect * margin && Math.abs(dot(v, u)) < z * tan * margin;
+  return Math.abs(dot(v, r) / (z * tan * aspect) + slide) < margin && Math.abs(dot(v, u)) < z * tan * margin;
 }
 
 export function buildDirector(tl, shipInfo, { reducedMotion = false, board = false, lens = { aspect: 1.6 } } = {}) {
@@ -139,7 +137,7 @@ export function buildDirector(tl, shipInfo, { reducedMotion = false, board = fal
       return {
         subjects: () => [],
         pose: (t) => {
-          const p = boardPose(pts, lens);
+          const p = boardPose(pts, lens, 36, 0.74);
           const u = clamp((t - shot.t0) / (shot.t1 - shot.t0), 0, 1);
           return { ...p, pos: mix(p.pos, p.look, reducedMotion ? 0 : 0.06 * smooth(u)) };
         },
@@ -288,7 +286,7 @@ export function buildDirector(tl, shipInfo, { reducedMotion = false, board = fal
     for (const f of tl.fires) {
       if (f.impact < shot.t0 || f.launch > shot.t1) continue;
       const w = f === shot.fire ? 5 : 1;
-      const seen = (i, ship, t) => t >= shot.t0 && t <= shot.t1 && inFrame(shipAt(i, ship, t), built.pose(t), lens.aspect);
+      const seen = (i, ship, t) => t >= shot.t0 && t <= shot.t1 && inFrame(shipAt(i, ship, t), built.pose(t), lens.aspect, 0.95, board ? lens.slide : 0);
       const a = seen(f.a, f.lead.as, f.launch);
       const b = seen(f.b, f.lead.bs, f.impact);
       score += w * (a && b ? 1 : a || b ? 0.3 : 0);
