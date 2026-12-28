@@ -10,7 +10,7 @@ use bot_kit::sim_core::rules::{
     ComponentKind, MAX_SHIP_DESIGN_SLOTS,
 };
 use bot_kit::sim_core::state::{
-    ComponentId, ComputedShipStats, DesignId, EmpireOrders, HullId, Planet, PlayerView,
+    ComponentId, ComputedShipStats, Cost, DesignId, EmpireOrders, HullId, Planet, PlayerView,
     QueueItemKind, ShipDesign, SlotAssignment, SlotType,
 };
 use bot_kit::{is_enemy, knob};
@@ -276,7 +276,7 @@ fn requeue(view: &PlayerView, orders: &mut EmpireOrders, shop: &Workshop, warshi
         let Some(queue) = orders.planet_queues.get_mut(&p.id) else { continue };
         for item in queue.iter_mut() {
             let QueueItemKind::Ship(old) = item.kind else { continue };
-            if !known.contains(&old) || !item.partial_paid.is_zero() { continue }
+            if !known.contains(&old) || item.partial_paid != Cost::zero() { continue }
             let Some(old_stats) = ranked.iter().find(|r| r.1.id == old).map(|r| &r.2) else { continue };
             let Some((_, d, st)) = ranked.iter().find(|(_, d, st)| d.id == old || buildable(view, p, st)) else { continue };
             if d.id != old {
