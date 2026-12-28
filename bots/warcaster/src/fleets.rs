@@ -239,6 +239,61 @@ pub fn dodge(view: &PlayerView, orders: &mut EmpireOrders, fc: &Forecaster) {
     }
 }
 
+/// Sends idle warships at a base out together when they would win somewhere at a low price.
+pub fn launch(view: &PlayerView, orders: &mut EmpireOrders, fc: &Forecaster) {
+    let all = groups(view, orders, fc);
+    for base in view.owned_planets.iter().filter(|p| p.starbase.is_some()) {
+        let here = (base.x, base.y);
+        let idle: Vec<&Group> = all.iter()
+            .filter(|g| g.armed && g.route.is_empty() && dist((g.leader.x, g.leader.y), here) < 0.5)
+            .collect();
+        let Some(lead) = idle.first() else { continue };
+        let mut mine = Side::default();
+        idle.iter().for_each(|g| mine.add_side(&g.side));
+        if mine.ships.values().map(|s| s.count).sum::<u32>() < knob("LMIN", 4.0) as u32 { continue }
+        let mut worlds: Vec<(f32, &PlanetReportView)> = view.planet_reports.iter()
+            .filter(|p| p.intel.as_ref().and_then(|i| i.owner).is_some_and(|o| is_enemy(view, o)))
+            .map(|p| (dist((p.x, p.y), here), p))
+            .collect();
+        worlds.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut best: Option<(f64, &PlanetReportView)> = None;
+        for (away, p) in worlds.into_iter().take(5) {
+            let theirs = defenders(view, (p.x, p.y), knob("RWORLD", 40.0) as f32);
+            let mut worth = f64::from(p.intel.as_ref().and_then(|i| i.estimated_pop).unwrap_or(0)) / 100.0 + 500.0;
+            if !theirs.is_empty() {
+                let Some((_, o)) = fc.best_fight(&mine, &theirs) else { return };
+                if !o.won || o.my_loss_share() > knob("LMAX", 0.25) { continue }
+                worth += o.their_loss - o.my_loss;
+            }
+            let score = worth / f64::from(away + 50.0);
+            if best.is_none_or(|b| score > b.0) { best = Some((score, p)) }
+        }
+        let Some((_, p)) = best else { continue };
+        for g in idle.iter().skip(1) {
+            orders.fleet_ops.push(FleetOp::Merge { source_fleet_id: g.leader.id, target_fleet_id: lead.leader.id });
+            orders.fleet_waypoints.remove(&g.leader.id);
+        }
+        let warp = idle.iter().map(|g| safe_fuel_warp_t1(g.leader, &view.empire, &[], (p.x, p.y), fleet_ideal_warp(g.leader, &view.empire))).min().unwrap_or(5);
+        orders.fleet_waypoints.insert(lead.leader.id, vec![Waypoint { x: p.x, y: p.y, planet_id: Some(p.id), target_fleet_id: None, warp, task: WaypointTask::None }]);
+    }
+}
+
+/// Keeps unescorted bombers at home while enemy warships are close to where they are going.
+pub fn shelter_bombers(view: &PlayerView, orders: &mut EmpireOrders, fc: &Forecaster) {
+    let all = groups(view, orders, fc);
+    let next: Vec<(f32, f32)> = all.iter().map(next_position).collect();
+    for (g, &at) in all.iter().zip(&next) {
+        let bombs = g.side.ships.values().any(|s| { let st = fc.my_stats(&s.design); st.bomb_power + st.bomb_smart_pop > 0 });
+        if g.armed || !bombs || g.route.is_empty() { continue }
+        if all.iter().zip(&next).any(|(o, &p)| o.armed && dist(p, at) < 0.5) { continue }
+        let danger = view.scanned_fleets.iter().any(|f| {
+            is_enemy(view, f.owner) && dist((f.x, f.y), at) <= knob("BRANGE", 60.0) as f32
+                && f.ships_by_design.iter().any(|(d, _)| fc.their_stats(d).is_armed())
+        });
+        if danger { hold(view, orders, g.leader) }
+    }
+}
+
 /// Waits at the nearest starbase.
 fn hold(view: &PlayerView, orders: &mut EmpireOrders, f: &Fleet) {
     if let Some(base) = nearest_base(view, (f.x, f.y)) {

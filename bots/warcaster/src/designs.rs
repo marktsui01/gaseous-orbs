@@ -1,6 +1,6 @@
 //! Picks warship designs by fighting them, at equal cost, against the enemy designs seen so far.
 
-use crate::forecast::{Forecaster, Side};
+use crate::forecast::{house_tactic, Forecaster, Side};
 use bot_kit::sim_ai::ai_t2::{
     analyze_seen_threats_from_view, best_engine_for_map, build_warship_design_t2_with_map,
     component_unlocked_any, hull_unlocked,
@@ -118,7 +118,8 @@ impl Trials {
         let st = fc.my_stats(d);
         let mut total = 0.0;
         for (theirs, value) in &self.fights {
-            let (_, o) = fc.best_fight(&fleet(d, &st, *value), theirs)?;
+            let mine = fleet(d, &st, *value);
+            let o = fc.fight(&mine, house_tactic(&mine, |d| fc.my_stats(d)), theirs)?;
             total += o.their_loss / o.their_value.max(1.0) - o.my_loss / o.my_value.max(1.0);
         }
         Some(total / self.fights.len().max(1) as f64)
@@ -228,7 +229,7 @@ pub fn improve(view: &PlayerView, orders: &mut EmpireOrders, shop: &mut Workshop
     }
 
     // Spend what is left on small changes to each hull's best fit.
-    let floor = knob("DRESERVE", 60.0) as u32;
+    let floor = knob("DRESERVE", 5000.0) as u32;
     let hulls: Vec<HullId> = shop.champions.keys().copied().collect();
     let mut tries = 0;
     while fc.budget_left() > floor && !hulls.is_empty() && tries < 200 {

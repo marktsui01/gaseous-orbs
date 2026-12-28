@@ -100,7 +100,9 @@ impl<'a> Forecaster<'a> {
 
     /// `None` when out of budget.
     pub fn fight(&self, mine: &Side, tactic: BattleTactic, theirs: &Side) -> Option<Outcome> {
-        self.budget.set(self.budget.get().checked_sub(1)?);
+        if self.budget.get() == 0 {
+            return None;
+        }
         let their_race = theirs
             .ships
             .values()
@@ -114,8 +116,9 @@ impl<'a> Forecaster<'a> {
         parts.extend(participants(THEM, &self.emp.tech, theirs, their_tactic));
         let races = BTreeMap::from([(ME, self.emp.race.clone()), (THEM, their_race.clone())]);
         let mut rng = ChaCha8Rng::seed_from_u64(1);
-        let (_, end) =
+        let (replay, end) =
             resolve_battle_with_races(2400, 0.0, 0.0, None, &parts, &races, &mut rng);
+        self.charge(replay.events.len(), tactic, their_tactic);
 
         let tally = |who: u32, side: &Side, race: &RaceConfig| {
             let (mut value, mut loss, mut armed_left) = (0.0, 0.0, 0u32);
@@ -156,6 +159,17 @@ impl<'a> Forecaster<'a> {
             their_loss,
             won: my_ships && !their_ships && !their_base,
         })
+    }
+
+    /// Kiting looks several moves ahead, which costs far more fuel than closing in.
+    fn charge(&self, events: usize, mine: BattleTactic, theirs: BattleTactic) {
+        let kite = |t, cost| if t == BattleTactic::Kite { cost } else { 0 };
+        let per_event = 1 + kite(mine, 5) + kite(theirs, 3);
+        let cost = u32::try_from(events)
+            .unwrap_or(u32::MAX)
+            .saturating_add(5)
+            .saturating_mul(per_event);
+        self.budget.set(self.budget.get().saturating_sub(cost));
     }
 
     /// Tries each tactic and keeps the one with the best trade.
