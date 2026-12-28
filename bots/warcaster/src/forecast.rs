@@ -44,12 +44,6 @@ impl Side {
         stack.armor_damage = stack.armor_damage.saturating_add(armor_damage);
     }
 
-    pub fn add_side(&mut self, other: &Side) {
-        for s in other.ships.values() {
-            self.add(&s.design, s.count, s.armor_damage);
-        }
-    }
-
     pub fn is_empty(&self) -> bool {
         self.ships.is_empty() && self.starbase.is_none()
     }
@@ -269,5 +263,74 @@ fn likely_race(d: &ShipDesign) -> RaceConfig {
         race_preset(Prt::Wm)
     } else {
         RaceConfig::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_view;
+    use bot_kit::sim_core::state::SlotAssignment;
+
+    fn armed_side(emp: &Empire, count: u32) -> Side {
+        let design = ShipDesign {
+            id: 7,
+            name: "Test".to_string(),
+            hull: HullId::Destroyer,
+            slots: vec![
+                SlotAssignment {
+                    slot_index: 0,
+                    component: ComponentId::QuickJump5,
+                    count: 1,
+                },
+                SlotAssignment {
+                    slot_index: 1,
+                    component: ComponentId::Laser,
+                    count: 1,
+                },
+            ],
+        };
+        assert!(compute_design_stats_for_race(&design, &emp.tech, &emp.race).is_armed());
+        let mut side = Side::default();
+        side.add(&design, count, 0);
+        side
+    }
+
+    #[test]
+    fn bigger_fleet_wins_and_smaller_fleet_loses() {
+        let view = test_view();
+        let forecaster = Forecaster::new(&view.empire, 100_000);
+        let (big, small) = (armed_side(&view.empire, 30), armed_side(&view.empire, 2));
+        let (_, up) = forecaster.best_fight(&big, &small).unwrap();
+        assert!(up.won && up.their_loss > up.my_loss);
+        let (_, down) = forecaster.best_fight(&small, &big).unwrap();
+        assert!(!down.won && down.my_loss > down.their_loss);
+    }
+
+    #[test]
+    fn forecasts_stop_when_the_budget_is_spent() {
+        let view = test_view();
+        let forecaster = Forecaster::new(&view.empire, 1);
+        let side = armed_side(&view.empire, 3);
+        assert!(forecaster.fight(&side, BattleTactic::Kite, &side).is_some());
+        assert_eq!(forecaster.budget_left(), 0);
+        assert!(forecaster.fight(&side, BattleTactic::Kite, &side).is_none());
+    }
+
+    #[test]
+    fn same_design_joins_one_stack() {
+        let view = test_view();
+        let mut side = armed_side(&view.empire, 3);
+        let design = side.ships[&7].design.clone();
+        side.add(&design, 2, 50);
+        side.add(&design, 0, 99);
+        assert_eq!(
+            (
+                side.ships.len(),
+                side.ships[&7].count,
+                side.ships[&7].armor_damage
+            ),
+            (1, 5, 50)
+        );
     }
 }

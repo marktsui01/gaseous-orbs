@@ -9,3 +9,6 @@ rust-version.workspace = true
 bot_kit = { workspace = true }
 serde = { workspace = true }
 rand_chacha = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

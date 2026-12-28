@@ -1,6 +1,7 @@
 //! Picks warship designs by fighting them, at equal cost, against the enemy designs seen so far.
 
 use crate::forecast::{house_tactic, Forecaster, Side};
+use bot_kit::is_enemy;
 use bot_kit::sim_ai::ai_t2::{
     analyze_seen_threats_from_view, best_engine_for_map, build_warship_design_t2_with_map,
     component_unlocked_any, hull_unlocked,
@@ -13,8 +14,8 @@ use bot_kit::sim_core::state::{
     ComponentId, ComputedShipStats, Cost, DesignId, EmpireOrders, HullId, Planet, PlayerView,
     QueueItemKind, ShipDesign, SlotAssignment, SlotType,
 };
-use bot_kit::{is_enemy, knob};
 use serde::{Deserialize, Serialize};
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 const HULLS: [HullId; 6] = [
@@ -26,13 +27,21 @@ const HULLS: [HullId; 6] = [
     HullId::Nubian,
 ];
 
+/// Trial battles are at least this big, so losing a single ship does not swing the result.
+const MIN_TRIAL_VALUE: f64 = 12_000.0;
+/// Candidates fight with this share of the enemy's value. At even odds many designs score full marks.
+const TRIAL_ODDS: f64 = 0.7;
+/// Forecast budget the search must leave for fleet decisions.
+const FLEET_RESERVE: u32 = 5_000;
+const YEARS_BETWEEN_DESIGNS: u32 = 4;
+/// How much better a new design has to score to be worth a design slot.
+const MIN_GAIN: f64 = 0.1;
+
 /// The best fit found so far for one hull.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Champion {
     slots: Vec<SlotAssignment>,
     score: f64,
-    /// Changes tried since the last one that helped.
-    stale: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -81,33 +90,57 @@ impl Trials {
             .map(|(d, st)| (price(&st), d))
             .collect();
         seen.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.id.cmp(&a.1.id)));
-        let base = seen.iter().find(|(_, d)| hull_spec(d.hull).is_starbase).copied();
-        let mut ships: Vec<_> = seen.iter().filter(|(_, d)| !hull_spec(d.hull).is_starbase).take(2).copied().collect();
+        let base = seen
+            .iter()
+            .find(|(_, d)| hull_spec(d.hull).is_starbase)
+            .copied();
+        let mut ships: Vec<_> = seen
+            .iter()
+            .filter(|(_, d)| !hull_spec(d.hull).is_starbase)
+            .take(2)
+            .copied()
+            .collect();
         if ships.is_empty() {
             // Nobody met yet: train against our own best ship.
             ships.extend(
-                view.empire.designs.iter()
+                view.empire
+                    .designs
+                    .iter()
                     .map(|d| (d, fc.my_stats(d)))
                     .filter(|(_, st)| st.is_armed() && !st.is_starbase)
                     .map(|(d, st)| (price(&st), d))
                     .max_by(|a, b| a.0.total_cmp(&b.0)),
             );
         }
-        let value = (ships.first().map_or(0.0, |s| s.0) * 12.0).max(knob("DVALUE", 12_000.0));
+        let value = (ships.first().map_or(0.0, |s| s.0) * 12.0).max(MIN_TRIAL_VALUE);
         let mut fights = Vec::new();
         let mut basis = 0u64;
-        let mut note = |id: DesignId| basis = basis.wrapping_mul(1_000_003).wrapping_add(u64::from(id) + 1);
+        let mut note = |id: DesignId| {
+            basis = basis
+                .wrapping_mul(1_000_003)
+                .wrapping_add(u64::from(id) + 1)
+        };
         for (_, d) in &ships {
             note(d.id);
-            fights.push((fleet(d, &fc.their_stats(d), value), value * knob("DRATIO", 0.7)));
+            fights.push((fleet(d, &fc.their_stats(d), value), value * TRIAL_ODDS));
         }
-        if let Some((cost, d)) = base.filter(|_| knob("DBASE", 1.0) > 0.0) {
+        if let Some((cost, d)) = base {
             note(d.id);
-            let side = Side { starbase: Some(d.clone()), ..Side::default() };
+            let side = Side {
+                starbase: Some(d.clone()),
+                ..Side::default()
+            };
             fights.push((side, cost * 1.5));
         }
         let t = &view.empire.tech;
-        for l in [t.energy, t.weapons, t.propulsion, t.construction, t.electronics, t.biotechnology] {
+        for l in [
+            t.energy,
+            t.weapons,
+            t.propulsion,
+            t.construction,
+            t.electronics,
+            t.biotechnology,
+        ] {
             note(l.into());
         }
         Self { fights, basis }
@@ -132,18 +165,35 @@ fn options(view: &PlayerView, allowed: &[SlotType]) -> Vec<Option<ComponentId>> 
     for id in ComponentId::ALL {
         let spec = component_spec(id);
         let (kind, power) = match spec.kind {
-            ComponentKind::Beam { is_sapper: true, damage, .. } => (0, damage),
-            ComponentKind::Beam { is_gatling: true, damage, .. } => (1, damage),
+            ComponentKind::Beam {
+                is_sapper: true,
+                damage,
+                ..
+            } => (0, damage),
+            ComponentKind::Beam {
+                is_gatling: true,
+                damage,
+                ..
+            } => (1, damage),
             ComponentKind::Beam { range, damage, .. } => (2 + range.min(3), damage),
-            ComponentKind::Torpedo { is_capital_missile, damage, .. } => (6 + u8::from(is_capital_missile), damage),
+            ComponentKind::Torpedo {
+                is_capital_missile,
+                damage,
+                ..
+            } => (6 + u8::from(is_capital_missile), damage),
             ComponentKind::Shield { shields } => (8, shields),
             ComponentKind::Armor { armor } => (9, armor),
             ComponentKind::Sharmor { shields, armor } => (10, shields + armor),
             ComponentKind::Computer { accuracy_bonus, .. } => (11, (accuracy_bonus * 100.0) as u32),
-            ComponentKind::Capacitor { beam_mult_bonus } | ComponentKind::CapacitorWithInit { beam_mult_bonus, .. } => (12, (beam_mult_bonus * 100.0) as u32),
+            ComponentKind::Capacitor { beam_mult_bonus }
+            | ComponentKind::CapacitorWithInit {
+                beam_mult_bonus, ..
+            } => (12, (beam_mult_bonus * 100.0) as u32),
             ComponentKind::Deflector { .. } => (13, 1),
             ComponentKind::Jammer { jammer_pct } => (14, (jammer_pct * 100.0) as u32),
-            ComponentKind::Thruster { speed_quarters_bonus } => (15, speed_quarters_bonus.into()),
+            ComponentKind::Thruster {
+                speed_quarters_bonus,
+            } => (15, speed_quarters_bonus.into()),
             _ => continue,
         };
         if component_unlocked_any(&view.empire, id, allowed) {
@@ -159,12 +209,20 @@ fn options(view: &PlayerView, allowed: &[SlotType]) -> Vec<Option<ComponentId>> 
 }
 
 /// Every single-part change to a fit. Matching slots change together.
-fn change(view: &PlayerView, hull: HullId, slots: &[SlotAssignment], step: u32) -> Option<Vec<SlotAssignment>> {
+fn change(
+    view: &PlayerView,
+    hull: HullId,
+    slots: &[SlotAssignment],
+    step: u32,
+) -> Option<Vec<SlotAssignment>> {
     let spec = hull_spec(hull);
     let mut groups: BTreeMap<(String, u8), Vec<usize>> = BTreeMap::new();
     for (i, s) in spec.slots.iter().enumerate() {
         if s.slot_type != SlotType::Engine {
-            groups.entry((format!("{:?}", s.allowed_types), s.max_count)).or_default().push(i);
+            groups
+                .entry((format!("{:?}", s.allowed_types), s.max_count))
+                .or_default()
+                .push(i);
         }
     }
     let mut changes: Vec<(Vec<usize>, Option<ComponentId>)> = Vec::new();
@@ -180,10 +238,18 @@ fn change(view: &PlayerView, hull: HullId, slots: &[SlotAssignment], step: u32) 
     let n = u32::try_from(changes.len()).ok().filter(|&n| n > 0)?;
     // A stride that shares no factor with most lengths mixes the slots up.
     let (members, part) = changes.get((step.wrapping_mul(7919) % n) as usize)?;
-    let mut out: Vec<SlotAssignment> = slots.iter().filter(|s| !members.contains(&s.slot_index)).copied().collect();
+    let mut out: Vec<SlotAssignment> = slots
+        .iter()
+        .filter(|s| !members.contains(&s.slot_index))
+        .copied()
+        .collect();
     if let Some(component) = *part {
         for &i in members {
-            out.push(SlotAssignment { slot_index: i, component, count: spec.slots.get(i)?.max_count });
+            out.push(SlotAssignment {
+                slot_index: i,
+                component,
+                count: spec.slots.get(i)?.max_count,
+            });
         }
     }
     out.sort_by_key(|s| s.slot_index);
@@ -193,8 +259,16 @@ fn change(view: &PlayerView, hull: HullId, slots: &[SlotAssignment], step: u32) 
 pub fn improve(view: &PlayerView, orders: &mut EmpireOrders, shop: &mut Workshop, fc: &Forecaster) {
     let emp = &view.empire;
     let trials = Trials::new(view, fc);
-    let make = |hull, slots: &[SlotAssignment]| ShipDesign { id: 0, name: format!("Caster {hull:?} {}", view.year), hull, slots: slots.to_vec() };
-    let valid = |d: &ShipDesign| validate_design_strict_for_race(d, &emp.tech, &emp.race).is_ok() && fc.my_stats(d).is_armed();
+    let make = |hull, slots: &[SlotAssignment]| ShipDesign {
+        id: 0,
+        name: format!("Caster {hull:?} {}", view.year),
+        hull,
+        slots: slots.to_vec(),
+    };
+    let valid = |d: &ShipDesign| {
+        validate_design_strict_for_race(d, &emp.tech, &emp.race).is_ok()
+            && fc.my_stats(d).is_armed()
+    };
     if shop.basis != trials.basis {
         shop.basis = trials.basis;
         shop.owned.clear();
@@ -203,59 +277,98 @@ pub fn improve(view: &PlayerView, orders: &mut EmpireOrders, shop: &mut Workshop
             let start = match shop.champions.get(&hull) {
                 Some(c) => {
                     let mut slots = c.slots.clone();
-                    if let Some(s) = slots.iter_mut().find(|s| hull_spec(hull).slots.get(s.slot_index).is_some_and(|d| d.slot_type == SlotType::Engine)) {
+                    if let Some(s) = slots.iter_mut().find(|s| {
+                        hull_spec(hull)
+                            .slots
+                            .get(s.slot_index)
+                            .is_some_and(|d| d.slot_type == SlotType::Engine)
+                    }) {
                         s.component = best_engine_for_map(emp, true, view.width);
                     }
                     Some(slots)
                 }
-                None => build_warship_design_t2_with_map(emp, hull, &threats, view.width, "Caster".to_string()).map(|d| d.slots),
+                None => build_warship_design_t2_with_map(
+                    emp,
+                    hull,
+                    &threats,
+                    view.width,
+                    "Caster".to_string(),
+                )
+                .map(|d| d.slots),
             };
             if let Some(slots) = start {
                 if let Some(score) = trials.score(&make(hull, &slots), fc) {
-                    shop.champions.insert(hull, Champion { slots, score, stale: 0 });
+                    shop.champions.insert(hull, Champion { slots, score });
                 }
             }
         }
     }
-    let main_warships: Vec<&ShipDesign> = emp.designs.iter()
-        .filter(|d| HULLS.contains(&d.hull) && !d.name.starts_with("Chaff ") && !d.name.starts_with("Support DD "))
-        .filter(|d| { let st = fc.my_stats(d); st.is_armed() && st.mine_layers.is_empty() && st.bomb_power + st.bomb_smart_pop == 0 })
+    let main_warships: Vec<&ShipDesign> = emp
+        .designs
+        .iter()
+        .filter(|d| {
+            HULLS.contains(&d.hull)
+                && !d.name.starts_with("Chaff ")
+                && !d.name.starts_with("Support DD ")
+        })
+        .filter(|d| {
+            let st = fc.my_stats(d);
+            st.is_armed() && st.mine_layers.is_empty() && st.bomb_power + st.bomb_smart_pop == 0
+        })
         .collect();
-    shop.owned.retain(|id, _| main_warships.iter().any(|d| d.id == *id));
+    shop.owned
+        .retain(|id, _| main_warships.iter().any(|d| d.id == *id));
     for d in &main_warships {
-        if !shop.owned.contains_key(&d.id) {
-            if let Some(s) = trials.score(d, fc) { shop.owned.insert(d.id, s); }
+        if let Entry::Vacant(slot) = shop.owned.entry(d.id) {
+            if let Some(s) = trials.score(d, fc) {
+                slot.insert(s);
+            }
         }
     }
 
     // Spend what is left on small changes to each hull's best fit.
-    let floor = knob("DRESERVE", 5000.0) as u32;
     let hulls: Vec<HullId> = shop.champions.keys().copied().collect();
     let mut tries = 0;
-    while fc.budget_left() > floor && !hulls.is_empty() && tries < 200 {
+    while fc.budget_left() > FLEET_RESERVE && !hulls.is_empty() && tries < 200 {
         tries += 1;
         shop.step = shop.step.wrapping_add(1);
-        let Some(&hull) = hulls.get(shop.step as usize % hulls.len()) else { break };
-        let Some(c) = shop.champions.get_mut(&hull) else { break };
-        let Some(slots) = change(view, hull, &c.slots, shop.step / hulls.len() as u32) else { continue };
+        let Some(&hull) = hulls.get(shop.step as usize % hulls.len()) else {
+            break;
+        };
+        let Some(c) = shop.champions.get_mut(&hull) else {
+            break;
+        };
+        let Some(slots) = change(view, hull, &c.slots, shop.step / hulls.len() as u32) else {
+            continue;
+        };
         let d = make(hull, &slots);
-        if !valid(&d) { continue }
-        let Some(score) = trials.score(&d, fc) else { break };
-        if score > c.score + 0.005 { *c = Champion { slots, score, stale: 0 } } else { c.stale = c.stale.saturating_add(1) }
+        if !valid(&d) {
+            continue;
+        }
+        let Some(score) = trials.score(&d, fc) else {
+            break;
+        };
+        if score > c.score + 0.005 {
+            *c = Champion { slots, score }
+        }
     }
 
-    if knob("DIAG", 0.0) > 0.0 && view.year % 15 == 0 { eprintln!("S {} fights {} owned {:.2?} champs {:.2?}", view.year, trials.fights.len(), shop.owned.values().collect::<Vec<_>>(), shop.champions.iter().map(|(h, c)| (h, c.score, c.stale)).collect::<Vec<_>>()); }
-    // Register a clearly better design once the search for its hull has settled.
+    // Register a clearly better design.
     let best_owned = shop.owned.values().copied().fold(-1.0, f64::max);
-    let room = emp.designs.iter().filter(|d| !hull_spec(d.hull).is_starbase).count() < MAX_SHIP_DESIGN_SLOTS - 1;
-    if room && view.year >= shop.last_new + knob("DEVERY", 4.0) as u32 {
-        if let Some((hull, c)) = shop.champions.iter()
-            .filter(|(_, c)| c.stale >= knob("DSTALE", 0.0) as u32)
+    let room = emp
+        .designs
+        .iter()
+        .filter(|d| !hull_spec(d.hull).is_starbase)
+        .count()
+        < MAX_SHIP_DESIGN_SLOTS - 1;
+    if room && view.year >= shop.last_new + YEARS_BETWEEN_DESIGNS {
+        if let Some((hull, c)) = shop
+            .champions
+            .iter()
             .max_by(|a, b| a.1.score.total_cmp(&b.1.score))
         {
             let d = make(*hull, &c.slots);
-            if c.score > best_owned + knob("DGAIN", 0.1) && valid(&d) {
-                if knob("DIAG", 0.0) > 0.0 { eprintln!("N {} {:.2} over {:.2} {:?} {:?}", view.year, c.score, best_owned, hull, c.slots.iter().map(|s| format!("{:?}x{}", s.component, s.count)).collect::<Vec<_>>()); }
+            if c.score > best_owned + MIN_GAIN && valid(&d) {
                 orders.new_designs.insert(0, d);
                 shop.last_new = view.year;
             }
@@ -265,8 +378,15 @@ pub fn improve(view: &PlayerView, orders: &mut EmpireOrders, shop: &mut Workshop
 }
 
 /// Swaps queued warships for the best design each yard can build now.
-fn requeue(view: &PlayerView, orders: &mut EmpireOrders, shop: &Workshop, warships: &[&ShipDesign], fc: &Forecaster) {
-    let mut ranked: Vec<(f64, &ShipDesign, ComputedShipStats)> = warships.iter()
+fn requeue(
+    view: &PlayerView,
+    orders: &mut EmpireOrders,
+    shop: &Workshop,
+    warships: &[&ShipDesign],
+    fc: &Forecaster,
+) {
+    let mut ranked: Vec<(f64, &ShipDesign, ComputedShipStats)> = warships
+        .iter()
         .filter_map(|d| Some((*shop.owned.get(&d.id)?, *d, fc.my_stats(d))))
         .collect();
     ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -275,14 +395,29 @@ fn requeue(view: &PlayerView, orders: &mut EmpireOrders, shop: &Workshop, warshi
     }
     let known: BTreeSet<DesignId> = warships.iter().map(|d| d.id).collect();
     for p in &view.owned_planets {
-        let Some(queue) = orders.planet_queues.get_mut(&p.id) else { continue };
+        let Some(queue) = orders.planet_queues.get_mut(&p.id) else {
+            continue;
+        };
         for item in queue.iter_mut() {
-            let QueueItemKind::Ship(old) = item.kind else { continue };
-            if !known.contains(&old) || item.partial_paid != Cost::zero() { continue }
-            let Some(old_stats) = ranked.iter().find(|r| r.1.id == old).map(|r| &r.2) else { continue };
-            let Some((_, d, st)) = ranked.iter().find(|(_, d, st)| d.id == old || buildable(view, p, st)) else { continue };
+            let QueueItemKind::Ship(old) = item.kind else {
+                continue;
+            };
+            if !known.contains(&old) || item.partial_paid != Cost::zero() {
+                continue;
+            }
+            let Some(old_stats) = ranked.iter().find(|r| r.1.id == old).map(|r| &r.2) else {
+                continue;
+            };
+            let Some((_, d, st)) = ranked
+                .iter()
+                .find(|(_, d, st)| d.id == old || buildable(view, p, st))
+            else {
+                continue;
+            };
             if d.id != old {
-                let count = (f64::from(item.count) * price(old_stats) / price(st)).round().clamp(1.0, 40.0);
+                let count = (f64::from(item.count) * price(old_stats) / price(st))
+                    .round()
+                    .clamp(1.0, 40.0);
                 item.kind = QueueItemKind::Ship(d.id);
                 item.count = count as u32;
             }
@@ -291,11 +426,75 @@ fn requeue(view: &PlayerView, orders: &mut EmpireOrders, shop: &Workshop, warshi
 }
 
 fn buildable(view: &PlayerView, p: &Planet, st: &ComputedShipStats) -> bool {
-    let dock = p.starbase
+    let dock = p
+        .starbase
         .and_then(|id| view.empire.designs.iter().find(|d| d.id == id))
         .map(|d| hull_spec(d.hull).dock_capacity);
     let m = &st.cost.minerals;
     dock.is_some_and(|limit| limit.is_none_or(|kt| st.mass <= kt))
-        && st.cost.resources <= planet_gross_resources(p, &view.empire).saturating_mul(5).max(200)
-        && p.surface.ironium >= m.ironium && p.surface.boranium >= m.boranium && p.surface.germanium >= m.germanium
+        && st.cost.resources
+            <= planet_gross_resources(p, &view.empire)
+                .saturating_mul(5)
+                .max(200)
+        && p.surface.ironium >= m.ironium
+        && p.surface.boranium >= m.boranium
+        && p.surface.germanium >= m.germanium
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_view;
+
+    #[test]
+    fn changes_keep_the_engine_and_fill_only_real_slots() {
+        let view = test_view();
+        let hull = HullId::Destroyer;
+        let start = vec![SlotAssignment {
+            slot_index: 0,
+            component: ComponentId::QuickJump5,
+            count: 1,
+        }];
+        let mut fits = 0;
+        for step in 0..60 {
+            let Some(slots) = change(&view, hull, &start, step) else {
+                continue;
+            };
+            fits += 1;
+            assert_eq!(slots.first(), start.first());
+            for s in &slots {
+                assert!(s.count <= hull_spec(hull).slots[s.slot_index].max_count);
+            }
+        }
+        assert!(fits > 10);
+    }
+
+    #[test]
+    fn full_memory_is_small() {
+        let slots = vec![
+            SlotAssignment {
+                slot_index: 10,
+                component: ComponentId::TransGalacticSuperScoop,
+                count: 10
+            };
+            16
+        ];
+        let shop = Workshop {
+            champions: HULLS
+                .into_iter()
+                .map(|h| {
+                    (
+                        h,
+                        Champion {
+                            slots: slots.clone(),
+                            score: 0.123_456_789,
+                        },
+                    )
+                })
+                .collect(),
+            owned: (0..24).map(|id| (id + 1_000_000, 0.123_456_789)).collect(),
+            ..Workshop::default()
+        };
+        assert!(bot_kit::save(&shop).unwrap().len() < 16_000);
+    }
 }

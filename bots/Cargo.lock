@@ -328,6 +328,7 @@ dependencies = [
  "bot_kit",
  "rand_chacha",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
