@@ -77,6 +77,8 @@ gaseous-orbs/
     ├── styles.css
     └── src/                    # api.js, main.js, starmap.js, planet_panel.js, designer.js,
                                 # race_wizard.js, reports.js, tech_tree.js, vcr_viewer.js, victory_modal.js
+        └── battle3d/           # Prototype 3D battle viewer (/battle3d.html): timeline.js (replay -> seekable
+                                # choreography, no rendering), director.js (camera), ships.js, fx.js, scene.js
 ```
 
 ---

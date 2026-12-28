@@ -20,6 +20,9 @@ Environment variables (optional):
 - `STARS_WEB_DIR` (default `./web`)
 - `STARS_MAX_GAMES_PER_USER` (default `50`; saved games one account may host at a time)
 
+### 3D Battle Viewer (prototype)
+With the server running, open `/battle3d.html` to watch four sample AI battles in 3D. It draws from the same `BattleReplay` data as the `10×10` VCR. Add `?q=low` on slower devices. `scripts/vendor_three.sh` rebuilds the bundled Three.js.
+
 ### Run Headless Simulation & Battle Showcase
 ```bash
 cargo run -p sim_cli -- battle
@@ -48,7 +51,7 @@ See [DESIGN.md](./DESIGN.md) for the full roadmap and math specification, and [M
 ## Acknowledgments
 Inspired by ***Stars!*** (1995), created by **Jeff Johnson** and **Jeff McBride** (Mare Crisium, LLC), with special thanks to the authors of the community-written ***Stars! Strategy Guide*** (1999, Mare Crisium, LLC / `rec.computer.games.stars!`), whose deep breakdowns of classic mechanics, ship design, and empire strategy helped shape both the simulation rules and AI behavior.
 
-All code and assets in this repository are original. This project contains no original *Stars!* or *Stars! Strategy Guide* code, art, or text, and is not affiliated with or endorsed by Jeff Johnson, Jeff McBride, Mare Crisium, LLC, or Empire Interactive.
+All code and assets in this repository are original, except the bundled [Three.js](https://threejs.org) library (`web/vendor/three.min.js`, MIT License). This project contains no original *Stars!* or *Stars! Strategy Guide* code, art, or text, and is not affiliated with or endorsed by Jeff Johnson, Jeff McBride, Mare Crisium, LLC, or Empire Interactive.
 
 ## License & Contributions
 This project is released under the [MIT License](./LICENSE). Source code is shared as-is; external pull requests and contributions are not being accepted at this time.

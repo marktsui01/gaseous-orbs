@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Battle Replay — Gaseous Orbs!</title>
+  <link rel="stylesheet" href="/battle3d.css" />
+</head>
+<body>
+  <canvas id="stage" aria-label="3D battle replay"></canvas>
+  <div id="labels" aria-hidden="true"></div>
+
+  <header id="intel" class="hud">
+    <p id="site-year"></p>
+    <h1 id="site-name"></h1>
+    <ul id="forces"></ul>
+  </header>
+
+  <nav id="tools" class="hud" aria-label="View options">
+    <label class="pick"><span class="sr">Battle</span><select id="battle-select"></select></label>
+    <button id="btn-camera" type="button" aria-pressed="true" title="Automatic camera (C). Drag the scene to take over.">Auto camera</button>
+    <button id="btn-labels" type="button" aria-pressed="true" title="Stack labels (L)">Labels</button>
+    <button id="btn-grid" type="button" aria-pressed="false" title="10×10 combat grid (G)">Grid</button>
+    <button id="btn-full" type="button" title="Full screen (F)">Full screen</button>
+  </nav>
+
+  <div id="caption" class="hud" role="status"></div>
+
+  <section id="outcome" class="hidden" aria-label="Battle result">
+    <h2 id="outcome-title"></h2>
+    <table id="outcome-table"></table>
+    <p id="outcome-salvage"></p>
+    <div class="row">
+      <button id="btn-again" type="button" class="primary">Watch again</button>
+      <button id="btn-next" type="button">Next battle</button>
+    </div>
+  </section>
+
+  <footer id="deck" class="hud">
+    <p id="log-line"></p>
+    <canvas id="graph" tabindex="0" role="slider" aria-label="Battle time" aria-valuemin="0"></canvas>
+    <div class="row">
+      <button id="btn-play" type="button" class="primary" title="Play or pause (Space)">Pause</button>
+      <button id="btn-prev" type="button" title="Previous round ([)">◂ Round</button>
+      <button id="btn-next-round" type="button" title="Next round (])">Round ▸</button>
+      <span id="clock"></span>
+      <label class="pick speed"><span class="sr">Speed</span>
+        <select id="speed">
+          <option value="0.25">0.25×</option>
+          <option value="0.5">0.5×</option>
+          <option value="1" selected>1×</option>
+          <option value="2">2×</option>
+          <option value="4">4×</option>
+        </select>
+      </label>
+    </div>
+  </footer>
+
+  <div id="loading" role="status"><p id="loading-text">Reconstructing battle…</p></div>
+  <script type="module" src="/src/battle3d/app.js"></script>
+</body>
+</html>
