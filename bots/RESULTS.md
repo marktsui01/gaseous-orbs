@@ -13,7 +13,8 @@ check in `PROPOSALS.md`.
 | Locust (`He`) | Yes | No: 24% or less against Verdant, Tripwire and Gatecrasher |
 | Warcaster (`Wm`) | Yes, narrowly | No: under 20% against all but Locust |
 
-Every score here is on seeds that were kept back while the bots were being tuned.
+Every score here is on seeds that were kept back while the bots were being tuned, except the sandbox
+check.
 
 ## Against the Platinum house AIs
 
@@ -47,7 +48,19 @@ The row's pair score against the column, over 24 pairs per matchup. The standard
 
 ## In the real sandbox
 
-The rerun of the merged bots is in progress; its results will be added here.
+`check.sh` on the merged bots, 8 pairs each against Platinum. All six pass validation and had no faults.
+This checks safety; 8 pairs are too few to judge strength.
+
+| Bot | Games won | Peak fuel (limit for us: 50%) |
+| :--- | ---: | ---: |
+| Tripwire | 16 of 16 | 17.8% |
+| Gatecrasher | 16 of 16 | 27.4% |
+| Verdant | 15 of 16 | 34.6% |
+| Magpie | 14 of 16 | 14.4% |
+| Warcaster | 11 of 16 | 32.3% |
+| Locust | 9 of 16 | 13.4% |
+
+Each WASM file is 1.7 to 1.8 MB (limit 4 MB).
 
 ## How each bot plays
 
