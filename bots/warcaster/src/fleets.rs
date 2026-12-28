@@ -1,15 +1,17 @@
 //! Second-guesses Expert's fleet orders with battle forecasts.
 
 use crate::forecast::{Forecaster, Side};
+use bot_kit::is_enemy;
 use bot_kit::sim_ai::ai_t1::{fleet_ideal_warp, safe_fuel_warp_t1};
 use bot_kit::sim_ai::ar_vcr::best_known_enemy_starbase_for_planet;
 use bot_kit::sim_core::state::{
     BattlePlan, DesignId, EmpireOrders, Fleet, FleetId, FleetOp, Planet, PlanetReportView,
     PlayerView, ShipDesign, TargetPriority, Waypoint, WaypointTask,
 };
-use bot_kit::{is_enemy, knob};
 use std::collections::BTreeMap;
 
+/// Enemy ships this close to a world, in light years, are expected to help defend it.
+const DEFENDER_RANGE: f32 = 40.0;
 /// A win is still refused when it costs more than this share of the fleet.
 const MAX_LOSS_IF_WON: f64 = 0.5;
 
@@ -132,9 +134,9 @@ pub fn review(view: &PlayerView, orders: &mut EmpireOrders, fc: &Forecaster) {
         let radius = if goal.target_fleet_id.is_some() {
             1.0
         } else {
-            knob("RWORLD", 40.0)
+            DEFENDER_RANGE
         };
-        let theirs = defenders(view, at, radius as f32);
+        let theirs = defenders(view, at, radius);
         if theirs.is_empty() {
             continue;
         }
@@ -152,8 +154,7 @@ pub fn review(view: &PlayerView, orders: &mut EmpireOrders, fc: &Forecaster) {
                 allow_mine_sweep: true,
             });
         plan.tactic = tactic;
-        let good = (o.won && o.my_loss_share() < MAX_LOSS_IF_WON)
-            || o.their_loss >= knob("MARGIN", 1.0) * o.my_loss;
+        let good = (o.won && o.my_loss_share() < MAX_LOSS_IF_WON) || o.their_loss >= o.my_loss;
         if !good {
             hold(view, orders, g.leader);
         }

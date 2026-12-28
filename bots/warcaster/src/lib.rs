@@ -10,7 +10,7 @@ use bot_kit::Turn;
 use serde::{Deserialize, Serialize};
 
 /// Forecast budget per turn, in the units of `Forecaster::charge`. It bounds the bot's fuel.
-const FORECAST_BUDGET: u32 = 18_000;
+const FORECAST_BUDGET: u32 = 14_000;
 
 #[derive(Default, Serialize, Deserialize)]
 struct Memory {
