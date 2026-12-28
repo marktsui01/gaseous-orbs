@@ -1,7 +1,7 @@
 //! Picks nests to steal and moves the thieves.
 
 use crate::thief;
-use bot_kit::sim_ai::ai_t1::{fleet_ideal_warp, planet_has_unlimited_dock, safe_fuel_warp_t1};
+use bot_kit::sim_ai::ai_t1::{planet_can_refuel, planet_has_unlimited_dock, safe_fuel_warp_t1};
 use bot_kit::sim_core::rules::planet_max_pop;
 use bot_kit::sim_core::state::{
     BuildQueueItem, EmpireOrders, Fleet, FleetId, FleetOp, Minefield, Planet, PlanetId,
@@ -14,6 +14,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Colonists left behind to settle a stolen world when the thief flies on.
 const SETTLERS: u32 = 2_500;
+/// With fewer colonists than this left over, all of them settle.
+const LAST_DROP: u32 = 4_000;
+/// A thief that needs longer than this for one leg is as good as out of fuel.
+const MAX_LEG_YEARS: f32 = 25.0;
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Memory {
@@ -94,128 +98,154 @@ fn spare_colonists(p: &Planet, view: &PlayerView) -> u32 {
     p.population.saturating_sub(keep as u32)
 }
 
-/// One leg at the best warp that leaves half the fuel for the rest of the raid.
-fn go(f: &Fleet, view: &PlayerView, mines: &[&Minefield], to: &PlanetReportView, task: WaypointTask) -> Waypoint {
+/// Best warp for a leg that leaves half the fuel for the rest of the raid.
+fn leg_warp(f: &Fleet, view: &PlayerView, mines: &[&Minefield], x: f32, y: f32) -> u8 {
     let emp = &view.empire;
-    let leg = dist(to.x, to.y, f.x, f.y);
+    let leg = dist(x, y, f.x, f.y);
     let slow = fleet_free_warp(f, emp).max(1);
-    let mut warp = safe_fuel_warp_t1(f, emp, mines, (to.x, to.y), 9);
+    let mut warp = safe_fuel_warp_t1(f, emp, mines, (x, y), 9);
     while warp > slow && fleet_leg_fuel(f, emp, warp, leg) > f.fuel / 2 {
         warp -= 1;
     }
-    Waypoint { x: to.x, y: to.y, planet_id: Some(to.id), target_fleet_id: None, warp, task }
+    warp
 }
 
-pub fn plan(view: &PlayerView, memory: &mut Memory, orders: &mut EmpireOrders) {
-    let emp = &view.empire;
-    let thieves: Vec<&Fleet> = view.owned_fleets.iter().filter(|f| thief::is_thief_fleet(f, emp)).collect();
-    remember(view, memory, &thieves);
-    let mines: Vec<&Minefield> = view.visible_minefields.iter().filter(|m| is_enemy(view, m.owner)).collect();
-    let nests = nests(view, memory);
-    let mut claimed: BTreeSet<PlanetId> = BTreeSet::new();
-    let mut spare: BTreeMap<PlanetId, u32> = view
-        .owned_planets
-        .iter()
-        .filter(|p| p.starbase.is_some())
-        .map(|p| (p.id, spare_colonists(p, view)))
-        .collect();
+struct Raid<'a> {
+    view: &'a PlayerView,
+    mines: Vec<&'a Minefield>,
+    nests: Vec<Nest<'a>>,
+    /// Worlds some thief is already flying to.
+    claimed: BTreeSet<PlanetId>,
+    /// Colonists each refuelling base can give away.
+    spare: BTreeMap<PlanetId, u32>,
+}
 
-    let mut searched: BTreeSet<PlanetId> = BTreeSet::new();
-    // Fullest first, so the thief that can take the most picks first.
-    let mut order = thieves.clone();
-    order.sort_by_key(|f| (std::cmp::Reverse(f.cargo_colonists), f.id));
-    for f in order {
-        let mut f = f.clone();
-        let here = view.owned_planets.iter().find(|p| dist(p.x, p.y, f.x, f.y) < 0.5);
-        if f.cargo_colonists < 4_000 {
-            let room = (fleet_cargo_capacity(&f, emp) * 100).saturating_sub(f.cargo_colonists);
-            let depot = here.and_then(|p| spare.get_mut(&p.id).map(|s| (p.id, s)));
-            if let Some((planet_id, s)) = depot {
-                let take = room.min(*s).min(knob("LOAD", 30_000.0) as u32);
-                if take >= 10_000 {
-                    *s -= take;
-                    orders.fleet_ops.insert(
-                        0,
-                        FleetOp::TransferCargo {
-                            fleet_id: f.id,
-                            planet_id,
-                            ironium: 0,
-                            boranium: 0,
-                            germanium: 0,
-                            colonists: take as i32,
-                        },
-                    );
-                    f.cargo_colonists += take;
-                }
-            }
+impl<'a> Raid<'a> {
+    fn years(&self, f: &Fleet, x: f32, y: f32) -> f32 {
+        let warp = leg_warp(f, self.view, &self.mines, x, y);
+        dist(x, y, f.x, f.y) / f32::from(warp).powi(2)
+    }
+
+    fn go(&self, f: &Fleet, to: &PlanetReportView, task: WaypointTask) -> Vec<Waypoint> {
+        vec![Waypoint {
+            x: to.x,
+            y: to.y,
+            planet_id: Some(to.id),
+            target_fleet_id: None,
+            warp: leg_warp(f, self.view, &self.mines, to.x, to.y),
+            task,
+        }]
+    }
+
+    /// The nest worth most per year of flight and per colonist spent.
+    fn best_nest(&self, f: &Fleet, troops: u32) -> Option<&Nest<'a>> {
+        let score = |n: &Nest| {
+            let years = self.years(f, n.report.x, n.report.y);
+            let cost = 1.0 + n.need as f32 / knob("TROOP_COST", 60_000.0) as f32;
+            (years <= MAX_LEG_YEARS).then(|| n.value / (years + 4.0) / cost)
+        };
+        self.nests
+            .iter()
+            .filter(|n| n.need <= troops && !self.claimed.contains(&n.report.id))
+            .filter_map(|n| score(n).map(|s| (s, n)))
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, n)| n)
+    }
+
+    /// A world on the enemy's side that has not been looked at lately.
+    fn unexplored(&self, f: &Fleet) -> Option<&'a PlanetReportView> {
+        let (ex, ey) = enemy_home(self.view);
+        let (w, h) = (self.view.width, self.view.height);
+        self.view
+            .planet_reports
+            .iter()
+            .filter(|p| {
+                let to_enemy = dist(p.x, p.y, ex, ey);
+                to_enemy > 60.0
+                    && to_enemy < dist(p.x, p.y, w - ex, h - ey)
+                    && !self.claimed.contains(&p.id)
+                    && p.intel.as_ref().is_none_or(|i| self.view.year > i.last_seen_year + 12)
+            })
+            .min_by_key(|p| (dist(p.x, p.y, f.x, f.y) + 0.5 * dist(p.x, p.y, ex, ey)) as u32)
+    }
+
+    /// Loads colonists for the best nest in reach, or for a search of the enemy's side.
+    fn load(&mut self, f: &mut Fleet, orders: &mut EmpireOrders) {
+        let view = self.view;
+        let Some(base) = view.owned_planets.iter().find(|p| dist(p.x, p.y, f.x, f.y) < 0.5) else {
+            return;
+        };
+        let room = (fleet_cargo_capacity(f, &view.empire) * 100).saturating_sub(f.cargo_colonists);
+        let spare = self.spare.get(&base.id).copied().unwrap_or(0);
+        let most = room.min(spare);
+        let aim = self.best_nest(f, most).map_or(0, |n| n.need + SETTLERS);
+        let take = most.min(aim.max(knob("LOAD", 30_000.0) as u32));
+        if take < 10_000 {
+            return;
         }
-        if let Some(n) = best_nest(&f, f.cargo_colonists, view, &nests, &claimed) {
-            claimed.insert(n.report.id);
-            memory.heading.insert(f.id, n.report.id);
-            let left = f.cargo_colonists.saturating_sub(n.need + SETTLERS);
-            let task = if left < 4_000 {
+        self.spare.insert(base.id, spare - take);
+        orders.fleet_ops.insert(
+            0,
+            FleetOp::TransferCargo {
+                fleet_id: f.id,
+                planet_id: base.id,
+                ironium: 0,
+                boranium: 0,
+                germanium: 0,
+                colonists: take as i32,
+            },
+        );
+        f.cargo_colonists += take;
+    }
+
+    /// Orders for one thief. `None` leaves it waiting where it is.
+    fn plan_thief(&mut self, f: &Fleet) -> Option<Vec<Waypoint>> {
+        if let Some(n) = self.best_nest(f, f.cargo_colonists) {
+            let (to, need) = (n.report, n.need + SETTLERS);
+            self.claimed.insert(to.id);
+            let task = if f.cargo_colonists < need + LAST_DROP {
                 WaypointTask::UnloadAll
             } else {
                 WaypointTask::CargoTransfer {
                     ironium: 0,
                     boranium: 0,
                     germanium: 0,
-                    colonists: -((n.need + SETTLERS) as i32),
+                    colonists: -(need as i32),
                 }
             };
-            let wp = go(&f, view, &mines, n.report, task);
-            orders.fleet_waypoints.insert(f.id, vec![wp]);
-            continue;
+            return Some(self.go(f, to, task));
         }
-        // Loaded but nothing known to take: search the enemy's side of the map.
-        if f.cargo_colonists >= 4_000 {
-            if let Some(p) = unexplored(&f, view, &searched) {
-                searched.insert(p.id);
-                let wp = go(&f, view, &mines, p, WaypointTask::None);
-                orders.fleet_waypoints.insert(f.id, vec![wp]);
-                continue;
+        if f.cargo_colonists >= 10_000 {
+            let unseen = self.unexplored(f).filter(|p| self.years(f, p.x, p.y) <= MAX_LEG_YEARS);
+            if let Some(p) = unseen {
+                self.claimed.insert(p.id);
+                return Some(self.go(f, p, WaypointTask::None));
             }
         }
-        let home = view
+        let base = self
+            .view
             .planet_reports
             .iter()
-            .filter(|p| spare.contains_key(&p.id))
-            .min_by_key(|p| {
-                let empty = spare.get(&p.id).is_none_or(|s| *s < 10_000);
-                (empty, dist(p.x, p.y, f.x, f.y) as u32)
-            });
-        if let Some(p) = home {
-            if dist(p.x, p.y, f.x, f.y) >= 0.5 {
-                let wp = go(&f, view, &mines, p, WaypointTask::None);
-                orders.fleet_waypoints.insert(f.id, vec![wp]);
+            .filter(|p| self.spare.contains_key(&p.id))
+            .map(|p| (self.years(f, p.x, p.y), p))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        match base {
+            Some((years, p)) if years <= 2.0 * MAX_LEG_YEARS => {
+                (dist(p.x, p.y, f.x, f.y) >= 0.5).then(|| self.go(f, p, WaypointTask::None))
+            }
+            // Out of fuel for good. Settle whoever is left on the nearest world of ours.
+            _ => {
+                let own: BTreeSet<_> = self.view.owned_planets.iter().map(|p| p.id).collect();
+                let near = self
+                    .view
+                    .planet_reports
+                    .iter()
+                    .filter(|p| own.contains(&p.id))
+                    .min_by_key(|p| dist(p.x, p.y, f.x, f.y) as u32)?;
+                Some(self.go(f, near, WaypointTask::Scrap))
             }
         }
     }
-    if std::env::var("DBG").is_ok() && view.year % 5 == 0 && view.year < 2490 {
-        eprintln!("DBG {} nests {:?} thieves {:?} spare {:?} guarded {}", view.year,
-            nests.iter().map(|n| (n.need / 1000, n.report.x as i32, n.report.y as i32)).collect::<Vec<_>>(),
-            thieves.iter().map(|f| (f.id, f.cargo_colonists / 1000, f.x as i32, f.y as i32, f.fuel, f.waypoints.first().map(|w| w.warp))).collect::<Vec<_>>(),
-            spare.values().map(|s| s / 1000).collect::<Vec<_>>(), memory.guarded.len());
-    }
-    build(view, &thieves, orders);
-    if let Some(field) = thief::next_tech(&emp.tech) {
-        orders.research_field = Some(field);
-    }
-}
-
-fn best_nest<'a, 'b>(
-    f: &Fleet,
-    troops: u32,
-    view: &PlayerView,
-    nests: &'b [Nest<'a>],
-    claimed: &BTreeSet<PlanetId>,
-) -> Option<&'b Nest<'a>> {
-    let ly_per_year = f32::from(fleet_ideal_warp(f, &view.empire)).powi(2);
-    let score = |n: &Nest| n.value / (dist(n.report.x, n.report.y, f.x, f.y) / ly_per_year + 4.0);
-    nests
-        .iter()
-        .filter(|n| n.need <= troops && !claimed.contains(&n.report.id))
-        .max_by(|a, b| score(a).total_cmp(&score(b)))
 }
 
 /// The homeworlds are placed opposite each other, so the enemy is at our mirror image.
@@ -225,28 +255,12 @@ fn enemy_home(view: &PlayerView) -> (f32, f32) {
         .map_or((view.width / 2.0, view.height / 2.0), |p| (view.width - p.x, view.height - p.y))
 }
 
-/// A world on the enemy's side that has not been looked at lately.
-fn unexplored<'a>(f: &Fleet, view: &'a PlayerView, searched: &BTreeSet<PlanetId>) -> Option<&'a PlanetReportView> {
-    let (ex, ey) = enemy_home(view);
-    view.planet_reports
-        .iter()
-        .filter(|p| {
-            let to_enemy = dist(p.x, p.y, ex, ey);
-            to_enemy > 60.0
-                && to_enemy < dist(p.x, p.y, view.width - ex, view.height - ey)
-                && !searched.contains(&p.id)
-                && p.intel.as_ref().is_none_or(|i| view.year > i.last_seen_year + 12)
-        })
-        .min_by_key(|p| (dist(p.x, p.y, f.x, f.y) + 0.5 * dist(p.x, p.y, ex, ey)) as u32)
-}
-
-fn build(view: &PlayerView, thieves: &[&Fleet], orders: &mut EmpireOrders) {
+fn build(view: &PlayerView, working: usize, orders: &mut EmpireOrders) {
     let designs = thief::plan_designs(&view.empire, view.year);
     orders.new_designs.extend(designs.new);
     orders.delete_designs.extend(designs.retire);
     let Some(id) = designs.build else { return };
-    let afloat: usize = thieves.iter().map(|f| f.total_ships() as usize).sum();
-    let mut want = (knob("THIEVES", 8.0) as usize).saturating_sub(afloat);
+    let mut want = (knob("THIEVES", 8.0) as usize).saturating_sub(working);
     for p in &view.owned_planets {
         if want == 0 {
             break;
@@ -258,5 +272,41 @@ fn build(view: &PlayerView, thieves: &[&Fleet], orders: &mut EmpireOrders) {
         let queue = orders.planet_queues.entry(p.id).or_insert_with(|| p.queue.clone());
         queue.retain(|q| q.kind != QueueItemKind::Ship(id));
         queue.insert(0, BuildQueueItem::new(QueueItemKind::Ship(id), 1));
+    }
+}
+
+pub fn plan(view: &PlayerView, memory: &mut Memory, orders: &mut EmpireOrders) {
+    let emp = &view.empire;
+    let mut thieves: Vec<&Fleet> = view.owned_fleets.iter().filter(|f| thief::is_thief_fleet(f, emp)).collect();
+    remember(view, memory, &thieves);
+    let bases = view.owned_planets.iter().filter(|p| planet_can_refuel(p, emp));
+    let mut raid = Raid {
+        view,
+        mines: view.visible_minefields.iter().filter(|m| is_enemy(view, m.owner)).collect(),
+        nests: nests(view, memory),
+        claimed: BTreeSet::new(),
+        spare: bases.map(|p| (p.id, spare_colonists(p, view))).collect(),
+    };
+    // Fullest first, so the thief that can take the most picks first.
+    thieves.sort_by_key(|f| (std::cmp::Reverse(f.cargo_colonists), f.id));
+    let mut working = 0;
+    for f in thieves {
+        let mut f = f.clone();
+        if f.cargo_colonists < 10_000 {
+            raid.load(&mut f, orders);
+        }
+        let waypoints = raid.plan_thief(&f);
+        let heading = waypoints.as_ref().and_then(|w| w.first());
+        if heading.is_none_or(|w| w.task != WaypointTask::Scrap) {
+            working += f.total_ships() as usize;
+        }
+        if let Some(p) = heading.and_then(|w| w.planet_id) {
+            memory.heading.insert(f.id, p);
+        }
+        orders.fleet_waypoints.extend(waypoints.map(|w| (f.id, w)));
+    }
+    build(view, working, orders);
+    if let Some(field) = thief::next_tech(&emp.tech) {
+        orders.research_field = Some(field);
     }
 }
