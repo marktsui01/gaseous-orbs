@@ -1,0 +1,81 @@
+# Results
+
+All six bots beat plain Expert for their race by the required 10 points. Only **Verdant** and
+**Tripwire** also win at least a quarter of their pairs against every other bot, which was the last
+check in `PROPOSALS.md`.
+
+| Bot | Beats Expert by 10 points | Holds up against the other bots |
+| :--- | :--- | :--- |
+| Verdant (`Ca`) | Yes | Yes |
+| Tripwire (`Sd`) | Yes | Yes, barely: 26% against Verdant |
+| Gatecrasher (`It`) | Yes | No: 11% against Tripwire |
+| Magpie (`Ss`) | Yes | No: under 20% against Verdant, Tripwire and Gatecrasher |
+| Locust (`He`) | Yes | No: 24% or less against Verdant, Tripwire and Gatecrasher |
+| Warcaster (`Wm`) | Yes, narrowly | No: under 20% against all but Locust |
+
+Every score here is on seeds that were kept back while the bots were being tuned.
+
+## Against the Platinum house AIs
+
+Average pair score, 50% is even. "Expert" is the plain house Expert playing the same race on the same
+maps. The gain is followed by its standard error.
+
+| Bot | Pairs | Bot | Expert | Gain | Weakest opponent |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| Tripwire | 104 | 97.6% | 31.7% | +65.9 ± 3.6 | `He` 88% |
+| Verdant | 104 | 97.8% | 55.5% | +42.3 ± 3.5 | `He`, `Ss` 92% |
+| Gatecrasher | 104 | 97.1% | 58.2% | +38.9 ± 3.4 | `He` 88% |
+| Locust | 104 | 79.1% | 53.1% | +26.0 ± 3.2 | `Ca` 54% |
+| Magpie | 104 | 87.0% | 65.6% | +21.4 ± 2.8 | `Ar` 31% |
+| Warcaster | 208 | 69.6% | 57.3% | +12.3 ± 2.1 | `Ss` 32% |
+
+Warcaster's true gain could be slightly under 10 points.
+
+## Against each other
+
+The row's pair score against the column, over 24 pairs per matchup. The standard error is up to about
+10 points, so Tripwire's 26 and Locust's 24 could each fall on the other side of the bar.
+
+| | Verdant | Tripwire | Gatecrasher | Magpie | Locust | Warcaster | Average |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Verdant | - | 74 | 70 | 85 | 92 | 82 | 81 |
+| Tripwire | 26 | - | 89 | 94 | 76 | 100 | 77 |
+| Gatecrasher | 30 | 11 | - | 81 | 80 | 97 | 60 |
+| Magpie | 15 | 6 | 19 | - | 69 | 93 | 40 |
+| Locust | 8 | 24 | 20 | 31 | - | 42 | 25 |
+| Warcaster | 18 | 0 | 7 | 7 | 58 | - | 17 |
+
+## In the real sandbox
+
+The rerun of the merged bots is in progress; its results will be added here.
+
+## How each bot plays
+
+Numbers compare the bot with plain Expert in the Platinum games above that were still running that year.
+
+- **Tripwire** parks small mine layers beside enemy shipyards and colonies and detonates their fields
+  every year, so new ships die where they are built. At year 150 it has 70 planets against 43. The plan
+  was to lure fleets into minefields; it does not do that.
+- **Verdant** settles by projected income, ships colonists from full worlds to young ones, and builds
+  beam battleships that need far less ironium than Expert's missile ships. At year 100 it has 35% more
+  income and nearly twice the capital ships. It does not target the enemy's best planets.
+- **Gatecrasher** builds a cheap gate fort at every colony it can and sends every fleet through the
+  gates. At year 100 it has 34 bases against 15 and 63 planets against 46. Its waiting strike fleet made
+  no measurable difference against house AIs.
+- **Magpie** invades young colonies with cloaked troop ships. At year 100 it has 49 planets against 39.
+  It steals colonies, not minerals, because both sides have minerals to spare. It cannot raid `Ar`.
+- **Locust** builds colony ships in batches and ferries settlers to new worlds. At year 60 it has 37
+  planets against 28. The planned flood of warships lowered its score and was dropped, so it is the bot
+  closest in style to another one (Verdant).
+- **Warcaster** forecasts attacks with the real combat code, calls off bad ones, and tests ship designs
+  against enemy designs it has seen. Its economy matches Expert's. It has far more escorts (50 against 3
+  at year 100) and 128 capital ships against 79 at year 150.
+
+## Worth a look in the game itself
+
+- **Detonation may be too strong.** Each one does at least 500 damage to every ship design in a fleet
+  it catches and can be repeated yearly, and the field shrinks out of the starbase's reach before
+  sweeping happens.
+- **Expert's battleships for `Ca` may cost too much.** They need about 1,000 kT of ironium each, which
+  mined-out worlds cannot supply. With its growth plan switched off, Verdant still scored 83% on its
+  tuning maps.

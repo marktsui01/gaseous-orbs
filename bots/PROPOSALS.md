@@ -1,6 +1,7 @@
 # WASM bot proposals
 
-Status: all six bots approved, including both reserves. Building in progress.
+Status: all six bots are built, including both reserves. See `RESULTS.md` for how they scored. The text
+below is the original plan; several bots ended up working differently.
 
 The aim is a small set of WASM arena bots that play differently from each other and from the house
 AIs, each strong enough to hold a place in the league. Each bot is built by its own agent.

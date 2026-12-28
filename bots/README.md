@@ -1,7 +1,7 @@
 # Arena bots
 
-Six WASM arena bots, each with its own way of playing. `PROPOSALS.md` explains the ideas and the
-scores they have to beat.
+Six WASM arena bots, each with its own way of playing. `RESULTS.md` has their scores and known weak
+spots. `PROPOSALS.md` has the original plan and the bar they were measured against.
 
 | Folder | What it is |
 | :--- | :--- |
@@ -36,4 +36,4 @@ Only one lab run happens at a time on a machine. Others wait their turn.
 ```
 
 This builds the WASM file, validates it, and plays full games under the arena's limits. It fails on any
-fault and prints peak fuel.
+fault and prints peak fuel. It plays at most 8 pairs, one per house AI, so use `lab` to measure strength.
