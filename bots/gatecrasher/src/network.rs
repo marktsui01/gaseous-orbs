@@ -203,3 +203,74 @@ fn destinations(waypoints: &[Waypoint]) -> Vec<Vec<Waypoint>> {
     }
     legs
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gate(planet: PlanetId, x: f32, max_mass: u32, range: u32) -> Gate {
+        Gate {
+            planet,
+            x,
+            y: 0.0,
+            max_mass,
+            range,
+        }
+    }
+
+    fn stop(x: f32, planet_id: Option<PlanetId>, task: WaypointTask) -> Waypoint {
+        Waypoint {
+            x,
+            y: 0.0,
+            planet_id,
+            target_fleet_id: None,
+            warp: 5,
+            task,
+        }
+    }
+
+    #[test]
+    fn chains_jumps_that_are_each_in_range() {
+        let gates = vec![
+            gate(1, 0.0, 100, 250),
+            gate(2, 200.0, 100, 250),
+            gate(3, 400.0, 100, 250),
+        ];
+        let net = Network { gates };
+        let trip = net.fastest((0.0, 0.0), (410.0, 0.0), 5, 90);
+        assert_eq!(trip.gates, vec![0, 1, 2]);
+        assert_eq!(trip.years.floor(), 3.0);
+    }
+
+    #[test]
+    fn heavy_ships_fly_when_a_gate_would_damage_them() {
+        let gates = vec![gate(1, 0.0, u32::MAX, 300), gate(2, 200.0, 100, 250)];
+        let net = Network { gates };
+        let to = (200.0, 0.0);
+        assert!(net.fastest((0.0, 0.0), to, 5, 200).gates.is_empty());
+        assert_eq!(net.fastest((0.0, 0.0), to, 5, 100).gates, vec![0, 1]);
+    }
+
+    #[test]
+    fn no_gates_or_a_short_hop_means_a_direct_flight() {
+        let direct = Network::default().fastest((0.0, 0.0), (50.0, 0.0), 5, 10);
+        assert!(direct.gates.is_empty() && direct.years.floor() == 2.0);
+        let gates = vec![gate(1, 0.0, 100, 250), gate(2, 20.0, 100, 250)];
+        let hop = Network { gates }.fastest((0.0, 0.0), (20.0, 0.0), 5, 10);
+        assert!(hop.gates.is_empty());
+    }
+
+    #[test]
+    fn rerouting_drops_old_jumps_but_keeps_every_errand() {
+        let jump = WaypointTask::Stargate { dest_planet_id: 2 };
+        let route = [
+            stop(0.0, Some(1), WaypointTask::None),
+            stop(200.0, Some(2), jump),
+            stop(230.0, None, WaypointTask::None),
+            stop(260.0, Some(3), WaypointTask::UnloadAll),
+            stop(300.0, Some(4), WaypointTask::Colonize),
+        ];
+        let legs = destinations(&route);
+        assert_eq!(legs, vec![route[2..4].to_vec(), route[4..].to_vec()]);
+    }
+}

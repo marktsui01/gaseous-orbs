@@ -17,11 +17,6 @@ pub fn plan(turn: &Turn, _state: Option<&str>) -> (EmpireOrders, Option<String>)
         view: forts::hide_forts(view),
     };
     let mut orders = bot_kit::expert_orders(&expert_turn);
-    let me = bot_kit::knob("MIRROR", 0.0) == 0.0 || view.empire.name != "Opponent";
-    let k = |n: &str| if me { bot_kit::knob(n, 0.0) } else { 0.0 };
-    if k("CON") > 0.0 && turn.turn_index >= k("CON") as u32 && view.empire.tech.construction < 10 {
-        orders.research_field = Some(bot_kit::sim_core::state::TechField::Construction);
-    }
     forts::build_forts(view, &mut orders);
     let network = Network::new(view);
     strike::command(view, &network, &mut orders);

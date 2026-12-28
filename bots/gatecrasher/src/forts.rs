@@ -132,3 +132,25 @@ fn wants_fort(planet: &Planet, fort: &ShipDesign, emp: &Empire) -> bool {
         && has.germanium >= cost.minerals.germanium
         && cost.resources <= planet_gross_resources(planet, emp).saturating_mul(PAYABLE_YEARS)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefers_gates_without_a_mass_limit() {
+        let light = gate_quality(ComponentId::Stargate100ToAny);
+        assert!(gate_quality(ComponentId::StargateAnyTo300) > light);
+        assert!(
+            gate_quality(ComponentId::StargateAnyTo800)
+                > gate_quality(ComponentId::StargateAnyTo300)
+        );
+    }
+
+    #[test]
+    fn a_fort_is_only_a_gate() {
+        let fort = fort_design(ComponentId::Stargate100To250).unwrap();
+        assert!(is_fort(&fort));
+        assert_eq!(fort.slots.len(), 1);
+    }
+}
