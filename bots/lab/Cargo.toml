@@ -1,0 +1,18 @@
+[package]
+name = "lab"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+arena_core = { workspace = true }
+bot_kit = { workspace = true }
+sim_ai = { workspace = true }
+sim_core = { workspace = true }
+warcaster = { path = "../warcaster" }
+verdant = { path = "../verdant" }
+magpie = { path = "../magpie" }
+gatecrasher = { path = "../gatecrasher" }
+locust = { path = "../locust" }
+tripwire = { path = "../tripwire" }
