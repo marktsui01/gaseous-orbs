@@ -12444,7 +12444,9 @@ fn frigate_rush_designs_and_builds_frigates_without_deadlock() {
     let mut peak_frigates = 0u32;
     let mut frigate_enemy_kills = 0u32;
 
-    for _ in 0..55 {
+    // Strike fleets wait for their bombers, so the first fight usually falls around year 41 but can
+    // slip past year 55 (as it does on this map). The build-up must still be done by year 55.
+    for turn in 0..65 {
         let v1 = build_player_view(&g, 1).unwrap();
         let v2 = build_player_view(&g, 2).unwrap();
         let mut r1 = ChaCha8Rng::seed_from_u64(7106u64.wrapping_add(g.year as u64 * 17));
@@ -12500,7 +12502,9 @@ fn frigate_rush_designs_and_builds_frigates_without_deadlock() {
         if first_frigate_built.is_none() && frig_cnt > 0 {
             first_frigate_built = Some(g.year);
         }
-        peak_frigates = peak_frigates.max(frig_cnt);
+        if turn < 55 {
+            peak_frigates = peak_frigates.max(frig_cnt);
+        }
         if first_enemy_seen.is_none()
             && emp1.planet_intel.values().any(|i| i.owner == Some(2))
         {
@@ -12564,8 +12568,8 @@ fn frigate_rush_designs_and_builds_frigates_without_deadlock() {
         first_enemy_seen
     );
     assert!(
-        first_frigate_battle.is_some_and(|y| y <= 2455) && frigate_enemy_kills > 0,
-        "Expected Frigate battle with kills by Yr 2455, got battle={:?} kills={}",
+        first_frigate_battle.is_some_and(|y| y <= 2465) && frigate_enemy_kills > 0,
+        "Expected Frigate battle with kills by Yr 2465, got battle={:?} kills={}",
         first_frigate_battle,
         frigate_enemy_kills
     );
@@ -13000,4 +13004,77 @@ fn a_newer_bomber_design_does_not_recall_a_wing_on_campaign() {
         c.next_waypoint(AiDifficulty::Hard).task,
         WaypointTask::Scrap
     );
+}
+
+#[test]
+fn rush_bombers_join_the_warships_at_base_and_strike_as_one_fleet() {
+    use sim_core::state::{ComponentId, FleetOp, ShipDesign, SlotAssignment};
+    let (home, target) = ((400.0, 400.0), (520.0, 400.0));
+    let mut c = BomberCampaign::new(&[target]);
+    c.launch(home, target, 5, 400);
+    c.g.fleets
+        .get_mut(&BomberCampaign::FLEET)
+        .unwrap()
+        .waypoints
+        .clear();
+
+    let frigate = c.wing + 1;
+    let emp = c.g.empires.get_mut(&2).unwrap();
+    emp.designs.push(ShipDesign {
+        id: frigate,
+        name: "Raider".into(),
+        hull: HullId::Frigate,
+        slots: vec![
+            SlotAssignment {
+                slot_index: 0,
+                component: ComponentId::SubGalacticScoop,
+                count: 1,
+            },
+            SlotAssignment {
+                slot_index: 2,
+                component: ComponentId::Laser,
+                count: 1,
+            },
+        ],
+    });
+    let plan = |c: &BomberCampaign, archetype| {
+        plan_turn_with_profile(
+            &build_player_view(&c.g, 2).unwrap(),
+            &profile_for(archetype, c.g.empires[&2].race.prt),
+            &mut ChaCha8Rng::seed_from_u64(9507),
+        )
+    };
+    let bombers_leave = |ord: &EmpireOrders| {
+        ord.fleet_waypoints
+            .get(&BomberCampaign::FLEET)
+            .is_some_and(|w| w.iter().any(|w| w.task == WaypointTask::Bombard))
+    };
+
+    // No warships yet: the rush holds its bombers at base, Expert sends them off alone.
+    let rush = AiArchetype::FrigateRushCheese;
+    let expert = AiArchetype::Standard(AiDifficulty::Expert);
+    assert!(!bombers_leave(&plan(&c, rush)));
+    assert!(bombers_leave(&plan(&c, expert)));
+
+    // Warships arrive: the bombers merge in and the combined fleet goes to bomb the enemy world.
+    let raiders = BomberCampaign::FLEET + 1;
+    let mut fleet = c.g.fleets[&BomberCampaign::FLEET].clone();
+    fleet.id = raiders;
+    fleet.ships = BTreeMap::from([(frigate, 12)]);
+    fleet.fuel = 1_500;
+    c.g.fleets.insert(raiders, fleet);
+    let ord = plan(&c, rush);
+    assert!(
+        ord.fleet_ops.iter().any(|op| matches!(
+            op,
+            FleetOp::Merge { source_fleet_id, target_fleet_id }
+                if *source_fleet_id == BomberCampaign::FLEET && *target_fleet_id == raiders
+        )),
+        "bombers merge into the warships: {:?}",
+        ord.fleet_ops
+    );
+    assert!(!bombers_leave(&ord));
+    let wps = &ord.fleet_waypoints[&raiders];
+    let target_id = c.colony_at(target);
+    assert_eq!(wps.last().unwrap().planet_id, Some(target_id));
 }

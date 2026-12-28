@@ -2017,7 +2017,9 @@ pub fn dispatch_combat_fleet_t4_with_index(
                             )
                         })
                     });
-            if o_armed && (!o_bombs || has_bombs) {
+            let joins_warships = o_armed && (!o_bombs || has_bombs);
+            let joins_strike = o_bombs && profile.merged_strike_fleets;
+            if joins_warships || joins_strike {
                 co_power =
                     co_power.saturating_add(estimate_owned_fleet_power_with_index(other, didx));
                 co_ships = co_ships.saturating_add(other.total_ships());
@@ -2341,6 +2343,11 @@ pub fn dispatch_combat_fleet_t4_with_index(
             !target_has_sb
                 && space_threat <= 25
                 && f.total_ships() >= 2
+                // With merged strike fleets, lone bombers wait at base for warships to join.
+                && (!profile.merged_strike_fleets
+                    || is_stealth_bomber
+                    || emp.race.prt == Prt::Ar
+                    || friendly_orbit_guard)
                 && if is_stealth_bomber {
                     friendly_orbit_guard || !area_has_armed_enemy(ctx, target.x, target.y, 20.0)
                 } else if emp.race.prt == Prt::Ar {

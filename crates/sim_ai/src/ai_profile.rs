@@ -129,6 +129,9 @@ pub struct AiProfile {
     /// Keep bombers working until the enemy is gone: more of them, sent to nearby worlds, re-targeted
     /// every year, flown at full speed while fuel lasts, and never recalled mid-flight for scrap.
     pub sustained_bombing: bool,
+    /// Bombers join a warship stack at base and strike as one fleet, instead of flying separately
+    /// and hoping to find a guarded world.
+    pub merged_strike_fleets: bool,
     /// Optional runtime overrides for zero-recompile parameter exploration (default: all `None`).
     pub tuning: AiTuningOverrides,
 }
@@ -187,6 +190,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             enable_counter_design: false,
             enable_siege_escort: false,
             sustained_bombing: false,
+            merged_strike_fleets: false,
             tuning: AiTuningOverrides::default(),
         },
         AiArchetype::Standard(AiDifficulty::Passive) => AiProfile {
@@ -211,6 +215,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             enable_counter_design: false,
             enable_siege_escort: false,
             sustained_bombing: false,
+            merged_strike_fleets: false,
             tuning: AiTuningOverrides::default(),
         },
         AiArchetype::Standard(AiDifficulty::Easy) => AiProfile {
@@ -235,6 +240,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             enable_counter_design: false,
             enable_siege_escort: false,
             sustained_bombing: false,
+            merged_strike_fleets: false,
             tuning: AiTuningOverrides::default(),
         },
         AiArchetype::Standard(AiDifficulty::Standard) => AiProfile {
@@ -259,6 +265,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             enable_counter_design: true,
             enable_siege_escort: false,
             sustained_bombing: false,
+            merged_strike_fleets: false,
             tuning: AiTuningOverrides::default(),
         },
         AiArchetype::Standard(AiDifficulty::Hard) => AiProfile {
@@ -283,6 +290,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             enable_counter_design: true,
             enable_siege_escort: true,
             sustained_bombing: false,
+            merged_strike_fleets: false,
             tuning: AiTuningOverrides::default(),
         },
         AiArchetype::Standard(AiDifficulty::Expert) => AiProfile {
@@ -307,6 +315,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             enable_counter_design: true,
             enable_siege_escort: true,
             sustained_bombing: true,
+            merged_strike_fleets: false,
             tuning: AiTuningOverrides::default(),
         },
         AiArchetype::FrigateRushCheese => AiProfile {
@@ -331,6 +340,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             enable_counter_design: false,
             enable_siege_escort: true,
             sustained_bombing: true,
+            merged_strike_fleets: true,
             tuning: AiTuningOverrides::default(),
         },
         AiArchetype::PureEcoTurtle => AiProfile {
@@ -355,6 +365,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             enable_counter_design: false,
             enable_siege_escort: false,
             sustained_bombing: false,
+            merged_strike_fleets: false,
             tuning: AiTuningOverrides::default(),
         },
         AiArchetype::PacketSpamCheese => AiProfile {
@@ -379,6 +390,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             enable_counter_design: false,
             enable_siege_escort: true,
             sustained_bombing: false,
+            merged_strike_fleets: false,
             tuning: AiTuningOverrides::default(),
         },
         AiArchetype::MineWallCheese => AiProfile {
@@ -403,6 +415,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             enable_counter_design: true,
             enable_siege_escort: true,
             sustained_bombing: false,
+            merged_strike_fleets: false,
             tuning: AiTuningOverrides::default(),
         },
     };
