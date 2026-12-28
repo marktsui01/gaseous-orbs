@@ -90,10 +90,28 @@ pub fn plan_sites(turn: &Turn, _memory: &mut Memory) -> Vec<Site> {
         )
     });
     yards.truncate(knob("YARDS", 6.0) as usize);
-    let mut sites = Vec::new();
-    for r in yards {
+    let mut worlds: Vec<&PlanetReportView> = view
+        .planet_reports
+        .iter()
+        .filter(|r| !yards.iter().any(|y| y.id == r.id))
+        .filter(|r| {
+            r.intel
+                .as_ref()
+                .is_some_and(|i| i.owner.is_some_and(|o| is_enemy(view, o)))
+        })
+        .collect();
+    // Then the colonies closest to the main yard, where most of the traffic goes.
+    let hub = yards.first().map_or((home.x, home.y), |r| (r.x, r.y));
+    worlds.sort_by_key(|r| dist((r.x, r.y), hub) as i32);
+    worlds.truncate(knob("WORLDS", 40.0) as usize);
+    let mut sites: Vec<Site> = Vec::new();
+    let targets = yards
+        .iter()
+        .map(|r| (r, FIELDS_PER_YARD))
+        .chain(worlds.iter().map(|r| (r, 1)));
+    for (r, fields) in targets {
         let toward_home = (home.y - r.y).atan2(home.x - r.x);
-        for slot in 0..FIELDS_PER_YARD {
+        for slot in 0..fields {
             let angle = toward_home + TAU * slot as f32 / FIELDS_PER_YARD as f32;
             let (x, y) = (r.x + STAND_OFF * angle.cos(), r.y + STAND_OFF * angle.sin());
             if x > 1.0 && y > 1.0 && x < view.width - 1.0 && y < view.height - 1.0 {
