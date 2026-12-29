@@ -24,7 +24,13 @@ pub mod rhythm {
         worth: &BTreeMap<MinefieldId, f32>,
     ) -> EmpireOrders {
         orders.detonate_minefields = worth.keys().copied().collect();
-        sim_ai::rhythm::pace(&turn.view, Attention::EXPERT, orders, worth)
+        // The same as the house Expert's.
+        let attention = Attention {
+            busy: 90,
+            quiet: 15,
+            expansion: 40,
+        };
+        sim_ai::rhythm::pace(&turn.view, attention, orders, worth)
     }
 }
 
@@ -115,6 +121,10 @@ pub fn house_profile(turn: &Turn, level: AiDifficulty) -> AiProfile {
 pub fn expert_profile(turn: &Turn) -> AiProfile {
     AiProfile {
         attention: None,
+        // Bots that want these have their own.
+        frontier_forts: false,
+        gate_routes: false,
+        lean_battleships: false,
         ..house_profile(turn, AiDifficulty::Expert)
     }
 }

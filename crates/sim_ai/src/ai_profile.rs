@@ -107,12 +107,10 @@ impl AiArchetype {
 pub enum DesignSkill {
     /// Sound designs, but slow to replace them when better parts arrive.
     Basic,
-    /// Sound, up-to-date designs that ignore what the enemy builds.
+    /// Up-to-date designs, with cheaper ships for yards that are short of ironium.
     General,
     /// Also answers the enemy designs it has seen.
     Counter,
-    /// Also designs around the minerals it is short of.
-    Adaptive,
 }
 
 /// What separates the difficulty levels. Anything that is plain good sense belongs to all of them.
@@ -125,35 +123,18 @@ struct Skill {
 
 impl Skill {
     fn of(level: AiDifficulty) -> Self {
-        let (designs, ferry_threshold_pct, attention) = match level {
-            AiDifficulty::Passive | AiDifficulty::Easy => (
-                DesignSkill::Basic,
-                85,
-                Attention {
-                    busy: 25,
-                    quiet: 5,
-                    expansion: 12,
-                },
-            ),
-            AiDifficulty::Standard => (
-                DesignSkill::General,
-                65,
-                Attention {
-                    busy: 45,
-                    quiet: 8,
-                    expansion: 20,
-                },
-            ),
-            AiDifficulty::Hard => (
-                DesignSkill::Counter,
-                50,
-                Attention {
-                    busy: 70,
-                    quiet: 12,
-                    expansion: 30,
-                },
-            ),
-            AiDifficulty::Expert => (DesignSkill::Adaptive, 46, Attention::EXPERT),
+        // Skill, ferry threshold, then actions in a busy year, a quiet one, and a quiet one while
+        // expanding. The caps make most of the difference.
+        let (designs, ferry_threshold_pct, busy, quiet, expansion) = match level {
+            AiDifficulty::Passive | AiDifficulty::Easy => (DesignSkill::Basic, 85, 20, 4, 9),
+            AiDifficulty::Standard => (DesignSkill::General, 60, 46, 8, 20),
+            AiDifficulty::Hard => (DesignSkill::Counter, 50, 56, 10, 24),
+            AiDifficulty::Expert => (DesignSkill::Counter, 46, 90, 15, 40),
+        };
+        let attention = Attention {
+            busy,
+            quiet,
+            expansion,
         };
         Self {
             designs,
@@ -194,6 +175,12 @@ pub struct AiProfile {
     /// Bombers join a warship stack at base and strike as one fleet, instead of flying separately
     /// and hoping to find a guarded world.
     pub merged_strike_fleets: bool,
+    /// Build an ironium-light battleship where the usual one is out of reach.
+    pub lean_battleships: bool,
+    /// Build a cheap fort over every colony near the enemy.
+    pub frontier_forts: bool,
+    /// Send fleets through chains of stargates.
+    pub gate_routes: bool,
     /// How much this player gets done in a year. `None` is no limit.
     pub attention: Option<Attention>,
     /// Optional runtime overrides for zero-recompile parameter exploration (default: all `None`).
@@ -259,6 +246,9 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             enable_siege_escort: false,
             sustained_bombing: false,
             merged_strike_fleets: false,
+            lean_battleships: false,
+            frontier_forts: false,
+            gate_routes: false,
             attention: None,
             tuning: AiTuningOverrides::default(),
         },
@@ -285,6 +275,9 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             enable_siege_escort: false,
             sustained_bombing: false,
             merged_strike_fleets: false,
+            lean_battleships: false,
+            frontier_forts: false,
+            gate_routes: false,
             attention: None,
             tuning: AiTuningOverrides::default(),
         },
@@ -312,6 +305,9 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             enable_siege_escort: true,
             sustained_bombing: true,
             merged_strike_fleets: false,
+            lean_battleships: Skill::of(level).designs >= DesignSkill::General,
+            frontier_forts: true,
+            gate_routes: true,
             attention: Some(Skill::of(level).attention),
             tuning: AiTuningOverrides::default(),
         },
@@ -338,6 +334,9 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             enable_siege_escort: true,
             sustained_bombing: true,
             merged_strike_fleets: true,
+            lean_battleships: false,
+            frontier_forts: false,
+            gate_routes: false,
             attention: None,
             tuning: AiTuningOverrides::default(),
         },
@@ -364,6 +363,9 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             enable_siege_escort: false,
             sustained_bombing: false,
             merged_strike_fleets: false,
+            lean_battleships: false,
+            frontier_forts: false,
+            gate_routes: false,
             attention: None,
             tuning: AiTuningOverrides::default(),
         },
@@ -390,6 +392,9 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             enable_siege_escort: true,
             sustained_bombing: false,
             merged_strike_fleets: false,
+            lean_battleships: false,
+            frontier_forts: false,
+            gate_routes: false,
             attention: None,
             tuning: AiTuningOverrides::default(),
         },
@@ -416,6 +421,9 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             enable_siege_escort: true,
             sustained_bombing: false,
             merged_strike_fleets: false,
+            lean_battleships: false,
+            frontier_forts: false,
+            gate_routes: false,
             attention: None,
             tuning: AiTuningOverrides::default(),
         },
@@ -485,4 +493,28 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
     }
 
     base
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_level_does_more_than_the_one_below() {
+        let ladder = [
+            AiDifficulty::Easy,
+            AiDifficulty::Standard,
+            AiDifficulty::Hard,
+            AiDifficulty::Expert,
+        ]
+        .map(Skill::of);
+        for pair in ladder.windows(2) {
+            let (low, high) = (&pair[0], &pair[1]);
+            assert!(low.designs <= high.designs);
+            assert!(low.ferry_threshold_pct > high.ferry_threshold_pct);
+            assert!(low.attention.busy < high.attention.busy);
+            assert!(low.attention.quiet < high.attention.quiet);
+            assert!(low.attention.expansion < high.attention.expansion);
+        }
+    }
 }

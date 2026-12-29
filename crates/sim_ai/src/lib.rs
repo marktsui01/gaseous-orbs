@@ -10,6 +10,9 @@ pub mod ai_t3;
 pub mod ai_t4;
 pub mod ai_yards;
 pub mod ar_vcr;
+pub mod forts;
+pub mod gates;
+pub mod lean_battleship;
 pub mod rhythm;
 
 pub use ai::{

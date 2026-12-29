@@ -29,12 +29,6 @@ pub struct Attention {
 }
 
 impl Attention {
-    pub const EXPERT: Self = Self {
-        busy: 90,
-        quiet: 15,
-        expansion: 40,
-    };
-
     fn in_year(self, year: u32) -> usize {
         if is_busy(year) {
             self.busy
@@ -291,9 +285,15 @@ fn output(p: &Planet) -> i64 {
 mod tests {
     use super::*;
 
+    const EXPERT: Attention = Attention {
+        busy: 90,
+        quiet: 15,
+        expansion: 40,
+    };
+
     #[test]
     fn one_busy_year_in_five() {
-        let a = Attention::EXPERT;
+        let a = EXPERT;
         assert_eq!(a.in_year(200), a.busy);
         assert!((201..205).all(|y| a.in_year(y) == a.quiet));
         assert_eq!(a.in_year(61), a.expansion);
@@ -310,7 +310,7 @@ mod tests {
             detonate_minefields: worth.keys().copied().collect(),
             ..EmpireOrders::default()
         };
-        let kept = pace(&view, Attention::EXPERT, wanted, &worth).detonate_minefields;
+        let kept = pace(&view, EXPERT, wanted, &worth).detonate_minefields;
         assert_eq!(kept.into_iter().collect::<Vec<_>>(), [46, 47, 48, 49]);
     }
 }

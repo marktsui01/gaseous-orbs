@@ -390,7 +390,19 @@ pub fn plan_turn_with_profile(
     if profile.is_legacy {
         return sim_core::plan_turn_legacy(view, rng);
     }
-    let orders = plan_turn_modern(view, profile, rng);
+    let mut orders = if profile.frontier_forts {
+        let mut orders = plan_turn_modern(&crate::forts::hide_forts(view), profile, rng);
+        crate::forts::build_forts(view, &mut orders);
+        orders
+    } else {
+        plan_turn_modern(view, profile, rng)
+    };
+    if profile.lean_battleships {
+        crate::lean_battleship::modernise(view, &mut orders);
+    }
+    if profile.gate_routes {
+        crate::gates::route_fleets(view, &mut orders);
+    }
     match profile.attention {
         Some(attention) => crate::rhythm::pace(view, attention, orders, &BTreeMap::new()),
         None => orders,
