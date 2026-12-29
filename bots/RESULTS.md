@@ -108,3 +108,20 @@ Numbers compare the bot with plain Expert in the Platinum games above that were 
 - **Expert's battleships for `Ca` may cost too much.** They need about 1,000 kT of ironium each, which
   mined-out worlds cannot supply. With its growth plan switched off, Verdant still scored 83% on its
   tuning maps.
+
+## Tripwire at a human pace
+
+Tripwire now has an allowance of actions: 90 every fifth year and 15 in the years between, or 40 until
+year 120. An action is an order that changes something; rewriting a build queue counts as one. Minefields
+grow back over three years instead of being refilled every year. Held-out seeds, Platinum, 48 pairs:
+
+| Version | Mean | Median | Max | Pair score |
+| :--- | ---: | ---: | ---: | ---: |
+| No limit | 70.1 | 71 | 253 | 100.0% |
+| **Paced** | 25.8 | 15 | 90 | 78.6% ± 5.2 |
+| Old version, orders cut to one busy year in five (90/15) | 23.3 | 15 | 90 | 57.3% ± 6.1 |
+| Plain Expert, no limit | 31.7 | 30 | 129 | 33.3% ± 5.4 |
+
+What did not work: longer build queues (yards full of warships stop building colony ships), leaving out
+mineral packets, and holding small warship groups back. The league above was played by the version
+without a limit.

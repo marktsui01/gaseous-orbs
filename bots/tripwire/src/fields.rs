@@ -1,12 +1,18 @@
 //! When to detonate.
 
-use crate::layers::is_layer_hull;
-use crate::siege::Site;
+use crate::layers::{is_layer_hull, lay_rate};
+use crate::siege::{Site, STAND_OFF};
 use bot_kit::sim_core::rules::compute_design_stats_for_race;
 use bot_kit::sim_core::state::{
-    EmpireOrders, Fleet, MineType, Minefield, PlayerView, ScannedFleet, ShipDesign,
+    EmpireOrders, Fleet, MineType, Minefield, MinefieldId, PlayerView, ScannedFleet, ShipDesign,
+    WaypointTask,
 };
 use bot_kit::{is_enemy, Turn};
+use std::collections::BTreeMap;
+
+/// Rough value of the ships a siege field catches out of sight.
+const YARD_WORTH: f32 = 1_000.0;
+const COLONY_WORTH: f32 = 100.0;
 
 pub fn covers(m: &Minefield, x: f32, y: f32) -> bool {
     (m.x - x).powi(2) + (m.y - y).powi(2) <= m.mines as f32
@@ -43,7 +49,30 @@ fn damage_value(view: &PlayerView, d: &ShipDesign, count: u32) -> f32 {
     share * (count * (st.cost.resources + st.cost.minerals.ironium)) as f32
 }
 
-pub fn plan_detonations(turn: &Turn, sites: &[Site], orders: &mut EmpireOrders) {
+/// Mines laid here this year, before anything goes off.
+fn laid_this_year(m: &Minefield, view: &PlayerView, orders: &EmpireOrders) -> u64 {
+    view.owned_fleets
+        .iter()
+        .filter(|f| (f.x - m.x).hypot(f.y - m.y) < 1.0)
+        .map(|f| {
+            let wps = orders.fleet_waypoints.get(&f.id).unwrap_or(&f.waypoints);
+            match wps.first().map(|w| w.task) {
+                Some(WaypointTask::LayMines { pct }) => {
+                    u64::from(lay_rate(f, &view.empire) * u32::from(pct) / 100)
+                }
+                _ => 0,
+            }
+        })
+        .sum()
+}
+
+/// Marks fields to set off, and returns them with what each is expected to destroy.
+pub fn plan_detonations(
+    turn: &Turn,
+    sites: &[Site],
+    orders: &mut EmpireOrders,
+) -> BTreeMap<MinefieldId, f32> {
+    let mut worth = BTreeMap::new();
     let view = &turn.view;
     let me = view.empire.id;
     orders.detonate_minefields.clear();
@@ -75,12 +104,18 @@ pub fn plan_detonations(turn: &Turn, sites: &[Site], orders: &mut EmpireOrders) 
             .map(|(d, n)| damage_value(view, d, *n))
             .sum();
         // A siege field also catches ships still on the slipway, which no scanner shows.
-        let siege = sites.iter().any(|s| {
-            (s.x - m.x).hypot(s.y - m.y) < 1.0
-                && m.mines as f32 >= 0.7 * crate::siege::STAND_OFF.powi(2)
-        });
+        let post = sites.iter().find(|s| (s.x - m.x).hypot(s.y - m.y) < 1.0);
+        let ripe = (m.mines + laid_this_year(m, view, orders)) as f32 > STAND_OFF.powi(2);
+        let siege = post.is_some() && ripe;
         if (siege && ours == 0.0) || (theirs > 0.0 && theirs > ours) {
             orders.detonate_minefields.insert(m.id);
+            let unseen = match post {
+                Some(s) if siege && s.is_yard => YARD_WORTH,
+                Some(_) if siege => COLONY_WORTH,
+                _ => 0.0,
+            };
+            worth.insert(m.id, theirs - ours + unseen);
         }
     }
+    worth
 }

@@ -10,6 +10,7 @@ use std::f32::consts::TAU;
 /// going, long enough that fields around one yard do not merge.
 pub const STAND_OFF: f32 = 21.0;
 pub const FIELDS_PER_YARD: usize = 5;
+
 const FIELDS_PER_COLONY: usize = 3;
 const MAX_YARDS: usize = 6;
 const MAX_COLONIES: usize = 40;
@@ -24,6 +25,8 @@ pub struct Memory {
 pub struct Site {
     pub yard: PlanetId,
     pub slot: usize,
+    /// A shipyard, not just a colony.
+    pub is_yard: bool,
     pub x: f32,
     pub y: f32,
 }
@@ -124,6 +127,7 @@ pub fn plan_sites(turn: &Turn) -> Vec<Site> {
                 sites.push(Site {
                     yard: r.id,
                     slot,
+                    is_yard: yards.iter().any(|y| y.id == r.id),
                     x,
                     y,
                 });
@@ -137,7 +141,7 @@ pub fn plan_sites(turn: &Turn) -> Vec<Site> {
 mod tests {
     use super::*;
     use crate::fields::covers;
-    use crate::layers::{field_wanted, lay_percent};
+    use crate::layers::{lay_percent, FUSE_YEARS, YEARLY_LOSS};
     use bot_kit::sim_core::state::{MineType, Minefield};
 
     fn example() -> Turn {
@@ -181,26 +185,34 @@ mod tests {
     }
 
     #[test]
-    fn a_full_field_reaches_the_yard_only_until_it_goes_off() {
-        let mut m = Minefield {
-            id: 1,
-            owner: 1,
-            x: 0.0,
-            y: 0.0,
-            mine_type: MineType::Standard,
-            mines: field_wanted(),
-        };
-        assert!(covers(&m, STAND_OFF, 0.0));
-        m.mines -= m.mines / 4;
-        assert!(!covers(&m, STAND_OFF, 0.0));
+    fn a_field_reaches_the_yard_only_when_the_fuse_runs_out() {
+        for rate in [80, 160, 320] {
+            let mut m = Minefield {
+                id: 1,
+                owner: 1,
+                x: 0.0,
+                y: 0.0,
+                mine_type: MineType::Standard,
+                mines: (STAND_OFF * STAND_OFF) as u64 + 1,
+            };
+            assert!(covers(&m, STAND_OFF, 0.0));
+            m.mines -= m.mines / 4;
+            let pct = u32::from(lay_percent(m.mines, true, rate));
+            let grow = |m: &mut Minefield| m.mines += u64::from(rate * pct / 100) - YEARLY_LOSS;
+            for _ in 1..FUSE_YEARS {
+                assert!(!covers(&m, STAND_OFF, 0.0));
+                grow(&mut m);
+            }
+            m.mines += u64::from(rate * pct / 100);
+            assert!(covers(&m, STAND_OFF, 0.0));
+        }
     }
 
     #[test]
-    fn lays_only_what_is_missing() {
-        assert_eq!(lay_percent(0, 160), 100);
-        assert_eq!(lay_percent(field_wanted(), 160), 0);
-        assert_eq!(lay_percent(field_wanted() + 500, 160), 0);
-        assert_eq!(lay_percent(field_wanted() - 80, 160), 50);
-        assert_eq!(lay_percent(0, 0), 100);
+    fn fills_an_empty_field_at_full_speed_then_leaves_it_alone() {
+        assert_eq!(lay_percent(0, false, 160), 100);
+        assert_eq!(lay_percent(300, false, 160), 100);
+        assert_eq!(lay_percent(300, true, 160), lay_percent(440, true, 160));
+        assert!(lay_percent(330, true, 160) < 40);
     }
 }

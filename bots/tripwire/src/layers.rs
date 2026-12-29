@@ -17,6 +17,12 @@ use std::collections::{BTreeMap, BTreeSet};
 const DESIGN_NAME: &str = "Tripwire";
 /// Propulsion level to research before anything else: the first engine that crosses a map in good time.
 const PROPULSION_FIRST: u8 = 5;
+/// Years between two detonations of the same field.
+pub const FUSE_YEARS: u32 = 3;
+/// Mines a small field of ours loses every year by itself.
+pub const YEARLY_LOSS: u64 = 5;
+/// A field smaller than this never got going, or was swept.
+const SWEPT: u64 = 250;
 const FIRST_LAYERS: u32 = 5;
 /// One more layer for each this many resources the empire makes a year.
 const RESOURCES_PER_LAYER: u32 = 300;
@@ -208,10 +214,10 @@ impl<'a> Layers<'a> {
                     .filter(|m| m.owner == emp.id && m.mine_type == MineType::Standard)
                     .find(|m| (m.x - f.x).hypot(m.y - f.y) < 1.0)
                     .map_or(0, |m| m.mines);
-                match lay_percent(mines, rate) {
-                    0 => WaypointTask::None,
-                    pct => WaypointTask::LayMines { pct },
-                }
+                let filling = |w: &Waypoint| w.task == WaypointTask::LayMines { pct: 100 };
+                let settled = !f.waypoints.first().is_some_and(filling);
+                let pct = lay_percent(mines, settled, rate);
+                WaypointTask::LayMines { pct }
             } else {
                 WaypointTask::None
             };
@@ -274,16 +280,19 @@ fn standard_rate(d: &ShipDesign, emp: &Empire) -> u32 {
         .sum()
 }
 
-/// The field must reach the yard when it goes off, but not after losing a quarter: starbases sweep
-/// every field that still touches them, and a field they never touch cannot be swept.
-pub fn field_wanted() -> u64 {
-    let reach = f64::from(STAND_OFF * STAND_OFF);
-    (reach * 4.0 / 3.0 * 0.99) as u64
-}
-
-pub fn lay_percent(mines: u64, rate: u32) -> u8 {
-    let short = field_wanted().saturating_sub(mines);
-    (short * 100 / u64::from(rate.max(1))).min(100) as u8
+/// Percentage to lay each year. A new or swept field is filled at full speed. After that the rate
+/// never changes, so a parked layer needs no more orders: a field that went off lost a quarter, and
+/// grows back just enough to reach the planet when the fuse runs out. It must not reach it sooner,
+/// because starbases sweep every field that touches them.
+pub fn lay_percent(mines: u64, settled: bool, rate: u32) -> u8 {
+    let reach = STAND_OFF * STAND_OFF;
+    if mines < SWEPT || (!settled && mines < reach as u64) {
+        return 100;
+    }
+    let a_year = reach / 4.0 / FUSE_YEARS as f32 + YEARLY_LOSS as f32;
+    (a_year * 100.0 / rate.max(1) as f32)
+        .ceil()
+        .clamp(1.0, 100.0) as u8
 }
 
 fn best_design(emp: &Empire, trip: f32) -> Option<ShipDesign> {

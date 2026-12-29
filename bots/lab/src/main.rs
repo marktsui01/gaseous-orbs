@@ -106,6 +106,120 @@ fn bot_orders(bot: Bot, turn: &Turn, state: &mut Option<String>) -> Result<Empir
     Ok(orders)
 }
 
+static STATS: Mutex<BTreeMap<&'static str, Vec<[u32; 9]>>> = Mutex::new(BTreeMap::new());
+/// year, submitted, changed, then changed by kind: routes, fleet ops, build queues, battle plans, detonations, other
+fn tally(name: &'static str, t: &Turn, o: &EmpireOrders) {
+    let v = &t.view;
+    let submitted = o.fleet_waypoints.len()
+        + o.fleet_ops.len()
+        + o.planet_queues.len()
+        + o.fleet_battle_plans.len()
+        + o.detonate_minefields.len()
+        + o.fleet_repeat_orders.len()
+        + o.fleet_renames.len()
+        + o.planet_routes.len()
+        + o.planet_packet_orders.len()
+        + o.new_designs.len()
+        + o.delete_designs.len()
+        + usize::from(o.research_field.is_some())
+        + usize::from(o.research_pct.is_some())
+        + usize::from(o.next_research.is_some());
+    let fl: BTreeMap<_, _> = v.owned_fleets.iter().map(|f| (f.id, f)).collect();
+    let pl: BTreeMap<_, _> = v.owned_planets.iter().map(|p| (p.id, p)).collect();
+    let routes = o
+        .fleet_waypoints
+        .iter()
+        .filter(|(i, w)| fl.get(i).is_some_and(|f| f.waypoints != **w))
+        .count();
+    let queues = o
+        .planet_queues
+        .iter()
+        .filter(|(i, q)| pl.get(i).is_some_and(|p| p.queue != **q))
+        .count();
+    let plans = o
+        .fleet_battle_plans
+        .iter()
+        .filter(|(i, b)| fl.get(i).is_some_and(|f| f.battle_plan != **b))
+        .count();
+    let other = o
+        .fleet_repeat_orders
+        .iter()
+        .filter(|(i, r)| fl.get(i).is_some_and(|f| f.repeat_orders != **r))
+        .count()
+        + o.planet_packet_orders
+            .iter()
+            .filter(|(i, (d, w))| {
+                pl.get(i)
+                    .is_some_and(|p| p.packet_dest != *d || (d.is_some() && p.packet_warp != *w))
+            })
+            .count()
+        + o.new_designs.len()
+        + o.delete_designs.len()
+        + usize::from(
+            o.research_field
+                .is_some_and(|r| r != v.empire.research_field),
+        )
+        + usize::from(o.research_pct.is_some_and(|r| r != v.empire.research_pct));
+    let k = [
+        routes,
+        o.fleet_ops.len(),
+        queues,
+        plans,
+        o.detonate_minefields.len(),
+        other,
+    ];
+    let changed: usize = k.iter().sum();
+    let mut row = [0u32; 9];
+    row[0] = t.turn_index;
+    row[1] = submitted as u32;
+    row[2] = changed as u32;
+    for (i, x) in k.iter().enumerate() {
+        row[3 + i] = *x as u32;
+    }
+    STATS.lock().unwrap().entry(name).or_default().push(row);
+}
+fn print_tally() {
+    for (n, rows) in STATS.lock().unwrap().iter() {
+        let q = |c: usize, lo: u32, hi: u32| {
+            let mut x: Vec<u32> = rows
+                .iter()
+                .filter(|r| r[0] >= lo && r[0] < hi)
+                .map(|r| r[c])
+                .collect();
+            x.sort();
+            let l = x.len().max(1);
+            let at = |f: f64| x.get(((l - 1) as f64 * f) as usize).copied().unwrap_or(0);
+            format!(
+                "mean {:.1} median {} p95 {} max {}",
+                x.iter().sum::<u32>() as f64 / l as f64,
+                at(0.5),
+                at(0.95),
+                at(1.0)
+            )
+        };
+        println!(
+            "ACT {n} turns {} CHANGED {} | SUBMITTED {}",
+            rows.len(),
+            q(2, 0, 9999),
+            q(1, 0, 9999)
+        );
+        for (lo, hi) in [(0, 50), (50, 100), (100, 150), (150, 9999)] {
+            println!("  {n} y{lo}+ changed {}", q(2, lo, hi));
+        }
+        let kinds: Vec<String> = ["routes", "ops", "queues", "plans", "deton", "other"]
+            .iter()
+            .enumerate()
+            .map(|(i, k)| {
+                format!(
+                    "{k} {:.1}",
+                    rows.iter().map(|r| r[3 + i]).sum::<u32>() as f64 / rows.len() as f64
+                )
+            })
+            .collect();
+        println!("  {n} mean by kind: {}", kinds.join(", "));
+    }
+}
+
 fn play(bot: Bot, p: &Pairing, seat: usize) -> Game {
     let me: EmpireId = if seat == 0 { 1 } else { 2 };
     let them: EmpireId = 3 - me;
@@ -154,6 +268,9 @@ fn play(bot: Bot, p: &Pairing, seat: usize) -> Game {
             match bot_orders(b, &turn, &mut states[i]) {
                 Ok(o) => {
                     in_a_row[i] = 0;
+                    if i == 0 {
+                        tally(b.name, &turn, &o);
+                    }
                     all.insert(eid, o);
                 }
                 Err(e) => {
@@ -503,5 +620,6 @@ fn main() {
             std::process::exit(1);
         }
     }
+    print_tally();
     eprintln!("({:.0}s)", start.elapsed().as_secs_f64());
 }
