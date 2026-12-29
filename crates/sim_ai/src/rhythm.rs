@@ -4,7 +4,6 @@
 //! year. Here each year has an allowance of actions. Work is ranked, and what does not fit is dropped.
 //! Expert plans afresh every year, so anything dropped that still matters comes back by itself.
 
-use crate::Turn;
 use sim_core::rules::compute_design_stats_for_race;
 use sim_core::state::{
     BuildQueueItem, DesignId, EmpireOrders, Fleet, FleetId, FleetOp, HullId, MinefieldId, Planet,
@@ -13,27 +12,42 @@ use sim_core::state::{
 use std::collections::{BTreeMap, BTreeSet};
 
 const BUSY_EVERY: u32 = 5;
-const BUSY_ACTIONS: usize = 90;
-const QUIET_ACTIONS: usize = 15;
 /// Expansion decides the game, so quiet years stay a little busier until the borders settle.
 const EXPANSION_YEARS: u32 = 120;
-const EXPANSION_ACTIONS: usize = 40;
 const BUSY_DETONATIONS: usize = 30;
 const QUIET_DETONATIONS: usize = 4;
 
-fn is_busy(year: u32) -> bool {
-    year.is_multiple_of(BUSY_EVERY)
+/// How many things a player gets done in a year.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Attention {
+    /// Every fifth year.
+    pub busy: usize,
+    /// The other years, once expansion is over.
+    pub quiet: usize,
+    /// The other years until then.
+    pub expansion: usize,
 }
 
-/// Most actions this year.
-pub fn allowance(year: u32) -> usize {
-    if is_busy(year) {
-        BUSY_ACTIONS
-    } else if year < EXPANSION_YEARS {
-        EXPANSION_ACTIONS
-    } else {
-        QUIET_ACTIONS
+impl Attention {
+    pub const EXPERT: Self = Self {
+        busy: 90,
+        quiet: 15,
+        expansion: 40,
+    };
+
+    fn in_year(self, year: u32) -> usize {
+        if is_busy(year) {
+            self.busy
+        } else if year < EXPANSION_YEARS {
+            self.expansion
+        } else {
+            self.quiet
+        }
     }
+}
+
+fn is_busy(year: u32) -> bool {
+    year.is_multiple_of(BUSY_EVERY)
 }
 
 /// One thing a player would do in one go, and the actions it takes.
@@ -65,15 +79,16 @@ enum Kind {
 }
 
 /// Keeps the most useful orders within this year's allowance. `worth` is what each detonation should
-/// destroy.
+/// destroy, for the fields where that is known.
 pub fn pace(
-    turn: &Turn,
+    view: &PlayerView,
+    attention: Attention,
     mut wanted: EmpireOrders,
     worth: &BTreeMap<MinefieldId, f32>,
 ) -> EmpireOrders {
-    let emp = &turn.view.empire;
-    let year = turn.turn_index;
-    let mut left = allowance(year);
+    let emp = &view.empire;
+    let year = view.year.saturating_sub(2400);
+    let mut left = attention.in_year(year);
     let mut out = EmpireOrders::default();
     if let Some(f) = wanted.research_field.filter(|f| *f != emp.research_field) {
         out.research_field = Some(f);
@@ -90,15 +105,16 @@ pub fn pace(
         left -= out.delete_designs.len();
     }
 
-    let mut best: Vec<_> = worth.iter().collect();
-    best.sort_by(|a, b| b.1.total_cmp(a.1).then(a.0.cmp(b.0)));
+    let value = |id: &MinefieldId| worth.get(id).copied().unwrap_or(0.0);
+    let mut best: Vec<_> = wanted.detonate_minefields.iter().copied().collect();
+    best.sort_by(|a, b| value(b).total_cmp(&value(a)).then(a.cmp(b)));
     best.truncate(if is_busy(year) {
         BUSY_DETONATIONS
     } else {
         QUIET_DETONATIONS
     });
-    wanted.detonate_minefields = best.into_iter().map(|(id, _)| *id).collect();
-    let mut jobs = jobs(turn, &wanted);
+    wanted.detonate_minefields = best.into_iter().collect();
+    let mut jobs = jobs(view, &wanted);
     jobs.sort_by_key(|(rank, order, ..)| (*rank, *order));
     let mut ops: Vec<usize> = Vec::new();
     for (_, _, cost, job) in jobs {
@@ -142,8 +158,7 @@ pub fn pace(
 }
 
 /// Every order that changes something, as (rank, order within it, actions, job).
-fn jobs(turn: &Turn, wanted: &EmpireOrders) -> Vec<(Rank, (Kind, i64), usize, Job)> {
-    let view = &turn.view;
+fn jobs(view: &PlayerView, wanted: &EmpireOrders) -> Vec<(Rank, (Kind, i64), usize, Job)> {
     let mut out = Vec::new();
     let mut ops: BTreeMap<FleetId, Vec<usize>> = BTreeMap::new();
     for (i, op) in wanted.fleet_ops.iter().enumerate() {
@@ -278,25 +293,24 @@ mod tests {
 
     #[test]
     fn one_busy_year_in_five() {
-        assert_eq!(allowance(200), BUSY_ACTIONS);
-        assert!((201..205).all(|y| allowance(y) == QUIET_ACTIONS));
-        assert_eq!(allowance(61), EXPANSION_ACTIONS);
+        let a = Attention::EXPERT;
+        assert_eq!(a.in_year(200), a.busy);
+        assert!((201..205).all(|y| a.in_year(y) == a.quiet));
+        assert_eq!(a.in_year(61), a.expansion);
     }
 
     #[test]
     fn a_quiet_year_sets_off_only_the_best_fields() {
         let raw = include_str!("../../../docs/examples/bot_turn_request.json");
         let mut req: serde_json::Value = serde_json::from_str(raw).unwrap();
-        let turn = Turn {
-            turn_index: 201,
-            view: serde_json::from_str(&req["view"].take().to_string()).unwrap(),
-        };
+        let mut view: PlayerView = serde_json::from_str(&req["view"].take().to_string()).unwrap();
+        view.year = 2601;
         let worth: BTreeMap<MinefieldId, f32> = (0..50).map(|i| (i, i as f32)).collect();
         let wanted = EmpireOrders {
             detonate_minefields: worth.keys().copied().collect(),
             ..EmpireOrders::default()
         };
-        let kept = pace(&turn, wanted, &worth).detonate_minefields;
+        let kept = pace(&view, Attention::EXPERT, wanted, &worth).detonate_minefields;
         assert_eq!(kept.into_iter().collect::<Vec<_>>(), [46, 47, 48, 49]);
     }
 }

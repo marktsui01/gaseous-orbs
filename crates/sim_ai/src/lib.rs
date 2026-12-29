@@ -10,6 +10,7 @@ pub mod ai_t3;
 pub mod ai_t4;
 pub mod ai_yards;
 pub mod ar_vcr;
+pub mod rhythm;
 
 pub use ai::{
     plan_turn, plan_turn_with_difficulty, plan_turn_with_profile, profile_for, AiArchetype,

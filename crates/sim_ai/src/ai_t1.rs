@@ -1,16 +1,11 @@
 use crate::ai_common::{at_same_pos, fleet_is_moving, is_hostile_empire, DesignIndex};
 use crate::ai_profile::AiProfile;
-use sim_core::rules::{
-    compute_design_stats_for_race, hull_spec,
-};
+use sim_core::rules::{compute_design_stats_for_race, hull_spec};
 use sim_core::state::{
-    AiDifficulty, Empire, EmpireOrders, Fleet, FleetId,
-    FleetOp, HullId, Lrt, Minefield, Planet, PlanetId, PlanetReportView, PlayerView, Prt,
-    ShipDesign, Waypoint, WaypointTask,
+    Empire, EmpireOrders, Fleet, FleetId, FleetOp, HullId, Lrt, Minefield, Planet, PlanetId,
+    PlanetReportView, PlayerView, Prt, ShipDesign, Waypoint, WaypointTask,
 };
-use sim_core::turn::{
-    fleet_free_warp, fleet_has_ramscoop, fleet_leg_fuel,
-};
+use sim_core::turn::{fleet_free_warp, fleet_has_ramscoop, fleet_leg_fuel};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Target maximum ship count for automatic warship fleet consolidation so late-game empires
@@ -37,13 +32,8 @@ pub fn micro_budget_for_state(profile: &AiProfile, year: u32, owned_planets: usi
     let early = profile.max_micro_ops_early as f32;
     let late = profile.max_micro_ops_late as f32;
     let base = (early + (late - early) * t).round() as usize;
-    if profile.difficulty >= AiDifficulty::Standard {
-        base.max(owned_planets.saturating_mul(3))
-            .min(profile.max_micro_ops_late + 120)
-    } else {
-        base.max(owned_planets.saturating_mul(2))
-            .min(profile.max_micro_ops_late + 40)
-    }
+    base.max(owned_planets.saturating_mul(3))
+        .min(profile.max_micro_ops_late + 120)
 }
 
 /// P2 Early Rush Alarm: detects hostile colonies or armed scanned fleets within `radius_ly` before Yr 2420.
@@ -87,16 +77,7 @@ pub fn plan_research_t1(
     let emp = &view.empire;
     let elapsed = view.year.saturating_sub(2400);
     let is_ar = emp.race.prt == Prt::Ar;
-    let allow_rush_alarm = profile.difficulty >= AiDifficulty::Standard;
-    let rush_alarm = allow_rush_alarm
-        && early_rush_alarm_radius(
-            view,
-            if profile.difficulty == AiDifficulty::Expert {
-                180.0
-            } else {
-                160.0
-            },
-        );
+    let rush_alarm = early_rush_alarm_radius(view, 180.0);
 
     let mut total_fac_op = 0u32;
     let mut total_fac_cap = 0u32;
@@ -156,18 +137,18 @@ pub fn plan_research_t1(
             .count();
         let inv_miners = count_fleet_inventory(view).raw_miners;
         let min_miners = ((view.owned_planets.len() as u32 * 3) / 8).max(2);
-        let early_phase = profile.difficulty >= AiDifficulty::Standard
-            && ((unlimited_sbs < 5 && unlimited_sbs * 2 < view.owned_planets.len().max(1))
-                || inv_miners < min_miners.min(4)
-                || view.year < 2445
-                || rush_alarm);
+        let early_phase = (unlimited_sbs < 5
+            && unlimited_sbs * 2 < view.owned_planets.len().max(1))
+            || inv_miners < min_miners.min(4)
+            || view.year < 2445
+            || rush_alarm;
         if early_phase {
             // Idle AR spokes automatically spill 100% surplus resources to research even at low tax,
             // so keep early tax low to accelerate active homeworld/hub miners, colonizers, and hubs.
             eco_saturated = false;
             if let Some(ov_pct) = profile.tuning.ar_early_research_pct {
                 ov_pct.min(100)
-            } else if profile.difficulty >= AiDifficulty::Hard {
+            } else {
                 let n_col = view.owned_planets.len();
                 if n_col <= 4 {
                     22
@@ -176,14 +157,12 @@ pub fn plan_research_t1(
                 } else {
                     5
                 }
-            } else {
-                25
             }
         } else {
             eco_saturated = true;
             if let Some(ov_pct) = profile.tuning.ar_late_research_pct {
                 ov_pct.min(100)
-            } else if profile.difficulty >= AiDifficulty::Hard {
+            } else {
                 if view.width < 1000.0 {
                     if view.year < 2480 {
                         32
@@ -193,8 +172,6 @@ pub fn plan_research_t1(
                 } else {
                     48
                 }
-            } else {
-                45
             }
         }
     } else if !rush_alarm && elapsed < profile.research_boom_years && !eco_saturated {
@@ -208,7 +185,7 @@ pub fn plan_research_t1(
 
     // Dynamic war-economy tax: mobilize industry only when actually outgunned near our colonies,
     // preserving full 55-60% tech pace (TransGalacticSuperScoop, Terraforming, Battleships) when safe.
-    if profile.difficulty >= AiDifficulty::Hard && !is_ar && eco_saturated {
+    if !is_ar && eco_saturated {
         let alert_r = if view.width < 1200.0 { 280.0 } else { 450.0 };
         let vis_enemy_pwr: u32 = view
             .scanned_fleets
@@ -234,7 +211,7 @@ pub fn plan_research_t1(
             }
         }
     }
-    if profile.difficulty >= AiDifficulty::Hard && !is_ar {
+    if !is_ar {
         let he_tech_ready = emp.race.prt == Prt::He
             && emp.tech.weapons >= 18
             && emp.tech.energy >= 16
@@ -247,10 +224,7 @@ pub fn plan_research_t1(
             pct = pct.min(25);
         }
     }
-    if is_ar
-        && profile.difficulty >= AiDifficulty::Hard
-        && profile.tuning.ar_late_research_pct.is_none()
-    {
+    if is_ar && profile.tuning.ar_late_research_pct.is_none() {
         if eco_saturated {
             let alert_r = if view.width < 1200.0 { 280.0 } else { 450.0 };
             let vis_enemy_pwr: u32 = view
@@ -294,19 +268,18 @@ pub fn plan_research_t1(
         .visible_packets
         .iter()
         .any(|pk| is_hostile_empire(view, pk.owner))
-        || view
-            .log_history
-            .iter()
-            .rev()
-            .take(24)
-            .any(|e| matches!(e.event, sim_core::state::TurnEvent::PacketStruckOwnPlanet { .. }));
+        || view.log_history.iter().rev().take(24).any(|e| {
+            matches!(
+                e.event,
+                sim_core::state::TurnEvent::PacketStruckOwnPlanet { .. }
+            )
+        });
     let enemy_has_cloak =
-        crate::ai_t2::analyze_seen_threats_from_view(view, profile.enable_counter_design)
+        crate::ai_t2::analyze_seen_threats_from_view(view, profile.counters_enemy_designs())
             .enemy_has_cloak;
     let mut desired_field = crate::ai_t2::choose_research_field_t2_full(
         emp,
         view.year,
-        profile.difficulty,
         enemy_has_packets,
         enemy_has_cloak,
         &profile.tuning,
@@ -471,7 +444,7 @@ pub fn is_colonizable_candidate_for_year(
     }
     let hn = pr.hab_now.unwrap_or(-45);
     let ha = pr.hab_after_terraform.unwrap_or(hn);
-    if profile.difficulty == AiDifficulty::Expert {
+    {
         let min_hab = if year < 2426 {
             profile.min_colonize_hab
         } else {
@@ -480,8 +453,6 @@ pub fn is_colonizable_candidate_for_year(
         if hn >= min_hab || (year >= 2426 && ha >= 22 && hn >= 0) {
             return true;
         }
-    } else if hn >= profile.min_colonize_hab {
-        return true;
     }
     if emp.race.prt == Prt::Ar {
         return hn >= 1 || (year >= 2420 && hn >= 0);
@@ -489,7 +460,7 @@ pub fn is_colonizable_candidate_for_year(
     if emp.race.prt == Prt::Ca {
         return ha >= 15;
     }
-    if emp.race.has_lrt(Lrt::Tt) && profile.difficulty >= AiDifficulty::Standard {
+    if emp.race.has_lrt(Lrt::Tt) {
         return ha >= 20 && hn >= profile.max_terraform_reach_hab;
     }
     false
