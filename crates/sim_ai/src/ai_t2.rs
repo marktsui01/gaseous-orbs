@@ -2066,13 +2066,14 @@ fn best_steal_scanner(emp: &Empire, allowed_types: &[SlotType]) -> Option<Compon
     .find(|&cid| component_unlocked_any(emp, cid, allowed_types))
 }
 
+/// The strongest cloak for an unarmed design (raiders and bombers are the only callers).
 fn best_cloak_for(emp: &Empire, allowed_types: &[SlotType]) -> Option<ComponentId> {
     let mut best: Option<(u32, ComponentId)> = None;
     for &cid in &ComponentId::ALL {
         if !component_unlocked_any(emp, cid, allowed_types) {
             continue;
         }
-        if let ComponentKind::Cloak { cloak_pts } = component_spec(cid).kind {
+        if let ComponentKind::Cloak { cloak_pts, .. } = component_spec(cid).kind {
             if best.is_none_or(|b| cloak_pts > b.0) {
                 best = Some((cloak_pts, cid));
             }

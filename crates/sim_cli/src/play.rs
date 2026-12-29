@@ -695,6 +695,7 @@ fn synthesize_dsl_design(
     .unwrap_or_else(|| best_engine_for_map(emp, true, map_width));
 
     let hs = hull_spec(hull);
+    let hull_takes_weapons = hs.slots.iter().any(|s| s.slot_type == SlotType::Weapon);
     let threats = analyze_seen_threats(emp, true);
     let mut slots = Vec::new();
 
@@ -827,9 +828,12 @@ fn synthesize_dsl_design(
                             Some((damage_reduction * 100.0) as i32 * 3)
                         }
                         ComponentKind::TachyonDetector if threats.enemy_has_cloak => Some(120),
-                        ComponentKind::Cloak { cloak_pts }
-                            if emp.race.prt == Prt::Ss
-                                && def.allowed_types.contains(&SlotType::Electrical) =>
+                        ComponentKind::Cloak {
+                            cloak_pts,
+                            unarmed_only,
+                        } if emp.race.prt == Prt::Ss
+                            && !(unarmed_only && hull_takes_weapons)
+                            && def.allowed_types.contains(&SlotType::Electrical) =>
                         {
                             Some(cloak_pts as i32)
                         }

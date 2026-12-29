@@ -357,8 +357,10 @@ export function buildAutoFitDraft(hull, role, catalog, emp, preserveName = null)
       return sc ? (sc.pen_range || 0) * 5 + (sc.normal_range || 0) : null;
     });
 
+  const hullTakesWeapons = (hull.slots || []).some((s) => slotAllowedTypes(s).includes("Weapon"));
   const pickCloak = (parts) =>
     bestByScore(parts, (c) => {
+      if (c.kind?.Cloak?.unarmed_only && hullTakesWeapons) return null;
       const cl = c.kind?.Cloak || c.kind?.ScannerWithStealAndCloak;
       return cl?.cloak_pts || null;
     });

@@ -20,8 +20,8 @@ use crate::state::{
     MAX_ORDER_FLEET_OPS, MAX_ORDER_NEW_DESIGNS, MAX_PLANET_QUEUE_ITEMS,
 };
 use crate::visibility::{
-    fleet_visible_to_empire, pp_packet_scan_range, refresh_all_intel, starbase_cloak_pct,
-    visible_fleet_ids_for_empire,
+    fleet_visible_to_empire, pp_packet_scan_range, refresh_all_intel_in_year, starbase_cloak_pct,
+    visible_fleet_ids_for_empire, visible_fleet_ids_in_year,
 };
 use rand::Rng;
 use rand_chacha::rand_core::SeedableRng;
@@ -103,8 +103,10 @@ pub fn resolve_turn(
             (emp_id, set)
         })
         .collect();
-    refresh_all_intel(universe);
-    refresh_visible_intercept_coords(universe);
+    // Players next look at the galaxy in the new year, so minefields use that year's detection rolls.
+    let next_year = universe.year + 1;
+    refresh_all_intel_in_year(universe, next_year);
+    refresh_visible_intercept_coords(universe, next_year);
     let empire_ids: Vec<EmpireId> = universe.empires.keys().copied().collect();
     for emp_id in empire_ids {
         let seen_before = prev_surveyed.get(&emp_id);
@@ -3528,7 +3530,7 @@ fn clear_intercepts_for_destroyed_targets(
 
 /// Refreshes stored intercept/rendezvous coordinates across all waypoints (`wp[0]` and queued `wp[1+]`)
 /// whenever the target fleet is currently visible (or owned) by the plotting empire.
-fn refresh_visible_intercept_coords(universe: &mut UniverseState) {
+fn refresh_visible_intercept_coords(universe: &mut UniverseState, contact_year: u32) {
     let fleet_pos: BTreeMap<FleetId, (f32, f32)> = universe
         .fleets
         .iter()
@@ -3538,7 +3540,10 @@ fn refresh_visible_intercept_coords(universe: &mut UniverseState) {
     let mut vis_cache: BTreeMap<EmpireId, BTreeSet<FleetId>> = BTreeMap::new();
     let owners: Vec<EmpireId> = universe.empires.keys().copied().collect();
     for owner in owners {
-        vis_cache.insert(owner, visible_fleet_ids_for_empire(universe, owner));
+        vis_cache.insert(
+            owner,
+            visible_fleet_ids_in_year(universe, owner, contact_year),
+        );
     }
     for f in universe.fleets.values_mut() {
         let vis = vis_cache.get(&f.owner);

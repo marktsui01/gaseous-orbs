@@ -169,6 +169,8 @@ pub enum ComponentKind {
     },
     Cloak {
         cloak_pts: u32,
+        /// Classic Stars! Transport Cloak: does nothing on a design that mounts weapons.
+        unarmed_only: bool,
     },
     TachyonDetector,
     MineLayer {
@@ -1627,7 +1629,10 @@ pub fn component_spec(id: ComponentId) -> ComponentSpec {
             mass: 2,
             cost: Cost::new(5, 2, 0, 2),
             allowed_slots: &[Electrical, General],
-            kind: ComponentKind::Cloak { cloak_pts: 70 },
+            kind: ComponentKind::Cloak {
+                cloak_pts: 70,
+                unarmed_only: false,
+            },
         },
         ComponentId::SuperStealthCloak => ComponentSpec {
             id,
@@ -1636,7 +1641,10 @@ pub fn component_spec(id: ComponentId) -> ComponentSpec {
             mass: 3,
             cost: Cost::new(15, 8, 0, 8),
             allowed_slots: &[Electrical, General],
-            kind: ComponentKind::Cloak { cloak_pts: 140 },
+            kind: ComponentKind::Cloak {
+                cloak_pts: 140,
+                unarmed_only: false,
+            },
         },
         ComponentId::TachyonDetector => ComponentSpec {
             id,
@@ -2044,7 +2052,10 @@ pub fn component_spec(id: ComponentId) -> ComponentSpec {
             mass: 1,
             cost: Cost::new(3, 2, 0, 2),
             allowed_slots: &[Electrical, General],
-            kind: ComponentKind::Cloak { cloak_pts: 300 },
+            kind: ComponentKind::Cloak {
+                cloak_pts: 300,
+                unarmed_only: true,
+            },
         },
         ComponentId::UltraStealthCloak => ComponentSpec {
             id,
@@ -2053,7 +2064,10 @@ pub fn component_spec(id: ComponentId) -> ComponentSpec {
             mass: 5,
             cost: Cost::new(25, 10, 0, 10),
             allowed_slots: &[Electrical, General],
-            kind: ComponentKind::Cloak { cloak_pts: 540 },
+            kind: ComponentKind::Cloak {
+                cloak_pts: 540,
+                unarmed_only: false,
+            },
         },
         ComponentId::HeavyDispenser110 => ComponentSpec {
             id,
@@ -3099,6 +3113,12 @@ pub fn planet_scanner_ranges_for_race(tech: &TechLevels, race: &RaceConfig) -> (
     } else {
         (50.0, 0.0)
     }
+}
+
+/// Cloak percentage left after a scanner's Tachyon Detectors (classic Stars!): each detector on the
+/// detecting design takes 5%, with diminishing returns, but never more than 19% of the cloak.
+pub fn cloak_pct_after_tachyons(cloak_pct: f32, detectors: u32) -> f32 {
+    cloak_pct * 0.95_f32.powf((detectors as f32).sqrt()).max(0.81)
 }
 
 pub fn cloak_pct_from_points(pts: f32) -> f32 {
@@ -4362,6 +4382,7 @@ pub fn compute_design_stats_for_race(
         pen_pow4 += ((tech.electronics as f64) * 20.0).powi(4);
     }
     let mut cloak_pts = 0u32;
+    let mut unarmed_cloak_pts = 0u32;
     if race.prt == Prt::Ss {
         cloak_pts += 300;
     }
@@ -4580,8 +4601,15 @@ pub fn compute_design_stats_for_race(
                     steal_planet = true;
                 }
             }
-            ComponentKind::Cloak { cloak_pts: cp } => {
-                cloak_pts += cp * cnt;
+            ComponentKind::Cloak {
+                cloak_pts: cp,
+                unarmed_only,
+            } => {
+                if unarmed_only {
+                    unarmed_cloak_pts += cp * cnt;
+                } else {
+                    cloak_pts += cp * cnt;
+                }
             }
             ComponentKind::TachyonDetector => {
                 tachyon_detectors += cnt;
@@ -4646,6 +4674,9 @@ pub fn compute_design_stats_for_race(
 
     if hull.is_starbase {
         cost = finalize_sb_cost(cost, race);
+    }
+    if weapons.is_empty() {
+        cloak_pts += unarmed_cloak_pts;
     }
 
     if race.has_lrt(Lrt::Rs) {
@@ -5764,6 +5795,46 @@ pub fn is_hostile(universe: &UniverseState, a: EmpireId, b: EmpireId) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transport_cloak_works_only_on_unarmed_designs() {
+        let ss = race_preset(Prt::Ss);
+        let tech = TechLevels::new(26, 26, 26, 26, 26, 26);
+        let part = |slot_index, component| SlotAssignment {
+            slot_index,
+            component,
+            count: 1,
+        };
+        let cloak = |weapon: Option<ComponentId>, cloak: ComponentId| {
+            let mut slots = vec![part(0, ComponentId::QuickJump5), part(6, cloak)];
+            slots.extend(weapon.map(|w| part(1, w)));
+            let d = ShipDesign {
+                id: 0,
+                name: "C".into(),
+                hull: HullId::Destroyer,
+                slots,
+            };
+            validate_design_for_race(&d, &tech, &ss).unwrap();
+            compute_design_stats_for_race(&d, &tech, &ss).cloak_pts
+        };
+        assert_eq!(cloak(None, ComponentId::TransportCloak), 600);
+        assert_eq!(
+            cloak(Some(ComponentId::Laser), ComponentId::TransportCloak),
+            300
+        );
+        assert_eq!(
+            cloak(Some(ComponentId::Laser), ComponentId::StealthCloak),
+            370
+        );
+    }
+
+    #[test]
+    fn tachyon_detectors_take_at_most_19_percent_of_a_cloak() {
+        assert_eq!(cloak_pct_after_tachyons(80.0, 0), 80.0);
+        assert!((cloak_pct_after_tachyons(80.0, 1) - 76.0).abs() < 0.01);
+        assert!((cloak_pct_after_tachyons(80.0, 4) - 72.2).abs() < 0.01);
+        assert!((cloak_pct_after_tachyons(80.0, 100) - 64.8).abs() < 0.01);
+    }
 
     #[test]
     fn miniaturization_reduces_cost_up_to_75_percent() {

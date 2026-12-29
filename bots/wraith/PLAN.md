@@ -13,8 +13,8 @@ Wraith plays `Ss`, like Magpie, and starts from Magpie's code. Magpie is the bot
 - **Cloaks are nearly free for `Ss`.** Every ship starts at 300 cloak points (75%). Points are added per
   design and are not divided by hull mass, so one part does as much for a battleship as for a scout.
   This matches the original Stars!.
-- **Do not put Transport Cloaks on armed ships.** Our engine allows it, but in the original game they work
-  only on unarmed ships, so this may be fixed. Use Stealth, Super-Stealth and Ultra-Stealth Cloaks.
+- **Transport Cloaks do nothing on armed ships**, as in the original game.
+  Use Stealth, Super-Stealth and Ultra-Stealth Cloaks.
 - **Only `Is` can counter it.** Tachyon Detectors need that race.
 - **House AIs react only to fleets they can see.** That covers scrambles, emergency designs and alarms.
 - **Orbit is not hidden.** An enemy planet always sees fleets orbiting it. Stealth buys a surprise
@@ -120,8 +120,8 @@ Wraith is accepted when, on held-out seeds:
 
 ## Risks
 
-- **Cloak rules may change.** Fixes to Transport Cloaks, Tachyon Detectors, fleet scanners or minefield
-  detection would move every score here. Settle them before step 2, then measure Magpie again.
+- **The scores above are from the old rules.** Transport Cloaks, Tachyon Detectors, fleet scanners and
+  minefield detection now follow the original game. Measure Magpie again before step 2.
 - **The house AI is changing.** `claude/house-ladder` rebuilds Expert, which Wraith builds on, and moves
   `rhythm`. Build on `main`, then merge and rerun step 6 once that lands. More forts in the house AI would
   hurt Magpie and suit Wraith's raiders.

@@ -1,13 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use rand::{Rng, SeedableRng};
+use rand_chacha::ChaCha8Rng;
+
 use crate::rules::{
-    ar_intrinsic_scanner_ranges, best_terraformed_env, cloak_pct_from_points,
-    compute_design_stats_for_race, planet_habitability, planet_max_pop,
+    ar_intrinsic_scanner_ranges, best_terraformed_env, cloak_pct_after_tachyons,
+    cloak_pct_from_points, compute_design_stats_for_race, planet_habitability, planet_max_pop,
     planet_scanner_ranges_for_race, same_team,
 };
 use crate::spatial::SpatialGrid;
 use crate::state::{
-    DesignId, Empire, EmpireId, Fleet, FleetId, Lrt, Minefield, PlanetId, PlanetIntel,
+    DesignId, Empire, EmpireId, Fleet, FleetId, Lrt, Minefield, MinefieldId, PlanetId, PlanetIntel,
     PlanetReportView, PlayerView, Prt, ScannedFleet, ShipDesign, UniverseState,
     WormholeEndpointView, WormholeSide,
 };
@@ -20,7 +23,8 @@ pub struct ScannerSource {
     pub pen_range: f32,
     pub tachyon_count: u32,
     pub can_orbit_scan: bool,
-    pub from_minefield: bool,
+    /// Set when this is a Space Demolition minefield, which sees only fleets inside it.
+    pub minefield_id: Option<MinefieldId>,
 }
 
 fn coord_key(x: f32, y: f32) -> (i32, i32) {
@@ -135,14 +139,16 @@ fn single_empire_scanners(universe: &UniverseState, empire_id: EmpireId) -> Vec<
                 pen_range: pen4.powf(0.25) as f32,
                 tachyon_count: tach,
                 can_orbit_scan: true,
-                from_minefield: false,
+                minefield_id: None,
             });
         }
     }
     for f in universe.fleets.values() {
         if f.owner == empire_id && f.total_ships() > 0 {
-            let mut norm4 = 0.0f64;
-            let mut pen4 = 0.0f64;
+            // Classic Stars!: a fleet scans as well as its best scanning design and its best detector
+            // design. More ships of a kind add nothing.
+            let mut nr = 0.0f32;
+            let mut pr = 0.0f32;
             let mut tach = 0u32;
             let mut can_orbit = false;
             for (&did, &cnt) in &f.ships {
@@ -159,17 +165,11 @@ fn single_empire_scanners(universe: &UniverseState, empire_id: EmpireId) -> Vec<
                     } else {
                         st.scanner_range
                     };
-                    if f_norm > 0.0 {
-                        norm4 += (f_norm as f64).powi(4) * cnt as f64;
-                    }
-                    if st.pen_scanner_range > 0.0 {
-                        pen4 += (st.pen_scanner_range as f64).powi(4) * cnt as f64;
-                    }
-                    tach += st.tachyon_detectors * cnt;
+                    nr = nr.max(f_norm);
+                    pr = pr.max(st.pen_scanner_range);
+                    tach = tach.max(st.tachyon_detectors);
                 }
             }
-            let nr = norm4.powf(0.25) as f32;
-            let pr = pen4.powf(0.25) as f32;
             if can_orbit || nr > 0.0 || pr > 0.0 || tach > 0 {
                 scanners.push(ScannerSource {
                     x: f.x,
@@ -178,7 +178,7 @@ fn single_empire_scanners(universe: &UniverseState, empire_id: EmpireId) -> Vec<
                     pen_range: pr,
                     tachyon_count: tach,
                     can_orbit_scan: can_orbit,
-                    from_minefield: false,
+                    minefield_id: None,
                 });
             }
         }
@@ -193,7 +193,7 @@ fn single_empire_scanners(universe: &UniverseState, empire_id: EmpireId) -> Vec<
                     pen_range: 0.0,
                     tachyon_count: 0,
                     can_orbit_scan: false,
-                    from_minefield: true,
+                    minefield_id: Some(mf.id),
                 });
             }
         }
@@ -209,7 +209,7 @@ fn single_empire_scanners(universe: &UniverseState, empire_id: EmpireId) -> Vec<
                     pen_range: r,
                     tachyon_count: 0,
                     can_orbit_scan: false,
-                    from_minefield: false,
+                    minefield_id: None,
                 });
             }
         }
@@ -224,16 +224,23 @@ struct ScannerIndex {
     max_pen: f32,
     planet_coords: HashSet<(i32, i32)>,
     own_fleet_grid: SpatialGrid<()>,
+    /// Year whose minefield detection rolls apply: the year the empire next gives orders in.
+    contact_year: u32,
 }
 
 impl ScannerIndex {
-    fn new(universe: &UniverseState, empire_id: EmpireId, scanners: &[ScannerSource]) -> Self {
+    fn new(
+        universe: &UniverseState,
+        empire_id: EmpireId,
+        scanners: &[ScannerSource],
+        contact_year: u32,
+    ) -> Self {
         let mut grid = SpatialGrid::with_capacity(120.0, scanners.len());
         let mut minefield_scanners = Vec::new();
         let mut max_reach = 1.5f32;
         let mut max_pen = 1.5f32;
         for &src in scanners {
-            if src.from_minefield {
+            if src.minefield_id.is_some() {
                 minefield_scanners.push(src);
             } else {
                 max_reach = max_reach.max(src.normal_range).max(src.pen_range);
@@ -259,6 +266,7 @@ impl ScannerIndex {
             max_pen,
             planet_coords,
             own_fleet_grid,
+            contact_year,
         }
     }
 }
@@ -294,7 +302,7 @@ fn is_fleet_visible_with(
         if src.can_orbit_scan && coord_key(src.x, src.y) == f_key {
             return true;
         }
-        let eff_cloak = cloak_pct * 0.95_f32.powf((src.tachyon_count as f32).sqrt());
+        let eff_cloak = cloak_pct_after_tachyons(cloak_pct, src.tachyon_count);
         let factor = (1.0 - eff_cloak / 100.0).max(0.0);
         let dist2 = (f.x - src.x).powi(2) + (f.y - src.y).powi(2);
         let eff_pen = src.pen_range * factor;
@@ -312,22 +320,41 @@ fn is_fleet_visible_with(
         return true;
     }
 
-    if !in_orbit && !idx.minefield_scanners.is_empty() {
-        let factor = (1.0 - cloak_pct / 100.0).max(0.0);
-        return idx.minefield_scanners.iter().any(|src| {
-            let eff_norm = src.normal_range * factor;
-            eff_norm > 0.0 && (f.x - src.x).powi(2) + (f.y - src.y).powi(2) <= eff_norm * eff_norm
-        });
-    }
-    false
+    // Classic Stars!: a Space Demolition minefield notices a fleet anywhere inside it with a chance of
+    // 100% minus the fleet's cloak, once a year.
+    !in_orbit
+        && idx.minefield_scanners.iter().any(|src| {
+            let Some(mid) = src.minefield_id else {
+                return false;
+            };
+            (f.x - src.x).powi(2) + (f.y - src.y).powi(2) <= src.normal_range * src.normal_range
+                && minefield_contact_roll(universe.seed, idx.contact_year, mid, f.id) >= cloak_pct
+        })
+}
+
+/// A roll in `0.0..100.0`, fixed for a minefield, fleet and year, so every look within the year agrees.
+fn minefield_contact_roll(seed: u64, year: u32, mid: MinefieldId, fid: FleetId) -> f32 {
+    let mut rng = ChaCha8Rng::seed_from_u64(
+        seed ^ 0x5D3E_F1E1_D5CA_4000 ^ ((year as u64) << 48) ^ ((mid as u64) << 24) ^ fid as u64,
+    );
+    rng.gen_range(0.0..100.0)
 }
 
 pub fn visible_fleet_ids_for_empire(
     universe: &UniverseState,
     empire_id: EmpireId,
 ) -> BTreeSet<FleetId> {
+    visible_fleet_ids_in_year(universe, empire_id, universe.year)
+}
+
+/// The fleets `empire_id` sees with the minefield detection rolls of `contact_year`.
+pub(crate) fn visible_fleet_ids_in_year(
+    universe: &UniverseState,
+    empire_id: EmpireId,
+    contact_year: u32,
+) -> BTreeSet<FleetId> {
     let scanners = empire_scanners(universe, empire_id);
-    let idx = ScannerIndex::new(universe, empire_id, &scanners);
+    let idx = ScannerIndex::new(universe, empire_id, &scanners, contact_year);
     universe
         .fleets
         .values()
@@ -345,14 +372,19 @@ pub fn fleet_visible_to_empire(
         return false;
     };
     let scanners = empire_scanners(universe, empire_id);
-    let idx = ScannerIndex::new(universe, empire_id, &scanners);
+    let idx = ScannerIndex::new(universe, empire_id, &scanners, universe.year);
     is_fleet_visible_with(universe, empire_id, &idx, f)
 }
 
 pub fn refresh_all_intel(universe: &mut UniverseState) {
+    refresh_all_intel_in_year(universe, universe.year);
+}
+
+/// `refresh_all_intel` with the minefield detection rolls of `contact_year`.
+pub(crate) fn refresh_all_intel_in_year(universe: &mut UniverseState, contact_year: u32) {
     let empire_ids: Vec<EmpireId> = universe.empires.keys().copied().collect();
     for emp_id in empire_ids {
-        refresh_intel_for_empire(universe, emp_id);
+        refresh_intel_in_year(universe, emp_id, contact_year);
     }
 }
 
@@ -425,12 +457,16 @@ fn is_planet_gate_scanned(
 }
 
 pub fn refresh_intel_for_empire(universe: &mut UniverseState, empire_id: EmpireId) {
+    refresh_intel_in_year(universe, empire_id, universe.year);
+}
+
+fn refresh_intel_in_year(universe: &mut UniverseState, empire_id: EmpireId, contact_year: u32) {
     let Some(emp_snapshot) = universe.empires.get(&empire_id).cloned() else {
         return;
     };
 
     let scanners = empire_scanners(universe, empire_id);
-    let idx = ScannerIndex::new(universe, empire_id, &scanners);
+    let idx = ScannerIndex::new(universe, empire_id, &scanners, contact_year);
     let year = universe.year;
     let mut new_intel = emp_snapshot.planet_intel.clone();
     let mut new_seen_designs = emp_snapshot.seen_designs.clone();
@@ -472,7 +508,7 @@ pub fn refresh_intel_for_empire(universe: &mut UniverseState, empire_id: EmpireI
                         if s.pen_range <= 0.0 {
                             return false;
                         }
-                        let eff_cloak = sb_cloak * 0.95_f32.powf((s.tachyon_count as f32).sqrt());
+                        let eff_cloak = cloak_pct_after_tachyons(sb_cloak, s.tachyon_count);
                         let factor = (1.0 - eff_cloak / 100.0).max(0.0);
                         let eff_pen = s.pen_range * factor;
                         eff_pen > 0.0
@@ -578,7 +614,7 @@ fn is_minefield_visible(
         return true;
     }
     let scan_hit = idx.grid.any_within(mf.x, mf.y, idx.max_reach, |_, _, src| {
-        if src.from_minefield {
+        if src.minefield_id.is_some() {
             return false;
         }
         let dist2 = (mf.x - src.x).powi(2) + (mf.y - src.y).powi(2);
@@ -602,7 +638,7 @@ pub fn build_player_view(universe: &UniverseState, empire_id: EmpireId) -> Optio
     let empire = universe.empires.get(&empire_id)?.clone();
 
     let scanners = empire_scanners(universe, empire_id);
-    let idx = ScannerIndex::new(universe, empire_id, &scanners);
+    let idx = ScannerIndex::new(universe, empire_id, &scanners, universe.year);
     let it_own_gates = it_own_gates_for(universe, empire_id);
     let team_planet_ids: HashSet<PlanetId> = universe
         .planets
@@ -745,18 +781,12 @@ pub fn build_player_view(universe: &UniverseState, empire_id: EmpireId) -> Optio
                     || idx
                         .grid
                         .any_within(pkt.x, pkt.y, idx.max_reach, |_, _, src| {
-                            if src.from_minefield {
+                            if src.minefield_id.is_some() {
                                 return false;
                             }
-                            let is_ss_cloaked = universe
-                                .empires
-                                .get(&pkt.owner)
-                                .is_some_and(|e| e.race.prt == Prt::Ss)
-                                && pkt.warp <= pkt.safe_warp;
-                            let factor = if is_ss_cloaked { 0.25 } else { 1.0 };
                             let d2 = (pkt.x - src.x).powi(2) + (pkt.y - src.y).powi(2);
-                            let nr = src.normal_range * factor;
-                            let pr = src.pen_range * factor;
+                            let nr = src.normal_range;
+                            let pr = src.pen_range;
                             (nr > 0.0 && d2 <= nr * nr) || (pr > 0.0 && d2 <= pr * pr)
                         }))
         })
@@ -783,7 +813,7 @@ pub fn build_player_view(universe: &UniverseState, empire_id: EmpireId) -> Optio
             s.minerals.total() > 0
                 && (colocated_coords.contains(&coord_key(s.x, s.y))
                     || idx.grid.any_within(s.x, s.y, idx.max_reach, |_, _, src| {
-                        if src.from_minefield {
+                        if src.minefield_id.is_some() {
                             return false;
                         }
                         let d2 = (s.x - src.x).powi(2) + (s.y - src.y).powi(2);
@@ -803,7 +833,7 @@ pub fn build_player_view(universe: &UniverseState, empire_id: EmpireId) -> Optio
     let point_in_scan = |x: f32, y: f32| -> bool {
         colocated_coords.contains(&coord_key(x, y))
             || idx.grid.any_within(x, y, idx.max_reach, |_, _, src| {
-                if src.from_minefield {
+                if src.minefield_id.is_some() {
                     return false;
                 }
                 let d2 = (x - src.x).powi(2) + (y - src.y).powi(2);
@@ -1437,6 +1467,145 @@ mod tests {
             .scanned_fleets
             .iter()
             .any(|sf| sf.id == 900));
+    }
+
+    /// One fleet of `count` scouts carrying `component`, for `owner`, at `(x, y)`.
+    fn put_scouts(
+        g: &mut UniverseState,
+        id: FleetId,
+        owner: EmpireId,
+        (x, y): (f32, f32),
+        count: u32,
+        component: Option<crate::state::ComponentId>,
+    ) {
+        use crate::state::{ComponentId, HullId, SlotAssignment};
+        let slot = |slot_index, component| SlotAssignment {
+            slot_index,
+            component,
+            count: 1,
+        };
+        let mut slots = vec![
+            slot(0, ComponentId::QuickJump5),
+            slot(1, ComponentId::RhinoScanner),
+        ];
+        slots.extend(component.map(|c| slot(2, c)));
+        let d = crate::rules::add_design_to_empire(
+            g,
+            owner,
+            ShipDesign {
+                id: 0,
+                name: format!("S{id}"),
+                hull: HullId::Scout,
+                slots,
+            },
+        )
+        .unwrap();
+        g.fleets.insert(
+            id,
+            Fleet {
+                id,
+                name: "Scouts".into(),
+                owner,
+                x,
+                y,
+                ships: [(d.id, count)].into_iter().collect(),
+                armor_damage: Default::default(),
+                cargo_colonists: 0,
+                cargo_minerals: crate::state::Minerals::zero(),
+                fuel: 50,
+                repeat_orders: false,
+                battle_plan: Default::default(),
+                waypoints: vec![],
+            },
+        );
+    }
+
+    #[test]
+    fn many_scanning_ships_see_no_better_than_one() {
+        let mut g = generate_galaxy(21, 24, 2);
+        let e1 = g.empires.get_mut(&1).unwrap();
+        e1.tech = crate::state::TechLevels::new(10, 10, 10, 10, 16, 10);
+        e1.race.prt = Prt::Is;
+        let tachyon = Some(crate::state::ComponentId::TachyonDetector);
+        put_scouts(&mut g, 900, 1, (1.0, 1.0), 1, tachyon);
+        put_scouts(&mut g, 901, 1, (2.0, 2.0), 16, tachyon);
+        let at = |x: f32| {
+            let s = empire_scanners(&g, 1);
+            *s.iter().find(|s| s.x == x && s.y == x).unwrap()
+        };
+        let (one, many) = (at(1.0), at(2.0));
+        assert!(one.normal_range > 0.0);
+        assert_eq!(one.normal_range, many.normal_range);
+        assert_eq!((one.tachyon_count, many.tachyon_count), (1, 1));
+    }
+
+    #[test]
+    fn space_demolition_minefield_sees_cloaked_fleets_by_chance() {
+        let mut g = generate_galaxy(21, 24, 2);
+        g.empires.get_mut(&1).unwrap().race.prt = Prt::Sd;
+        g.empires.get_mut(&2).unwrap().race.prt = Prt::Joat;
+        // Nothing but the minefield can see, and every fleet sits near its edge.
+        g.planets.retain(|p| p.owner != Some(1));
+        g.fleets.clear();
+        g.minefields.insert(
+            1,
+            Minefield {
+                id: 1,
+                owner: 1,
+                x: -500.0,
+                y: -500.0,
+                mine_type: crate::state::MineType::Standard,
+                mines: 10_000,
+            },
+        );
+        for id in 1000..1400 {
+            put_scouts(&mut g, id, 2, (-405.0, -500.0), 1, None);
+            g.empires.get_mut(&2).unwrap().designs.truncate(1);
+            let did = g.empires[&2].designs[0].id;
+            g.fleets.get_mut(&id).unwrap().ships = [(did, 1)].into_iter().collect();
+        }
+        assert_eq!(visible_fleet_ids_for_empire(&g, 1).len(), 400);
+
+        g.empires.get_mut(&2).unwrap().race.prt = Prt::Ss; // 75% cloak
+        let seen = visible_fleet_ids_for_empire(&g, 1);
+        assert!((70..130).contains(&seen.len()), "{} of 400", seen.len());
+        assert_eq!(seen, visible_fleet_ids_for_empire(&g, 1));
+        g.year += 1;
+        assert_ne!(seen, visible_fleet_ids_for_empire(&g, 1));
+
+        for f in g.fleets.values_mut() {
+            f.x = -399.0; // Just outside.
+        }
+        assert!(visible_fleet_ids_for_empire(&g, 1).is_empty());
+    }
+
+    #[test]
+    fn super_stealth_packets_are_not_cloaked() {
+        let mut g = generate_galaxy(21, 24, 2);
+        g.empires.get_mut(&1).unwrap().race.prt = Prt::Joat;
+        g.empires.get_mut(&2).unwrap().race.prt = Prt::Ss;
+        let home = g.planets.iter().find(|p| p.owner == Some(1)).unwrap();
+        let (hx, hy) = (home.x, home.y);
+        let range = empire_scanners(&g, 1)
+            .iter()
+            .find(|s| s.x == hx && s.y == hy)
+            .unwrap()
+            .normal_range;
+        let dest = g.planets.iter().find(|p| p.owner == Some(2)).unwrap().id;
+        g.packets.insert(
+            1,
+            crate::state::MineralPacket {
+                id: 1,
+                owner: 2,
+                x: hx + range * 0.9,
+                y: hy,
+                dest_planet_id: dest,
+                warp: 5,
+                safe_warp: 5,
+                minerals: crate::state::Minerals::new(100, 0, 0),
+            },
+        );
+        assert_eq!(build_player_view(&g, 1).unwrap().visible_packets.len(), 1);
     }
 
     #[test]
