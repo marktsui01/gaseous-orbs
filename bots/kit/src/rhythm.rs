@@ -4,13 +4,12 @@
 //! year. Here each year has an allowance of actions. Work is ranked, and what does not fit is dropped.
 //! Expert plans afresh every year, so anything dropped that still matters comes back by itself.
 
-use crate::layers::is_layer_hull;
-use bot_kit::sim_core::rules::compute_design_stats_for_race;
-use bot_kit::sim_core::state::{
-    BuildQueueItem, DesignId, EmpireOrders, Fleet, FleetId, FleetOp, MinefieldId, Planet, PlanetId,
-    PlayerView, QueueItemKind, ShipDesign, Waypoint, WaypointTask,
+use crate::Turn;
+use sim_core::rules::compute_design_stats_for_race;
+use sim_core::state::{
+    BuildQueueItem, DesignId, EmpireOrders, Fleet, FleetId, FleetOp, HullId, MinefieldId, Planet,
+    PlanetId, PlayerView, QueueItemKind, ShipDesign, Waypoint, WaypointTask,
 };
-use bot_kit::Turn;
 use std::collections::{BTreeMap, BTreeSet};
 
 const BUSY_EVERY: u32 = 5;
@@ -154,7 +153,9 @@ fn jobs(turn: &Turn, wanted: &EmpireOrders) -> Vec<(Rank, (Kind, i64), usize, Jo
         let s = compute_design_stats_for_race(d, &view.empire.tech, &view.empire.race);
         s.is_armed() || s.bomb_power + s.bomb_smart_pop > 0
     });
-    let layers = designs_where(view, |d| is_layer_hull(d.hull));
+    let layers = designs_where(view, |d| {
+        matches!(d.hull, HullId::MiniMineLayer | HullId::SuperMineLayer)
+    });
     for f in &view.owned_fleets {
         let mine = ops.remove(&f.id).unwrap_or_default();
         let route = wanted

@@ -11,6 +11,8 @@ use sim_core::state::{AiDifficulty, EmpireId, EmpireOrders, FleetId, PlayerView,
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 
+pub mod rhythm;
+
 pub use sim_ai;
 pub use sim_core;
 

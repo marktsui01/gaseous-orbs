@@ -5,8 +5,9 @@ mod raid;
 mod thief;
 
 use bot_kit::sim_core::state::{EmpireOrders, PlayerView, QueueItemKind};
-use bot_kit::Turn;
+use bot_kit::{rhythm, Turn};
 use raid::Memory;
+use std::collections::BTreeMap;
 
 pub fn plan(turn: &Turn, state: Option<&str>) -> (EmpireOrders, Option<String>) {
     let mut memory: Memory = bot_kit::load(state);
@@ -17,6 +18,7 @@ pub fn plan(turn: &Turn, state: Option<&str>) -> (EmpireOrders, Option<String>) 
     };
     let mut orders = bot_kit::expert_orders(&expert_turn);
     raid::plan(view, &mut memory, &mut orders);
+    let orders = rhythm::pace(turn, orders, &BTreeMap::new());
     (orders, bot_kit::save(&memory))
 }
 

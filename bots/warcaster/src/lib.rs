@@ -6,8 +6,9 @@ mod fleets;
 mod forecast;
 
 use bot_kit::sim_core::state::EmpireOrders;
-use bot_kit::Turn;
+use bot_kit::{rhythm, Turn};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Forecast budget per turn, in the units of `Forecaster::charge`. It bounds the bot's fuel.
 const FORECAST_BUDGET: u32 = 14_000;
@@ -23,6 +24,7 @@ pub fn plan(turn: &Turn, state: Option<&str>) -> (EmpireOrders, Option<String>) 
     let forecaster = forecast::Forecaster::new(&turn.view.empire, FORECAST_BUDGET);
     designs::improve(&turn.view, &mut orders, &mut memory.workshop, &forecaster);
     fleets::review(&turn.view, &mut orders, &forecaster);
+    let orders = rhythm::pace(turn, orders, &BTreeMap::new());
     (orders, bot_kit::save(&memory))
 }
 

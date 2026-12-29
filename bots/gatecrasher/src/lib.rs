@@ -6,9 +6,9 @@ mod network;
 mod strike;
 
 use bot_kit::sim_core::state::{EmpireOrders, FleetId, FleetOp, Minefield, PlayerView};
-use bot_kit::{is_enemy, Turn};
+use bot_kit::{is_enemy, rhythm, Turn};
 use network::Network;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub fn plan(turn: &Turn, _state: Option<&str>) -> (EmpireOrders, Option<String>) {
     let view = &turn.view;
@@ -21,7 +21,7 @@ pub fn plan(turn: &Turn, _state: Option<&str>) -> (EmpireOrders, Option<String>)
     let network = Network::new(view);
     strike::command(view, &network, &mut orders);
     route_fleets(view, &network, &mut orders);
-    (orders, None)
+    (rhythm::pace(turn, orders, &BTreeMap::new()), None)
 }
 
 /// Sends every fleet, including those already under way, through the gates where that is quicker.
