@@ -269,6 +269,7 @@ async function main() {
         "--headless",
         "--no-sandbox",
         "--disable-gpu",
+        "--enable-unsafe-swiftshader",
         "--disable-dev-shm-usage",
         `--remote-debugging-port=${cdpPort}`,
         "--window-size=1440,900",
@@ -1090,6 +1091,26 @@ async function main() {
     })()`);
     assert(ctrlRSafe, "Ctrl+R while VCR is open must not toggle Rng overlay");
     await cdp.click('#vcr-roster [data-roster-sid]:last-child', "Select last stack in VCR roster");
+
+    // The same battle in 3D: it opens over the game, keeps the keyboard to itself and closes back to the 10x10 view.
+    const key3d = async (key, code) => {
+      for (const type of ["keyDown", "keyUp"]) await cdp.send("Input.dispatchKeyEvent", { type, key, code, windowsVirtualKeyCode: { Space: 32, Escape: 27, Enter: 13 }[code], text: type === "keyDown" ? { Space: " ", Enter: "\r" }[code] : undefined });
+    };
+    const in3d = (id) => `document.querySelector("dialog.battle3d-dialog")?.firstElementChild.shadowRoot?.getElementById("${id}")`;
+    await cdp.eval(`history.replaceState(null, "", location.pathname + "?q=low")`);
+    // Pressed for real: a scripted click would not let the browser start sound.
+    await cdp.eval(`document.getElementById("vcr-3d").focus()`);
+    await key3d("Enter", "Enter");
+    await cdp.waitFor(`${in3d("loading")}?.classList.contains("done") && ${in3d("btn-play")}.textContent === "Pause"`, "Battle plays in 3D inside the game", 30000);
+    const sides3d = await cdp.eval(`[...${in3d("forces")}.querySelectorAll(".who")].map((el) => el.textContent)`);
+    assert(sides3d.length === 2 && sides3d.some((name) => !/^Empire \d+$/.test(name)), `Expected the player's name in the 3D viewer, got ${sides3d}`);
+    await cdp.waitFor(`${in3d("btn-sound")}.getAttribute("aria-pressed") === "true"`, "Sound starts with the key press that opened the 3D viewer");
+    await key3d(" ", "Space");
+    await cdp.waitFor(`${in3d("btn-play")}.textContent === "Play"`, "Space pauses the 3D battle");
+    assert.equal(await cdp.eval(`document.getElementById("hud-year").textContent + document.getElementById("vcr-play").textContent.includes("Pause")`), "2436false", "Space in the 3D viewer reached the game");
+    await key3d("Escape", "Escape");
+    await cdp.waitFor(`!document.querySelector("dialog.battle3d-dialog") && !document.getElementById("modal-vcr").classList.contains("hidden")`, "Escape closes 3D and returns to the 10x10 viewer");
+    await cdp.eval(`history.replaceState(null, "", location.pathname)`);
     await cdp.click('[data-close="modal-vcr"]', "Close VCR modal");
 
     // 7a. Verify battle log entries offer both Go to Location and Open VCR
@@ -2143,12 +2164,35 @@ async function main() {
     await cdp.click("#btn-lobby-delete", "Confirm Delete Setup");
     await cdp.waitFor(`document.getElementById("modal-lobby").classList.contains("hidden") && (document.getElementById("toast-container").textContent || "").includes("Deleted lobby")`, "Throwaway setup deleted");
 
-    // 8. Enforce zero runtime console errors & uncaught page exceptions
+    // 8. 3D battle viewer: every sample loads and plays, whichever one was showing before
+    await cdp.send("Page.navigate", { url: `${baseUrl}/battle3d.html?q=low` });
+    const battleReady = (i) =>
+      `window.battle3d?.state.index === ${i} && battle3d.state.t > 0 && battle3d.$("loading").classList.contains("done")`;
+    await cdp.waitFor(battleReady(0), "3D viewer plays the first battle", 30000);
+    const battleCount = await cdp.eval(`battle3d.state.battles.length`);
+    for (const i of [...Array(battleCount).keys()].reverse()) {
+      await cdp.eval(`(() => { const s = battle3d.$("battle-select"); s.value = "${i}"; s.dispatchEvent(new Event("change")); })()`);
+      await cdp.waitFor(battleReady(i), `3D battle ${i + 1} plays after switching`, 30000);
+    }
+    // Sound waits for the first key press or click, then its button turns it off and on.
+    const sound = () => cdp.eval(`[battle3d.audio.ctx?.state ?? "none", battle3d.audio.on, battle3d.$("btn-sound").getAttribute("aria-pressed")].join()`);
+    assert.equal(await sound(), "none,false,false", "3D viewer is silent before the first click");
+    const press = async () => {
+      for (const type of ["keyDown", "keyUp"]) await cdp.send("Input.dispatchKeyEvent", { type, key: "s", code: "KeyS", windowsVirtualKeyCode: 83, text: type === "keyDown" ? "s" : undefined });
+    };
+    await press();
+    await cdp.waitFor(`battle3d.audio.ctx?.state === "running" && battle3d.audio.on`, "3D viewer sound starts on a key press", 5000);
+    assert.equal(await sound(), "running,true,true", "Sound button shows sound is on");
+    await new Promise((r) => setTimeout(r, 450));
+    await press();
+    assert.equal(await sound(), "running,false,false", "S turns the sound off again");
+
+    // 9. Enforce zero runtime console errors & uncaught page exceptions
     assert.deepEqual(cdp.consoleErrors, [], `Browser console errors: ${cdp.consoleErrors.join(" | ")}`);
     assert.deepEqual(cdp.pageExceptions, [], `Uncaught page exceptions: ${cdp.pageExceptions.join(" | ")}`);
 
     console.log(
-      `UI BROWSER PASS: 8 flows verified in headless Chromium (0 console errors, 0 exceptions${screenshotDir ? `, screenshots -> ${screenshotDir}` : ""})`
+      `UI BROWSER PASS: 9 flows verified in headless Chromium (0 console errors, 0 exceptions${screenshotDir ? `, screenshots -> ${screenshotDir}` : ""})`
     );
   } catch (err) {
     if (cdp) {

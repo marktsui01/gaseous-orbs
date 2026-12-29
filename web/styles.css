@@ -2108,6 +2108,27 @@ input[type="radio"] {
   border-color: rgba(212, 112, 112, 0.35);
 }
 
+.battle3d-dialog {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: #04060b;
+  color: #a3b1c4;
+}
+
+/* The loading message, until the viewer covers it. */
+.battle3d-dialog > div {
+  display: grid;
+  place-items: center;
+  height: 100%;
+}
+
 .vcr-top-bar {
   flex-wrap: wrap;
   gap: 8px;
