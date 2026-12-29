@@ -1,0 +1,13 @@
+[package]
+name = "bot_kit"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rand_chacha = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sim_ai = { workspace = true }
+sim_core = { workspace = true }
