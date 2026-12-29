@@ -7,6 +7,7 @@ spots. `PROPOSALS.md` has the original plan and the bar they were measured again
 | :--- | :--- |
 | `warcaster`, `verdant`, `magpie`, `gatecrasher`, `locust`, `tripwire` | The bots. All the logic is in `src/lib.rs` (`plan`) and its modules. |
 | `kit` | Shared code: the turn loop, saved memory, plain Expert orders, enemy sightings, knobs. |
+| `house_expert`, `legacy` | The house Expert as a bot for any race, and the list of frozen versions of it. |
 | `lab` | Plays bots natively, many games at once, and compares them with plain Expert. |
 
 This is a separate Cargo workspace, so the main workspace and its CI do not build it. Run everything
@@ -37,3 +38,23 @@ Only one lab run happens at a time on a machine. Others wait their turn.
 
 This builds the WASM file, validates it, and plays full games under the arena's limits. It fails on any
 fault and prints peak fuel. It plays at most 8 pairs, one per house AI, so use `lab` to measure strength.
+
+## Play against a frozen house AI
+
+`legacy/manifest.json` lists house AIs frozen at a milestone. They never change, so they are a fixed
+yardstick while `crates/sim_ai` improves. They play inside the arena sandbox.
+
+```bash
+./legacy.sh get
+cargo run --profile lab -p lab -- score expert-2026-12:wm
+cargo run --profile lab -p lab -- duel magpie expert-2026-12:wm
+```
+
+`score` compares the frozen version with today's Expert, so `GAIN` is how much better the old one is.
+It is 0 until the house AI changes.
+
+- The WASM files are not in git. `legacy.sh get` rebuilds them from their listed commit and checks the
+  hash, so do not rewrite history that holds one of those commits.
+- `./legacy.sh freeze <id>` freezes the current Expert. Do it just before a big change to the house AI.
+- A frozen AI also has the rules it was built with. If a rule change makes one fault, take it off the
+  list.

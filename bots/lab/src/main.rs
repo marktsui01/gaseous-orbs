@@ -3,8 +3,9 @@
 
 use arena_core::{
     compute_house_ai_orders, evaluate_arena_game_over, mirrored_pair_score, normalized_margin,
-    prt_code, spawn_arena_universe, tier_pair_specs, validate_bot_state, validate_orders_strings,
-    ArenaScorePoint, GameResultSummary, GauntletPairSpec, GauntletTier, SeatSpawnSpec,
+    parse_stock_prt, prt_code, spawn_arena_universe, tier_pair_specs, validate_bot_state,
+    validate_orders_strings, ArenaScorePoint, GameResultSummary, GauntletPairSpec, GauntletTier,
+    SeatSpawnSpec,
 };
 use bot_kit::{PlanFn, Turn};
 use sim_core::galaxy::UniverseSize;
@@ -18,6 +19,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+mod legacy;
+use legacy::Frozen;
+
 const TUNING_SEEDS: u64 = 1_000_000;
 const FINAL_SEEDS: u64 = 9_000_000;
 const MAX_TURNS: u32 = 500;
@@ -27,39 +31,46 @@ const CHECKPOINTS: [u32; 4] = [30, 60, 100, 150];
 struct Bot {
     name: &'static str,
     prt: Prt,
-    plan: PlanFn,
+    brain: Brain,
+}
+
+#[derive(Clone, Copy)]
+enum Brain {
+    Native(PlanFn),
+    /// Loaded once and kept for the whole run.
+    Frozen(&'static Frozen),
 }
 
 const BOTS: [Bot; 6] = [
     Bot {
         name: "warcaster",
         prt: Prt::Wm,
-        plan: warcaster::plan,
+        brain: Brain::Native(warcaster::plan),
     },
     Bot {
         name: "verdant",
         prt: Prt::Ca,
-        plan: verdant::plan,
+        brain: Brain::Native(verdant::plan),
     },
     Bot {
         name: "magpie",
         prt: Prt::Ss,
-        plan: magpie::plan,
+        brain: Brain::Native(magpie::plan),
     },
     Bot {
         name: "gatecrasher",
         prt: Prt::It,
-        plan: gatecrasher::plan,
+        brain: Brain::Native(gatecrasher::plan),
     },
     Bot {
         name: "locust",
         prt: Prt::He,
-        plan: locust::plan,
+        brain: Brain::Native(locust::plan),
     },
     Bot {
         name: "tripwire",
         prt: Prt::Sd,
-        plan: tripwire::plan,
+        brain: Brain::Native(tripwire::plan),
     },
 ];
 
@@ -98,8 +109,11 @@ struct Game {
 /// Asks a bot for its turn. A panic or a rule break counts as a fault with no orders, as it would in
 /// the arena.
 fn bot_orders(bot: Bot, turn: &Turn, state: &mut Option<String>) -> Result<EmpireOrders, String> {
-    let (orders, next) = catch_unwind(AssertUnwindSafe(|| (bot.plan)(turn, state.as_deref())))
-        .map_err(|_| "panic".to_string())?;
+    let (orders, next) = match bot.brain {
+        Brain::Native(plan) => catch_unwind(AssertUnwindSafe(|| plan(turn, state.as_deref())))
+            .map_err(|_| "panic".to_string())?,
+        Brain::Frozen(f) => f.plan(turn, state.as_deref())?,
+    };
     validate_orders_strings(&orders).map_err(|e| format!("{e:?}"))?;
     validate_bot_state(&next)?;
     *state = next;
@@ -520,10 +534,34 @@ fn bot_pairings(opponents: &[Bot], reps: u64, base: u64) -> Vec<Pairing> {
         .collect()
 }
 
+/// One of our bots by name, or a house Expert as `<id>:<race>`.
+fn find_bot(name: &str) -> Result<Bot, String> {
+    let Some((id, race)) = name.split_once(':') else {
+        return BOTS
+            .iter()
+            .find(|b| b.name == name)
+            .copied()
+            .ok_or_else(|| format!("unknown bot '{name}'"));
+    };
+    let prt = parse_stock_prt(race).ok_or_else(|| format!("unknown race '{race}'"))?;
+    let brain = if id == "expert" {
+        Brain::Native(bot_kit::plan_expert)
+    } else {
+        Brain::Frozen(Box::leak(Box::new(Frozen::load(id)?)))
+    };
+    Ok(Bot {
+        name: Box::leak(name.to_string().into_boxed_str()),
+        prt,
+        brain,
+    })
+}
+
 const USAGE: &str = "Usage:
   lab score <bot> [--suite platinum|gold|all] [--reps N]   bot and plain Expert on the same maps
   lab duel <bot> <bot> [--reps N]                          small and medium map per rep
   lab league [--reps N]                                    every bot against every other
+A <bot> can also be a house Expert of any race: expert:wm for today's, or a frozen one from
+legacy/manifest.json, such as expert-2026-12:wm.
 Options: --final (seeds kept for the final check), --threads N, --no-expert";
 
 fn main() {
@@ -533,10 +571,10 @@ fn main() {
     let has = |k: &str| args.iter().any(|a| a == k);
     let bot = |i: usize| -> Bot {
         let name = args.get(i).map_or("", String::as_str);
-        *BOTS
-            .iter()
-            .find(|b| b.name == name)
-            .unwrap_or_else(|| panic!("unknown bot '{name}'\n{USAGE}"))
+        find_bot(name).unwrap_or_else(|e| {
+            eprintln!("{e}\n\n{USAGE}");
+            std::process::exit(1);
+        })
     };
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     let threads = num("--threads", cores);
@@ -563,7 +601,7 @@ fn main() {
                 who.push(Bot {
                     name: "expert",
                     prt: b.prt,
-                    plan: bot_kit::plan_expert,
+                    brain: Brain::Native(bot_kit::plan_expert),
                 });
             }
             let names: Vec<&str> = who.iter().map(|b| b.name).collect();
