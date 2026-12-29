@@ -109,6 +109,38 @@ Numbers compare the bot with plain Expert in the Platinum games above that were 
   mined-out worlds cannot supply. With its growth plan switched off, Verdant still scored 83% on its
   tuning maps.
 
+## All six at a human pace
+
+Everything above was played without a limit on actions. All six bots now have a yearly allowance
+(`kit/src/rhythm.rs`): 90 actions every fifth year and 15 in the years between, or 40 until year 120.
+An action is an order that changes something; rewriting a build queue counts as one.
+
+Held-out seeds on the newer maps, Platinum, 48 pairs. The house AIs had no limit. No faults.
+
+| Bot | No limit | Paced | Gain over Expert, paced | Mean actions, no limit | Mean, paced | Median, paced |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gatecrasher | 100.0% | 96.9% | +42.2 ± 5.2 | 48.2 | 27.5 | 15 |
+| Verdant | 100.0% | 94.8% | +40.1 ± 6.3 | 55.5 | 28.3 | 16 |
+| Magpie | 87.0% | 85.4% | +26.0 ± 5.5 | 38.8 | 24.8 | 15 |
+| Locust | 86.5% | 80.2% | +37.0 ± 5.3 | 53.7 | 27.9 | 15 |
+| Tripwire | 100.0% | 78.6% | +45.3 ± 5.6 | 70.1 | 25.8 | 15 |
+| Warcaster | 70.8% | 60.4% | +5.7 ± 4.6 | 35.6 | 21.3 | 15 |
+
+The league again, paced, on the newer maps, 24 pairs per matchup:
+
+| | Gatecrasher | Verdant | Magpie | Tripwire | Locust | Warcaster | Average |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gatecrasher | - | 58 | 88 | 66 | 88 | 98 | 79 |
+| Verdant | 42 | - | 65 | 91 | 92 | 64 | 70 |
+| Magpie | 12 | 35 | - | 48 | 75 | 98 | 54 |
+| Tripwire | 34 | 9 | 52 | - | 46 | 100 | 48 |
+| Locust | 12 | 8 | 25 | 54 | - | 56 | 31 |
+| Warcaster | 2 | 36 | 2 | 0 | 44 | - | 17 |
+
+Paced, only Gatecrasher and Verdant win a quarter of their pairs against every other bot, and
+Warcaster no longer clears 10 points over Expert. Allowances of 60, 10 and 25 cost the four strongest
+of the other bots 15 to 30 points each.
+
 ## Tripwire at a human pace
 
 Tripwire now has an allowance of actions: 90 every fifth year and 15 in the years between, or 40 until
@@ -123,5 +155,4 @@ grow back over three years instead of being refilled every year. Held-out seeds,
 | Plain Expert, no limit | 31.7 | 30 | 129 | 33.3% ± 5.4 |
 
 What did not work: longer build queues (yards full of warships stop building colony ships), leaving out
-mineral packets, and holding small warship groups back. The league above was played by the version
-without a limit.
+mineral packets, and holding small warship groups back.
