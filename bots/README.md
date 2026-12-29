@@ -54,8 +54,9 @@ cargo run --profile lab -p lab -- duel magpie expert-2026-12:wm
 It is 0 until the house AI changes, give or take a rare decision that WASM and native code settle
 differently (one turn in four Ar games when this was checked).
 
-- The WASM files are not in git. `legacy.sh get` rebuilds them from their listed commit and checks the
-  hash, so do not rewrite history that holds one of those commits.
-- `./legacy.sh freeze <id>` freezes the current Expert. Do it just before a big change to the house AI.
+- The WASM files are not in git. `legacy.sh get` downloads them from the GitHub release `legacy-<id>` and
+  checks the hash. If that fails, it rebuilds the file from its listed commit.
+- `./legacy.sh freeze <id>` freezes the current Expert. Do it just before a big change to the house AI,
+  then publish the file as a release on the commit it names.
 - A frozen AI also has the rules it was built with. If a rule change makes one fault, take it off the
   list.

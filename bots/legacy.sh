@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Frozen house AIs. The WASM files are not in git: legacy/manifest.json lists each one's source commit
-# and hash, and the pinned toolchain rebuilds the same bytes from them.
+# and hash. Each file is a GitHub release called legacy-<id>, tagged at that commit.
 #   ./legacy.sh freeze <id>   build the house Expert from the current commit and list it as <id>
-#   ./legacy.sh get [id]      rebuild a listed AI (default: all) and check its hash
+#   ./legacy.sh get [id]      download a listed AI (default: all), or rebuild it if that fails
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 manifest=legacy/manifest.json
+releases=https://github.com/marktsui01/gaseous-orbs/releases/download
 usage() { sed -n '2,5s/^# \{0,1\}//p' "$0" >&2; exit 1; }
 
 # A fixed path, because cargo mixes the path of the source into the build. It also stops two runs at once.
@@ -51,7 +52,7 @@ case "${1:-}" in
       "$manifest" >"$work/manifest.json"
     cp "$work/new.wasm" "legacy/$id.wasm"
     cp "$work/manifest.json" "$manifest"
-    echo "froze $id"
+    echo "froze $id. Commit the manifest, then publish legacy/$id.wasm as release legacy-$id on $commit"
     ;;
   get)
     list="$(jq -r --arg id "${2:-}" '.[] | select($id == "" or .id == $id) | "\(.id) \(.commit) \(.sha256)"' "$manifest")"
@@ -61,6 +62,13 @@ case "${1:-}" in
         echo "$id is already here"
         continue
       fi
+      if curl -fsSL -o "$work/$id.wasm" "$releases/legacy-$id/$id.wasm" &&
+        [[ "$(hash_of "$work/$id.wasm")" == "$sha" ]]; then
+        cp "$work/$id.wasm" "legacy/$id.wasm"
+        echo "downloaded $id"
+        continue
+      fi
+      echo "no good download of $id, rebuilding it from $commit" >&2
       build "$commit" "$work/$id.wasm"
       if [[ "$(hash_of "$work/$id.wasm")" != "$sha" ]]; then
         echo "$id: the rebuilt file does not match its hash" >&2
