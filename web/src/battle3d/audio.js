@@ -6,7 +6,7 @@
 import { clamp, hash } from "./timeline.js";
 
 const PER_VOLLEY = 5; // sounds a volley may make, however many shots it fires
-const MAX_VOICES = 26;
+const MAX_VOICES = 32;
 const VOLUME = 0.6;
 
 /** Every sound of the battle in time order: { t, kind, stack, gain, ... }. */
@@ -111,7 +111,14 @@ export class BattleAudio {
     // Explosions skip the muffling, so they stay sharp in slow motion.
     this.limiter = ctx.createDynamicsCompressor();
     Object.entries({ threshold: -13, knee: 16, ratio: 7, attack: 0.004, release: 0.16 }).forEach(([k, v]) => (this.limiter[k].value = v));
-    this.limiter.connect(ctx.destination);
+    // The limiter lets the first instant of a bang through; this rounds it off below full scale.
+    const ceiling = ctx.createWaveShaper();
+    ceiling.curve = new Float32Array(4097).map((_, i) => {
+      const x = i / 2048 - 1;
+      const over = Math.abs(x) - 0.7;
+      return over <= 0 ? x : Math.sign(x) * (0.7 + 0.2 * Math.tanh(over / 0.2));
+    });
+    this.limiter.connect(ceiling).connect(ctx.destination);
     this.master = ctx.createGain();
     this.master.gain.value = 0;
     this.master.connect(this.limiter);
@@ -276,18 +283,39 @@ export class BattleAudio {
     this.noise(this.white, at, 0.02, "bandpass", Math.min(3600, f0 * 1.4), f1 * 2, 2, peak * 0.52, drive);
   }
 
+  /** The "pew": a pure whistle that drops fast, then settles, with a faint echo just behind it. */
+  pew(at, f0, f1, dur, peak, dest) {
+    const { ctx } = this;
+    for (const [delay, share] of [[0, 1], [0.07, 0.3]]) {
+      const t = at + delay;
+      const osc = ctx.createOscillator();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(this.hz(f0), t);
+      osc.frequency.setTargetAtTime(f1, t, dur * 0.24);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(peak * share, t + 0.004);
+      g.gain.setTargetAtTime(0.0001, t + dur * 0.45, dur * 0.16);
+      osc.connect(g).connect(dest);
+      osc.start(t);
+      osc.stop(t + dur * 1.3);
+    }
+  }
+
   // ---- Voices: each schedules itself at `at` and returns how long it lasts --------------------------
 
   laser(at, v) {
     const k = 0.92 + v.seed * 0.16;
     this.bolt(at, 2550 * k, 255 * k, 0.145 * v.stretch, 0.24, v);
+    this.pew(at, 3900 * k, 420 * k, 0.2 * v.stretch, 0.2, v.out);
     this.tone(at, 0.055, 155 * k, 68 * k, 0.11, v.drive);
-    return 0.18 * v.stretch;
+    return 0.3 * v.stretch;
   }
 
   heavyBeam(at, v) {
     const k = 0.94 + v.seed * 0.12;
     this.bolt(at, 1520 * k, 135 * k, 0.24 * v.stretch, 0.28, v);
+    this.pew(at, 2700 * k, 240 * k, 0.28 * v.stretch, 0.2, v.out);
     this.tone(at, 0.42 * v.stretch, 74, 26, 0.3, v.drive);
     this.noise(this.brown, at, 0.38 * v.stretch, "lowpass", 880, 150, 0.9, 0.22, v.drive);
     return 0.45 * v.stretch;
@@ -297,6 +325,7 @@ export class BattleAudio {
     [1.08, 0.96, 1.04, 0.92].forEach((k, i) => {
       const t = at + i * 0.052 * v.stretch;
       this.bolt(t, 2750 * k, 290 * k, 0.095, 0.17, v);
+      this.pew(t, 4300 * k, 700 * k, 0.09, 0.09, v.out);
       this.tone(t, 0.032, 175 * k, 78 * k, 0.075, v.drive);
     });
     return 0.32 * v.stretch;
@@ -314,14 +343,16 @@ export class BattleAudio {
     return 0.32 * v.stretch;
   }
 
-  /** Torpedo launch: a thud from the tube, then the motor lights. */
+  /** Torpedo launch: a thud from the tube, then the motor lights and hisses away. */
   launch(at, v) {
     const k = 0.9 + v.seed * 0.2;
     this.tone(at, 0.075, 118 * k, 44, 0.2, v.out);
     const burn = 0.4 * v.stretch;
     this.noise(this.brown, at + 0.025, burn, "bandpass", 340 * k, 820 * k, 0.9, 0.36, v.out);
     this.noise(this.white, at + 0.025, burn * 0.85, "bandpass", 1100 * k, 320, 1.3, 0.085, v.out);
-    return burn + 0.05;
+    const hiss = 0.75 * v.stretch;
+    this.noise(this.white, at + 0.03, hiss, "bandpass", 6800 * k, 3000 * k, 0.7, 0.13, v.out);
+    return hiss + 0.05;
   }
 
   shieldHit(at, v) {
@@ -359,6 +390,9 @@ export class BattleAudio {
       this.tone(t, 0.16, 105 + 30 * hash(Math.round(seed * 1e6), i, 3), 32, 0.18, drive);
     }
     this.tone(at, dur, deep, deep * 0.35, 0.16 + size * 0.09, drive);
+    // The boom: one layer felt on big speakers, and one high enough for a laptop or phone to play.
+    this.tone(at, dur * 1.3, 62 - size * 5, 27, 0.3 + size * 0.06, out, "sine", 0.012);
+    this.tone(at, 0.5 + size * 0.15, 150 - size * 8, 74, 0.5 + size * 0.06, out, "triangle", 0.008);
     this.noise(this.brown, at, dur * 1.25, "lowpass", 480 + size * 300, 60, 0.8, 0.16 + size * 0.09, drive);
     if (size >= 1.5) {
       // Hull frames giving way.
@@ -369,7 +403,7 @@ export class BattleAudio {
       low.connect(out);
       this.tone(at + 0.04, dur * 0.8, 98, 48, 0.035 * size, low, "sawtooth", 0.04);
     }
-    return dur * 1.25;
+    return dur * 1.3;
   }
 
   warp(at, { out, drive }) {
