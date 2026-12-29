@@ -5,5 +5,68 @@
     "frozen": "2026-12-29",
     "commit": "d4aead3e0f47b992fac9d93e17edb448d485355e",
     "sha256": "00aed59bc1a6ea0ca8e7a3ea3cc54f7d5a4043923761bc9859461472a82fe36d"
+  },
+  {
+    "id": "easy-2026-12",
+    "bin": "house_easy",
+    "frozen": "2026-12-29",
+    "commit": "18884c88c74c5a3e2917063e7b99129cd89da68f",
+    "sha256": "9c5b4d4da5060df15cfb953345861f38511a59ff597d81ca448009417acfae1c"
+  },
+  {
+    "id": "standard-2026-12",
+    "bin": "house_standard",
+    "frozen": "2026-12-29",
+    "commit": "18884c88c74c5a3e2917063e7b99129cd89da68f",
+    "sha256": "a9552fcac28c0970b74ee8e843fc56c24f83c5f120d412d0266bce43bafe8d59"
+  },
+  {
+    "id": "hard-2026-12",
+    "bin": "house_hard",
+    "frozen": "2026-12-29",
+    "commit": "18884c88c74c5a3e2917063e7b99129cd89da68f",
+    "sha256": "33db7720a19d3189498d74197704b47844359453b107649d581d6ddeb4e3d86e"
+  },
+  {
+    "id": "warcaster-2026-12",
+    "bin": "warcaster",
+    "frozen": "2026-12-29",
+    "commit": "18884c88c74c5a3e2917063e7b99129cd89da68f",
+    "sha256": "d55b898ef9305c6055cc8ad3d720ccec69a7f555d3e62fde3cf5aa5c01c70701"
+  },
+  {
+    "id": "verdant-2026-12",
+    "bin": "verdant",
+    "frozen": "2026-12-29",
+    "commit": "18884c88c74c5a3e2917063e7b99129cd89da68f",
+    "sha256": "a957ec5d735c0622ac17d1eda5180cff58cebf81cd4ccd43202971a4e0b94c0b"
+  },
+  {
+    "id": "magpie-2026-12",
+    "bin": "magpie",
+    "frozen": "2026-12-29",
+    "commit": "18884c88c74c5a3e2917063e7b99129cd89da68f",
+    "sha256": "1868e98a2b82a6071d0b2d0a4229e14f677484fa1340c287615b302ae32a0ded"
+  },
+  {
+    "id": "gatecrasher-2026-12",
+    "bin": "gatecrasher",
+    "frozen": "2026-12-29",
+    "commit": "18884c88c74c5a3e2917063e7b99129cd89da68f",
+    "sha256": "16c48cc70bd47c76c9ab91a96872a93ffb4fee6d2b1d000637210d3f1285abb0"
+  },
+  {
+    "id": "locust-2026-12",
+    "bin": "locust",
+    "frozen": "2026-12-29",
+    "commit": "18884c88c74c5a3e2917063e7b99129cd89da68f",
+    "sha256": "58b4e55b8d9c241bb5ecffe59f7ae20076e3d7e550dde2d2ff3b319954195bf2"
+  },
+  {
+    "id": "tripwire-2026-12",
+    "bin": "tripwire",
+    "frozen": "2026-12-29",
+    "commit": "18884c88c74c5a3e2917063e7b99129cd89da68f",
+    "sha256": "43fed4f037297ec864c2b75e4335adfb230c029ec9d438691e1e1b85b81df04b"
   }
 ]
