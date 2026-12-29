@@ -51,7 +51,7 @@ cargo run --profile lab -p lab -- duel magpie expert-2026-12:wm
 ```
 
 `score` compares the frozen version with today's Expert, so `GAIN` is how much better the old one is.
-It is 0 until the house AI changes, give or take a rare decision that WASM and native code settle
+A negative `GAIN` means the house AI has improved since. Rarely, WASM and native code settle a decision
 differently (one turn in four Ar games when this was checked).
 
 - The WASM files are not in git. `legacy.sh get` downloads them from the GitHub release `legacy-<id>` and

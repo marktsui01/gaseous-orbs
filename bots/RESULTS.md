@@ -156,3 +156,26 @@ grow back over three years instead of being refilled every year. Held-out seeds,
 
 What did not work: longer build queues (yards full of warships stop building colony ships), leaving out
 mineral packets, and holding small warship groups back.
+
+## The house AI ladder
+
+Every house level now shares the same logic and differs in ship design, colonist ferrying and yearly
+actions (`DESIGN.md` 5.4 lists the values). Pair scores averaged over all ten races, same race on both
+sides, held-out seeds. Four pairs per race for the first four rows, two for the rest, so a single race's score is
+only a rough guide. No faults.
+
+| Match | Pair score | Weakest races |
+| :--- | ---: | :--- |
+| Expert against Hard | 77% | Ar 50, He 56 |
+| Hard against Standard | 71% | Sd 50, He, Is and Pp 56 |
+| Standard against Easy | 100% | - |
+| Expert against its 2026-12 version, which had no limit | 78% | Ar 25, Ss and Wm 62 |
+| Hard against its 2026-12 version | 52% | Joat 12, Ar 25 |
+| Standard against its 2026-12 version | 61% | Ca 12, Ar 25 |
+| Easy against its 2026-12 version | 65% | Ar 38 |
+| Easy against the 2026-12 Standard | 2% | - |
+
+Mean actions a year: Easy 8, Standard 14, Hard 16, Expert 23.
+
+`Ar` lost ground at every level. The likely cause is the action limit: on practice maps Expert without
+one scored 45% against the old Expert, and 25-30% with one.
