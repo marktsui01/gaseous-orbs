@@ -12,7 +12,9 @@ Wraith plays `Ss`, like Magpie, and starts from Magpie's code. Magpie is the bot
 
 - **Cloaks are nearly free for `Ss`.** Every ship starts at 300 cloak points (75%). Points are added per
   design and are not divided by hull mass, so one part does as much for a battleship as for a scout.
-  A Transport Cloak adds 300 points for 1 kT, 3 resources and no tech, and is legal on warships.
+  This matches the original Stars!.
+- **Do not put Transport Cloaks on armed ships.** Our engine allows it, but in the original game they work
+  only on unarmed ships, so this may be fixed. Use Stealth, Super-Stealth and Ultra-Stealth Cloaks.
 - **Only `Is` can counter it.** Tachyon Detectors need that race.
 - **House AIs react only to fleets they can see.** That covers scrambles, emergency designs and alarms.
 - **Orbit is not hidden.** An enemy planet always sees fleets orbiting it. Stealth buys a surprise
@@ -30,7 +32,11 @@ Pair score over 24 pairs, all versions on the same maps:
 | :--- | ---: | ---: |
 | Magpie | 29 ± 8 | 23 ± 8 |
 | Light cloaks on warships | 47 ± 8 | 14 ± 5 |
-| **Light cloaks and armed raiders** | **58 ± 9** | 29 ± 7 |
+| Light cloaks and armed raiders | 58 ± 9 | 29 ± 7 |
+| Armed raiders, no cloaks | 41 ± 7 | 17 ± 6 |
+| **Armed raiders, no Transport Cloaks on armed ships** | **51 ± 8** | 27 ± 7 |
+
+The last row is the one to build. The rows above it with light cloaks used Transport Cloaks.
 
 - **Verdant:** a large gain. **Gatecrasher:** not solved; that difference is within the noise.
 - **Light cloaks beat full ones.** 600 points is 87.5% cloak. A 500 ly scanner then sees 62 ly, less than
@@ -50,7 +56,7 @@ WASM sandbox.
 | Part | What it does |
 | :--- | :--- |
 | **Raider** | Magpie's thief with beams in its first General slot. May target worlds with a base when their population is under 250,000. |
-| **Shroud** | Adds cloak to each new warship design up to 600 points. |
+| **Shroud** | Adds cloak to each new warship design, up to 600 points where the tech allows. |
 | **Eyes** | Early scouts that find enemy colonies and keep watching them. |
 | **Ambush** | Sends the main fleet from out of sight, only into fights it wins. |
 
@@ -114,6 +120,8 @@ Wraith is accepted when, on held-out seeds:
 
 ## Risks
 
+- **Cloak rules may change.** Fixes to Transport Cloaks, Tachyon Detectors, fleet scanners or minefield
+  detection would move every score here. Settle them before step 2, then measure Magpie again.
 - **The house AI is changing.** `claude/house-ladder` rebuilds Expert, which Wraith builds on, and moves
   `rhythm`. Build on `main`, then merge and rerun step 6 once that lands. More forts in the house AI would
   hurt Magpie and suit Wraith's raiders.
