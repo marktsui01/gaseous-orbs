@@ -1,4 +1,5 @@
 import { componentStatsSummary, escHtml } from "./api.js";
+import { openBattle3d } from "./battle3d/launch.js";
 import { CANVAS_THEMES, empireColor, getActiveTheme } from "./starmap.js";
 
 const STARBASE_HULLS = new Set([
@@ -478,8 +479,11 @@ function drawHullSilhouette(ctx, hullVisual, cx, cy, r, facing, fillColor, outli
 }
 
 export class VcrViewerController {
-  constructor(bodyEl) {
+  constructor(bodyEl, { onError = null } = {}) {
     this.bodyEl = bodyEl;
+    this.onError = onError;
+    this.names = null;
+    this.viewer3d = null; // the 3D viewer, while it is open
     this.replays = [];
     this.replayIdx = 0;
     this.frames = [];
@@ -504,8 +508,10 @@ export class VcrViewerController {
     }
   }
 
-  open(replays, startIdx = 0, catalog = null) {
+  /** `names` maps empire ids to names, for the 3D viewer. */
+  open(replays, startIdx = 0, catalog = null, names = null) {
     this.stop();
+    this.names = names;
     this.replays = replays || [];
     this.replayIdx = Math.max(0, Math.min(startIdx, Math.max(0, this.replays.length - 1)));
     if (catalog) this.catalog = catalog;
@@ -514,6 +520,8 @@ export class VcrViewerController {
   }
 
   stop() {
+    this.viewer3d?.close();
+    this.viewer3d = null;
     this.playing = false;
     this.fxPulse = 1;
     if (this.timer) {
@@ -524,6 +532,28 @@ export class VcrViewerController {
       cancelAnimationFrame(this.fxAnimId);
       this.fxAnimId = null;
     }
+  }
+
+  /** Plays the current battle in the 3D viewer. */
+  watch3d() {
+    this.stop();
+    this.updateStepUi();
+    this.viewer3d = openBattle3d({
+      battles: this.replays,
+      index: this.replayIdx,
+      catalog: this.catalog,
+      names: this.names,
+      onError: this.onError,
+      onClose: (idx) => {
+        this.viewer3d = null;
+        if (idx !== this.replayIdx) {
+          this.replayIdx = idx;
+          this.loadCurrentReplay();
+          this.render();
+        }
+        this.bodyEl.querySelector("#vcr-3d")?.focus();
+      },
+    });
   }
 
   loadCurrentReplay() {
@@ -702,6 +732,7 @@ export class VcrViewerController {
         <div class="row-actions" style="min-width:0;">
           <label class="lbl">Battle</label>
           <select id="vcr-replay-select">${replayOpts}</select>
+          ${this.catalog ? `<button id="vcr-3d" type="button" class="btn btn-primary btn-sm" title="Watch this battle as a 3D film">Watch in 3D</button>` : ""}
         </div>
         <div class="vcr-meta-strip">
           <span class="mono">Winner: ${winnerBadge} • Salvage: <span class="iron-color">I:${sal.ironium}</span> <span class="bor-color">B:${sal.boranium}</span> <span class="germ-color">G:${sal.germanium}</span></span>
@@ -771,6 +802,7 @@ export class VcrViewerController {
       this.loadCurrentReplay();
       this.render();
     });
+    this.bodyEl.querySelector("#vcr-3d")?.addEventListener("click", () => this.watch3d());
     this.bodyEl.querySelector("#vcr-reset")?.addEventListener("click", () => {
       this.stop();
       this.stepTo(0);

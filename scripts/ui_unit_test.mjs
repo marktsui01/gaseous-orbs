@@ -69,6 +69,116 @@ async function stopServer(child) {
   });
 }
 
+// The 3D viewer overlaps moves and volleys for show; the outcome must still match the event log.
+async function testBattle3dTimeline(catalog) {
+  const load = (file) => import(pathToFileURL(path.join(ROOT, "web", "src", "battle3d", file)).href);
+  const { boardPos, boardView, buildTimeline, fleetScales, shipPose, stackState } = await load("timeline.js");
+  const { buildHull } = await load("hulls.js");
+  const { buildCues } = await load("audio.js");
+  const battles = JSON.parse(fs.readFileSync(path.join(ROOT, "web", "samples", "battles.json"), "utf8"));
+  assert(battles.length > 0);
+  for (const battle of battles) {
+    const tl = buildTimeline(battle, catalog);
+    const label = `${battle.planet_name || "Deep space"} ${battle.year}`;
+    const final = tl.frames[tl.frames.length - 1].stacks;
+    for (const s of tl.stacks) {
+      const got = stackState(s, tl.duration);
+      const want = final.get(s.id);
+      assert.equal(got.alive, want.count, `${label} #${s.id}: surviving ships`);
+      assert.equal(got.armor, want.armor, `${label} #${s.id}: armour`);
+      if (got.alive) assert.equal(got.shields, want.shields, `${label} #${s.id}: shields`);
+      assert.equal(s.warpOut < Infinity, want.disengaged, `${label} #${s.id}: escape`);
+      for (let i = 1; i < s.states.length; i++) {
+        assert(s.states[i].t >= s.states[i - 1].t, `${label} #${s.id}: damage out of order`);
+      }
+    }
+    for (const shot of tl.shots) {
+      assert(tl.stacks[shot.a].ships[shot.as].deathT >= shot.t0, `${label}: a destroyed ship fired`);
+    }
+    tl.fires.forEach((f, i) => {
+      assert(f.reach !== null, `${label}: no known reach for ${f.weapon}`);
+      assert(f.dist <= f.reach, `${label}: ${f.weapon} hits at ${f.dist}, beyond its reach of ${f.reach}`);
+      if (!f.torp || f.shots > 72) return;
+      const mine = tl.shots.filter((s) => s.fire === i);
+      assert.equal(mine.length, f.shots, `${label}: torpedoes shown`);
+      assert.equal(mine.filter((s) => s.hit).length, f.hits, `${label}: torpedo hits shown`);
+    });
+
+    // Stacks may share a square, but their ships must not fly through each other.
+    const halves = tl.stacks.map((s) => buildHull(s.design, catalog, [1, 1, 1], false, s.scale).half);
+    let clashes = 0;
+    let samples = 0;
+    for (let t = tl.intro; t < tl.endT; t += 0.5) {
+      const ships = tl.stacks.flatMap((s, i) => (stackState(s, t).onField ? s.ships.flatMap((ship, k) => (ship.deathT > t ? [{ i, ...shipPose(tl, s, k, t) }] : [])) : []));
+      samples += 1;
+      if (ships.some((a, n) => ships.slice(n + 1).some((b) => {
+        const [ha, hb] = [halves[a.i], halves[b.i]];
+        return a.i !== b.i && Math.abs(a.y - b.y) < (ha[1] + hb[1]) * 0.8 && Math.hypot(a.x - b.x, a.z - b.z) < (ha[0] + hb[0]) * 0.8;
+      }))) clashes += 1;
+    }
+    assert(clashes <= samples * 0.02, `${label}: ships of different stacks overlap in ${clashes} of ${samples} moments`);
+    // Seen from above, a lone stack sits on the square the rules put it in.
+    const top = boardView(tl);
+    tl.stacks.forEach((s, i) => {
+      const at = boardPos(s, tl.intro - 0.1);
+      const alone = tl.stacks.every((o) => o === s || Math.max(Math.abs(boardPos(o, tl.intro - 0.1).x - at.x), Math.abs(boardPos(o, tl.intro - 0.1).y - at.y)) >= 1);
+      const n = Math.round((tl.intro - 0.1) / 0.05);
+      if (alone) assert(Math.hypot(top.stacks[i].pose.x[n] / 20 + 4.5 - at.x, top.stacks[i].pose.z[n] / 20 + 4.5 - at.y) < 0.1, `${label} #${s.id}: drawn off its square`);
+    });
+
+    // Every volley and every lost ship can be heard.
+    const cues = buildCues(tl);
+    assert(cues.every((c, i) => c.t >= 0 && c.t <= tl.duration && (!i || c.t >= cues[i - 1].t)), `${label}: sounds out of order`);
+    for (const f of tl.fires) assert(cues.some((c) => c.stack === f.a && Math.abs(c.t - f.launch) < 1e-6), `${label}: a volley makes no sound`);
+    tl.stacks.forEach((s, i) => {
+      for (const { deathT } of s.ships) {
+        if (deathT < Infinity) assert(cues.some((c) => c.kind === "explosion" && c.stack === i && deathT - c.t >= 0 && deathT - c.t < 0.22), `${label} #${s.id}: a ship dies silently`);
+      }
+    });
+  }
+  // Huge fleets are drawn as squads, but the counts stay true.
+  const grown = structuredClone(battles[battles.length - 1]);
+  for (const s of grown.initial_stacks) s.count *= 40;
+  for (const ev of grown.events) for (const f of [ev.FireBeam, ev.FireTorpedo]) if (f) f.kills *= 40;
+  const crowd = buildTimeline(grown, catalog);
+  assert(crowd.squad > 1 && crowd.stacks.reduce((m, s) => m + s.ships.length, 0) <= 160, "a huge battle draws too many ships");
+  assert.equal(buildTimeline(battles[battles.length - 1], catalog).squad, 1, "a normal battle draws every ship");
+  for (const s of crowd.stacks) {
+    assert.equal(stackState(s, 0).alive, s.count, `huge battle #${s.id}: ships at the start`);
+    assert.equal(stackState(s, crowd.duration).alive, crowd.frames.at(-1).stacks.get(s.id).count, `huge battle #${s.id}: surviving ships`);
+  }
+
+  // Big ships tower over small ones, and small ones grow when they have the field to themselves.
+  const { hullForm } = await load("hulls.js");
+  const drawn = (...hulls) => {
+    const scales = fleetScales(hulls.map((hull) => ({ count: 2, design: { hull } })));
+    return hulls.map((hull, i) => Math.max(...hullForm(hull).size) * scales[i]);
+  };
+  const [battleship, cruiser, frigate] = drawn("Battleship", "Cruiser", "Frigate");
+  assert(battleship > cruiser * 2 && cruiser > frigate * 2, "ship classes look alike in a mixed battle");
+  assert(drawn("Cruiser")[0] > cruiser * 1.5 && drawn("Frigate")[0] > frigate * 1.5, "small ships stay small on their own");
+  assert(drawn("Cruiser", "OrbitalStarbase")[1] > drawn("Cruiser", "OrbitalStarbase")[0], "a ship outgrows a starbase");
+  const guns = catalog.components.filter((c) => c.kind.Beam || c.kind.Torpedo).slice(0, 2);
+  for (const hull of catalog.hulls) {
+    const design = { hull: hull.id, slots: guns.map((c) => ({ component: c.id, count: 4 })) };
+    const mesh = buildHull(design, catalog, [1, 0.2, 0.2], true);
+    assert(mesh.count >= 300, `${hull.id}: hull has almost no geometry`);
+    for (const key of ["pos", "normal", "color", "mat", "part", "mount"]) {
+      assert(mesh[key].every(Number.isFinite), `${hull.id}: broken ${key} values`);
+    }
+    // Shots start at `muzzles`, so each must sit at the end of a barrel that was really modelled.
+    const reach = mesh.half[2] * 0.03;
+    for (const gun of mesh.guns) {
+      for (const tip of gun.muzzles) {
+        const at = tip.map((v, a) => v + gun.pivot[a]);
+        let near = Infinity;
+        for (let i = 0; i < mesh.pos.length; i += 3) near = Math.min(near, Math.hypot(mesh.pos[i] - at[0], mesh.pos[i + 1] - at[1], mesh.pos[i + 2] - at[2]));
+        assert(near < reach, `${hull.id}: a ${gun.style} fires from ${near.toFixed(2)} away from its barrel`);
+      }
+    }
+  }
+}
+
 async function main() {
   assert(fs.existsSync(SERVER_BIN), `Missing server binary at ${SERVER_BIN}; run cargo build --bin server`);
 
@@ -259,6 +369,7 @@ async function main() {
     const catResp = await fetch(`${baseUrl}/api/catalog`);
     assert.equal(catResp.status, 200);
     const catalog = await catResp.json();
+    await testBattle3dTimeline(catalog);
     assert.equal(catalog.hulls.length, 36);
     assert.equal(catalog.components.length, 158);
     assert.equal(catalog.race_presets.length, 10);
