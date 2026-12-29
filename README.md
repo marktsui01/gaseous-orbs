@@ -21,7 +21,7 @@ Environment variables (optional):
 - `STARS_MAX_GAMES_PER_USER` (default `50`; saved games one account may host at a time)
 
 ### 3D Battle Viewer (prototype)
-With the server running, open `/battle3d.html` to watch five sample battles in 3D (four from AI games, one staged with frigates and battleships), as pure film (Cinematic), film with each round's moves shown on the board (Balanced), or the whole board with weapon reach (Tactical). Click a stack to inspect it. Sound is synthesised in the browser and starts with the first click or key press (`S` turns it off). It draws from the same `BattleReplay` data as the `10×10` VCR. Add `?q=low` on slower devices. `scripts/vendor_three.sh` rebuilds the bundled Three.js.
+In a game, open a battle in the `10×10` VCR and press **Watch in 3D** to see it as film: pure Cinematic, Balanced (film with each round's moves shown on the board), or Tactical (the whole board with weapon reach). Click a stack to inspect it. Sound is synthesised in the browser and starts with the first click or key press (`S` turns it off). Fleets of more than about 160 ships are drawn as squads; the counts stay exact. Add `?q=low` to the address on slower devices. `/battle3d.html` plays five sample battles without a game (four from AI games, one staged with frigates and battleships). `scripts/vendor_three.sh` rebuilds the bundled Three.js.
 
 ### Run Headless Simulation & Battle Showcase
 ```bash

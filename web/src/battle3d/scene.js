@@ -190,17 +190,17 @@ export class BattleScene {
 
     this.info = tl.stacks.map((s) => buildShip(s, catalog, colorOf(s.empire), this.q !== QUALITY.low));
     this.hulls = tl.stacks.map((s, i) => {
-      const mesh = makeHullMesh(this.info[i], s.count, this.hullMaterial, this.shadowMaterial);
+      const mesh = makeHullMesh(this.info[i], s.ships.length, this.hullMaterial, this.shadowMaterial);
       this.root.add(mesh);
       return mesh;
     });
     this.exhausts = tl.stacks.map((s, i) => {
       if (!this.info[i].nozzles.length) return null;
-      const m = makeExhaust(this.info[i].nozzles, s.count, new Color(colorOf(s.empire)), this.uniforms);
+      const m = makeExhaust(this.info[i].nozzles, s.ships.length, new Color(colorOf(s.empire)), this.uniforms);
       this.root.add(m);
       return m;
     });
-    this.shipCount = tl.stacks.reduce((m, s) => m + s.count, 0);
+    this.shipCount = tl.stacks.reduce((m, s) => m + s.ships.length, 0);
     this.shields = makeShields(this.shipCount, this.uniforms);
     this.root.add(this.shields);
     // When a stack's shields run out, every bubble collapses together.
@@ -433,6 +433,18 @@ export class BattleScene {
     this.root = null;
   }
 
+  /** Frees everything, including the WebGL context, of which a browser allows only a few. */
+  dispose() {
+    this.unload();
+    this.controls.dispose();
+    for (const pass of this.composer.passes) pass.dispose?.();
+    this.composer.dispose();
+    this.hullMaterial.dispose();
+    this.shadowMaterial?.dispose();
+    this.renderer.dispose();
+    this.renderer.forceContextLoss();
+  }
+
   update(t) {
     // Once the viewer takes the camera, keep whichever arrangement was on screen.
     if (!this.free) this.overview = this.view === "tactical" || this.shotAt(t)?.kind === "board";
@@ -460,7 +472,7 @@ export class BattleScene {
       const full = (s.maxArmor / s.count) * Math.max(1, st.alive);
       const damage = clamp(1 - st.armor / full, 0, 1);
       const { bubble } = this.info[i];
-      for (let k = 0; k < s.count; k++, si++) {
+      for (let k = 0; k < s.ships.length; k++, si++) {
         const p = shipPose(tl, s, k, t, o);
         q.setFromAxisAngle(Y, p.h);
         q.multiply(qz.setFromAxisAngle(X, p.pitch)).multiply(qz.setFromAxisAngle(Z, p.roll));

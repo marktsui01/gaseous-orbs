@@ -3,7 +3,6 @@
 import { escHtml } from "../api.js";
 import { boardPos, clamp, stackPose, stackState, targetOf } from "./timeline.js";
 
-const $ = (id) => document.getElementById(id);
 const fmt = (n) => Number(n || 0).toLocaleString("en-US");
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
@@ -27,7 +26,7 @@ export const distance = (f) => (f.dist === 0 ? "same square" : `${plural(f.dist,
 const SIZES = { capital: 7.5, cruiser: 6, bomber: 5.5, escort: 4.6, utility: 5, starbase: 7 };
 
 /** Draws the board from straight above: x runs right and y runs down, as in the 3D board view. */
-export function drawMap({ tl, scene, t, colorOf, selected }) {
+export function drawMap({ $, tl, scene, t, colorOf, selected }) {
   const c = $("map");
   const w = c.clientWidth;
   if (!w) return;
@@ -166,8 +165,8 @@ export function drawMap({ tl, scene, t, colorOf, selected }) {
 }
 
 /** Stack index at a map position in CSS pixels, or null. */
-export function pickOnMap(tl, t, x, y) {
-  const w = $("map").clientWidth;
+export function pickOnMap(map, tl, t, x, y) {
+  const w = map.clientWidth;
   const pad = 13;
   const q = (w - pad) / 10;
   let best = null;
@@ -205,7 +204,7 @@ function weaponRows(s, comps) {
   return [...rows.values()].sort((a, b) => b.reach - a.reach);
 }
 
-export function drawDetails({ tl, scene, t, comps, colorOf, empireName, selected }) {
+export function drawDetails({ $, tl, scene, t, comps, colorOf, empireName, selected }) {
   const el = $("details");
   el.classList.toggle("hidden", selected === null);
   if (selected === null) return;
@@ -243,7 +242,7 @@ export function drawDetails({ tl, scene, t, comps, colorOf, empireName, selected
   setHtml(
     $("details-body"),
     `<h2 style="color:${colorOf(s.empire)}">${escHtml(s.design.name)}</h2>
-     <p class="sub">${empireName(s.empire)}, ${escHtml(s.design.hull.replace(/([a-z])([A-Z])/g, "$1 $2"))}<br>${place}, ${st.alive} of ${plural(s.count, "ship")}</p>
+     <p class="sub">${escHtml(empireName(s.empire))}, ${escHtml(s.design.hull.replace(/([a-z])([A-Z])/g, "$1 $2"))}<br>${place}, ${st.alive} of ${plural(s.count, "ship")}</p>
      ${s.maxShields ? bar("s", "Shields", st.onField ? st.shields : 0, s.maxShields) : ""}
      ${bar("a", "Armour", st.alive ? st.armor : 0, s.maxArmor)}
      <h3>Weapons</h3>
@@ -255,7 +254,7 @@ export function drawDetails({ tl, scene, t, comps, colorOf, empireName, selected
 
 // ---- Battle log ----------------------------------------------------------------------------------
 
-export function buildLog(tl, colorOf) {
+export function buildLog($, tl, colorOf) {
   const name = (i) => `<b style="color:${colorOf(tl.stacks[i].empire)}">${escHtml(tl.stacks[i].design.name)}</b>`;
   const rows = [];
   for (const r of tl.rounds) rows.push({ t: r.t, cls: "round", html: `Round ${r.round}` });
@@ -270,7 +269,7 @@ export function buildLog(tl, colorOf) {
   return { rows, items: [...el.children], shown: 0, now: -1 };
 }
 
-export function drawLog(log, t, seen) {
+export function drawLog($, log, t, seen) {
   // Nothing appears here before it has been watched.
   while (log.shown < log.rows.length && log.rows[log.shown].t <= seen) log.items[log.shown++].hidden = false;
   let now = -1;

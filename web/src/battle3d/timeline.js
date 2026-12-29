@@ -14,6 +14,7 @@ const INTRO = 5;
 const OUTRO = 7;
 const MAX_BEAMS_PER_VOLLEY = 24;
 const MAX_TORPS_PER_VOLLEY = 72;
+const MAX_MODELS = 160; // ships drawn before each one has to stand for several
 
 export const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 export const lerp = (a, b, u) => a + (b - a) * u;
@@ -110,9 +111,9 @@ const BLOCK_LIMIT = 28; // widest a stack's formation may grow through enlargeme
  * How much to enlarge or shrink each stack's ships. The biggest ship present sets the scale: it is drawn
  * large, and smaller ones shrink faster than their real proportions so it towers over them. With only
  * small ships about, everything is enlarged so their detail shows. Beside a starbase nothing is enlarged,
- * and the station itself is always drawn at its usual size.
+ * and the station itself is always drawn at its usual size. `squad` is how many ships each model stands for.
  */
-export function fleetScales(stacks) {
+export function fleetScales(stacks, squad = 1) {
   const forms = stacks.map((s) => hullForm(s.design?.hull));
   const isShip = forms.map((f) => f.kind !== "starbase");
   const lengths = forms.map((f) => Math.max(...f.size));
@@ -123,7 +124,7 @@ export function fleetScales(stacks) {
     stacks.some((s, i) => {
       if (scales[i] <= 1) return false;
       const [w, h, l] = forms[i].size.map((v) => v * scales[i]);
-      const at = formation(s.count, [w, h, l]);
+      const at = formation(Math.ceil(s.count / squad), [w, h, l]);
       const span = (k) => Math.max(...at.map((p) => p[k])) - Math.min(...at.map((p) => p[k]));
       return Math.max(span("x") + w, span("z") + l) > BLOCK_LIMIT;
     });
@@ -153,6 +154,18 @@ function pathAt(pts, u) {
   return { x: catmull(a.x, b.x, c.x, d.x, f - i), z: catmull(a.z, b.z, c.z, d.z, f - i) };
 }
 
+/**
+ * How many ships each model stands for: one, unless the fleets are so big that drawing every ship would
+ * bury the battle (and the graphics card). Counts, damage and losses always come from the log.
+ */
+export function squadSize(stacks) {
+  const models = (n) => stacks.reduce((m, s) => m + Math.ceil(s.count / n), 0);
+  const limit = Math.max(MAX_MODELS, stacks.length * 2);
+  let n = 1;
+  while (models(n) > limit) n += 1;
+  return n;
+}
+
 /** Splits a replay into rounds, keeping the frame index of every event. */
 function groupRounds(replay) {
   const rounds = [];
@@ -177,14 +190,16 @@ export function buildTimeline(replay, catalog = null) {
   const compsById = new Map((catalog?.components || []).map((c) => [c.id, c]));
   const rounds = groupRounds(replay);
 
-  const scales = fleetScales(replay.initial_stacks || []);
+  const squad = squadSize(replay.initial_stacks || []);
+  const scales = fleetScales(replay.initial_stacks || [], squad);
   const stacks = (replay.initial_stacks || []).map((s, i) => {
     const family = classifyHullVisual(s.design?.hull, catalog);
     const start = gridToWorld(s.start_x, s.start_y);
     const ang = i * 2.399;
     const lane = family === "starbase" ? 0 : 2.6;
     const size = hullForm(s.design?.hull).size.map((v) => v * scales[i]);
-    const places = formation(s.count, size);
+    const models = Math.ceil(s.count / squad);
+    const places = formation(models, size);
     const reach = (axis, k) => Math.max(...places.map((o) => Math.abs(o[axis]))) + size[k] / 2;
     return {
       index: i,
@@ -194,6 +209,7 @@ export function buildTimeline(replay, catalog = null) {
       scale: scales[i],
       family,
       count: s.count,
+      squad,
       length: size[2],
       block: [reach("x", 0), reach("y", 1), reach("z", 2)], // half extents of the whole formation
       value: SHIP_VALUE[family],
@@ -206,8 +222,8 @@ export function buildTimeline(replay, catalog = null) {
       },
       start,
       segs: [],
-      states: [{ t: -1, shields: s.max_shields, armor: s.max_armor }],
-      ships: Array.from({ length: s.count }, (_, k) => ({
+      states: [{ t: -1, shields: s.max_shields, armor: s.max_armor, count: s.count }],
+      ships: Array.from({ length: models }, (_, k) => ({
         offset: places[k],
         deathT: Infinity,
       })),
@@ -239,7 +255,7 @@ export function buildTimeline(replay, catalog = null) {
     // Regenerating shields tick between rounds; the frame state already includes it.
     for (const s of stacks) {
       const st = frames[rd.idx].stacks.get(s.id);
-      s.states.push({ t: Math.max(t, s.lastState + 0.01), shields: st.shields, armor: st.armor });
+      s.states.push({ t: Math.max(t, s.lastState + 0.01), shields: st.shields, armor: st.armor, count: st.count });
     }
 
     let maxSteps = 0;
@@ -283,7 +299,7 @@ export function buildTimeline(replay, catalog = null) {
       const dist = Math.hypot(pa.x - pb.x, pa.z - pb.z);
       const travel = f.torp ? 0.75 + dist / 94 : 0.1;
       const n = f.torp
-        ? clamp(f.shots, 1, MAX_TORPS_PER_VOLLEY)
+        ? clamp(Math.max(f.shots / squad, Math.min(f.shots, 12)) | 0, 1, MAX_TORPS_PER_VOLLEY)
         : clamp(aShips.length * Math.min(2, slot?.count || 1), 1, MAX_BEAMS_PER_VOLLEY);
       const hits = f.torp ? Math.round((f.hits / Math.max(1, f.shots)) * n) : n;
       const spread = f.torp ? Math.min(0.9, n * 0.045) : Math.min(0.4, n * 0.03);
@@ -296,7 +312,7 @@ export function buildTimeline(replay, catalog = null) {
       const end = launch + travel + spread;
 
       // Victims are picked once, then the hits that kill them are aimed at them.
-      const victims = [...bShips].sort((x, y) => hash(x, f.idx, 1) - hash(y, f.idx, 1)).slice(0, f.kills);
+      const victims = [...bShips].sort((x, y) => hash(x, f.idx, 1) - hash(y, f.idx, 1)).slice(0, bShips.length - Math.ceil(after.count / squad));
       const hitOrder = Array.from({ length: n }, (_, i) => i).sort(
         (x, y) => hash(x, f.idx, 2) - hash(y, f.idx, 2)
       );
@@ -343,7 +359,7 @@ export function buildTimeline(replay, catalog = null) {
       b.aims.push({ t: impact, target: a.index, weak: true });
       a.lastLaunch = Math.max(a.lastLaunch, launch + spread);
       b.lastState = impact;
-      b.states.push({ t: impact, shields: after.shields, armor: after.armor });
+      b.states.push({ t: impact, shields: after.shields, armor: after.armor, count: after.count });
       const lastDeath = victims.reduce((m, v) => Math.max(m, b.ships[v].deathT), 0);
       if (wiped) b.destroyedT = lastDeath;
 
@@ -400,7 +416,7 @@ export function buildTimeline(replay, catalog = null) {
   const last = frames[frames.length - 1].stacks;
   for (const s of stacks) {
     const st = last.get(s.id);
-    s.states.push({ t: Math.max(t, s.lastState + 0.01), shields: st.shields, armor: st.armor });
+    s.states.push({ t: Math.max(t, s.lastState + 0.01), shields: st.shields, armor: st.armor, count: st.count });
   }
 
   const endT = t + 0.6;
@@ -419,6 +435,7 @@ export function buildTimeline(replay, catalog = null) {
     endT,
     duration,
     empires: teamOrder,
+    squad,
   };
   bakePoses(tl);
   spreadStacks(tl);
@@ -823,6 +840,7 @@ export function stackState(s, t) {
   }
   let alive = 0;
   for (const k of s.ships) if (k.deathT > t) alive += 1;
+  if (alive && s.squad > 1) alive = Math.max(1, st.count);
   return { shields: st.shields, armor: st.armor, alive, gone: t > s.warpOut, onField: alive > 0 && t <= s.warpOut };
 }
 

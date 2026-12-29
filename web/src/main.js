@@ -446,7 +446,7 @@ function handleAlertTargetClick(alertItem) {
   closeModal("modal-mobile-menu");
   if (t.type === "vcr") {
     openModal("modal-vcr");
-    vcrViewer.open(state.gameState?.view?.recent_replays || [], t.index || 0, state.catalog);
+    vcrViewer.open(state.gameState?.view?.recent_replays || [], t.index || 0, state.catalog, empireNames());
   } else if (t.type === "planet") {
     focusPlanet(t.id, { center: true, openSheetHalf: true });
   } else if (t.type === "planet_idle_filter") {
@@ -631,7 +631,7 @@ function jumpToResolvedTarget(target) {
       starmap.centerOn(target.x, target.y);
     }
     openModal("modal-vcr");
-    vcrViewer.open(state.gameState?.view?.recent_replays || [], target.replayIdx || 0, state.catalog);
+    vcrViewer.open(state.gameState?.view?.recent_replays || [], target.replayIdx || 0, state.catalog, empireNames());
   } else if (target.kind === "coords") {
     starmap.centerOn(target.x, target.y);
     if (isMobileLayout()) setMobileSheet("closed");
@@ -908,7 +908,17 @@ const designer = new DesignerController(document.getElementById("designer-body")
   },
 });
 
-const vcrViewer = new VcrViewerController(document.getElementById("vcr-body"));
+const vcrViewer = new VcrViewerController(document.getElementById("vcr-body"), {
+  onError: (message) => toast(message, true),
+});
+
+/** Names for the empires of the open game, where it has them: players, or everyone when spectating. */
+function empireNames() {
+  const gs = state.gameState;
+  const names = new Map((gs?.spectator_empires || []).map((e) => [e.id, e.name]));
+  for (const s of gs?.seats || []) if (s.username) names.set(s.empire_id, s.username);
+  return names;
+}
 
 function mountRaceWizard(target) {
   if (els.raceWizardRoot && target && els.raceWizardRoot.parentElement !== target) {
@@ -2291,7 +2301,12 @@ async function openHistoricalTurnVcr(turnId, replayIndex = 0, arenaCtxOverride =
     } catch {}
   }
   openModal("modal-vcr");
-  vcrViewer.open(replays, replayIndex, state.catalog);
+  // Battles from an arena game that isn't the one on screen have no names to go with them.
+  const onScreen =
+    !arenaCtxOverride ||
+    (state.spectatorArena?.seriesId === arenaCtxOverride.seriesId &&
+      state.spectatorArena?.gameIndex === arenaCtxOverride.gameIndex);
+  vcrViewer.open(replays, replayIndex, state.catalog, onScreen ? empireNames() : null);
 }
 
 function renderTimelineModal() {
@@ -3256,7 +3271,7 @@ function renderCurrentInspector() {
         starmap.centerOn(focusTarget.x, focusTarget.y);
       }
       openModal("modal-vcr");
-      vcrViewer.open(state.gameState?.view?.recent_replays || [], idx, state.catalog);
+      vcrViewer.open(state.gameState?.view?.recent_replays || [], idx, state.catalog, empireNames());
     },
     onOpenTechTree: () => {
       if (!state.gameState) return;
@@ -4976,7 +4991,7 @@ function wireStaticControls() {
   document.getElementById("btn-vcr")?.addEventListener("click", () => {
     if (!state.gameState) return;
     openModal("modal-vcr");
-    vcrViewer.open(state.gameState?.view?.recent_replays || [], 0, state.catalog);
+    vcrViewer.open(state.gameState?.view?.recent_replays || [], 0, state.catalog, empireNames());
   });
 
   els.btnEndTurn?.addEventListener("click", handleEndTurn);
@@ -5200,7 +5215,7 @@ function wireStaticControls() {
   bindMobMenuModal("btn-mob-vcr", () => {
     if (!state.gameState) return;
     openModal("modal-vcr");
-    vcrViewer.open(state.gameState?.view?.recent_replays || [], 0, state.catalog);
+    vcrViewer.open(state.gameState?.view?.recent_replays || [], 0, state.catalog, empireNames());
   });
   bindMobMenuModal("btn-mob-games", async () => {
     await openGamesModal();
@@ -5395,7 +5410,7 @@ function wireStaticControls() {
     } else if (e.key === "b" || e.key === "B") {
       if (state.gameState) {
         openModal("modal-vcr");
-        vcrViewer.open(state.gameState?.view?.recent_replays || [], 0, state.catalog);
+        vcrViewer.open(state.gameState?.view?.recent_replays || [], 0, state.catalog, empireNames());
       }
     } else if (e.key === "r" || e.key === "R") {
       cycleScannerMode();

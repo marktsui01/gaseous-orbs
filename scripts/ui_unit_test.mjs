@@ -136,6 +136,18 @@ async function testBattle3dTimeline(catalog) {
       }
     });
   }
+  // Huge fleets are drawn as squads, but the counts stay true.
+  const grown = structuredClone(battles[battles.length - 1]);
+  for (const s of grown.initial_stacks) s.count *= 40;
+  for (const ev of grown.events) for (const f of [ev.FireBeam, ev.FireTorpedo]) if (f) f.kills *= 40;
+  const crowd = buildTimeline(grown, catalog);
+  assert(crowd.squad > 1 && crowd.stacks.reduce((m, s) => m + s.ships.length, 0) <= 160, "a huge battle draws too many ships");
+  assert.equal(buildTimeline(battles[battles.length - 1], catalog).squad, 1, "a normal battle draws every ship");
+  for (const s of crowd.stacks) {
+    assert.equal(stackState(s, 0).alive, s.count, `huge battle #${s.id}: ships at the start`);
+    assert.equal(stackState(s, crowd.duration).alive, crowd.frames.at(-1).stacks.get(s.id).count, `huge battle #${s.id}: surviving ships`);
+  }
+
   // Big ships tower over small ones, and small ones grow when they have the field to themselves.
   const { hullForm } = await load("hulls.js");
   const drawn = (...hulls) => {
