@@ -7,7 +7,7 @@ use arena_core::{
     validate_orders_strings, ArenaScorePoint, GameResultSummary, GauntletPairSpec, GauntletTier,
     SeatSpawnSpec,
 };
-use bot_kit::{PlanFn, Turn};
+use bot_kit::{house_orders, PlanFn, Turn};
 use sim_core::galaxy::UniverseSize;
 use sim_core::rules::compute_empire_turn_stats;
 use sim_core::state::{AiDifficulty, EmpireId, EmpireOrders, EmpireTurnStats, Prt};
@@ -534,7 +534,7 @@ fn bot_pairings(opponents: &[Bot], reps: u64, base: u64) -> Vec<Pairing> {
         .collect()
 }
 
-/// One of our bots by name, or a house Expert as `<id>:<race>`.
+/// One of our bots by name, or a house AI as `<id>:<race>`.
 fn find_bot(name: &str) -> Result<Bot, String> {
     let Some((id, race)) = name.split_once(':') else {
         return BOTS
@@ -544,10 +544,12 @@ fn find_bot(name: &str) -> Result<Bot, String> {
             .ok_or_else(|| format!("unknown bot '{name}'"));
     };
     let prt = parse_stock_prt(race).ok_or_else(|| format!("unknown race '{race}'"))?;
-    let brain = if id == "expert" {
-        Brain::Native(bot_kit::plan_expert)
-    } else {
-        Brain::Frozen(Box::leak(Box::new(Frozen::load(id)?)))
+    let brain = match id {
+        "easy" => Brain::Native(|t, _| (house_orders(t, AiDifficulty::Easy), None)),
+        "standard" => Brain::Native(|t, _| (house_orders(t, AiDifficulty::Standard), None)),
+        "hard" => Brain::Native(|t, _| (house_orders(t, AiDifficulty::Hard), None)),
+        "expert" => Brain::Native(bot_kit::plan_expert),
+        _ => Brain::Frozen(Box::leak(Box::new(Frozen::load(id)?))),
     };
     Ok(Bot {
         name: Box::leak(name.to_string().into_boxed_str()),
@@ -560,8 +562,8 @@ const USAGE: &str = "Usage:
   lab score <bot> [--suite platinum|gold|all] [--reps N]   bot and plain Expert on the same maps
   lab duel <bot> <bot> [--reps N]                          small and medium map per rep
   lab league [--reps N]                                    every bot against every other
-A <bot> can also be a house Expert of any race: expert:wm for today's, or a frozen one from
-legacy/manifest.json, such as expert-2026-12:wm.
+A <bot> can also be a house AI of any race: easy:wm, standard:wm, hard:wm or expert:wm for today's, or
+a frozen one from legacy/manifest.json, such as expert-2026-12:wm.
 Options: --final (seeds kept for the final check), --threads N, --no-expert";
 
 fn main() {

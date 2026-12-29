@@ -1,5 +1,5 @@
 [package]
-name = "house_expert"
+name = "house"
 edition.workspace = true
 version.workspace = true
 license.workspace = true

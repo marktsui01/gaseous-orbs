@@ -7,7 +7,7 @@ spots. `PROPOSALS.md` has the original plan and the bar they were measured again
 | :--- | :--- |
 | `warcaster`, `verdant`, `magpie`, `gatecrasher`, `locust`, `tripwire` | The bots. All the logic is in `src/lib.rs` (`plan`) and its modules. |
 | `kit` | Shared code: the turn loop, saved memory, plain Expert orders, enemy sightings, knobs. |
-| `house_expert`, `legacy` | The house Expert as a bot for any race, and the list of frozen versions of it. |
+| `house`, `legacy` | The house AIs as bots for any race, and the list of frozen AIs. |
 | `lab` | Plays bots natively, many games at once, and compares them with plain Expert. |
 
 This is a separate Cargo workspace, so the main workspace and its CI do not build it. Run everything
@@ -39,9 +39,9 @@ Only one lab run happens at a time on a machine. Others wait their turn.
 This builds the WASM file, validates it, and plays full games under the arena's limits. It fails on any
 fault and prints peak fuel. It plays at most 8 pairs, one per house AI, so use `lab` to measure strength.
 
-## Play against a frozen house AI
+## Play against a frozen AI
 
-`legacy/manifest.json` lists house AIs frozen at a milestone. They never change, so they are a fixed
+`legacy/manifest.json` lists house AIs and bots frozen at a milestone. They never change, so they are a fixed
 yardstick while `crates/sim_ai` improves. They play inside the arena sandbox.
 
 ```bash
@@ -56,7 +56,7 @@ differently (one turn in four Ar games when this was checked).
 
 - The WASM files are not in git. `legacy.sh get` downloads them from the GitHub release `legacy-<id>` and
   checks the hash. If that fails, it rebuilds the file from its listed commit.
-- `./legacy.sh freeze <id>` freezes the current Expert. Do it just before a big change to the house AI,
+- `./legacy.sh freeze house_expert` freezes the current Expert. Do it just before a big change to the house AI,
   then publish the file as a release on the commit it names.
 - A frozen AI also has the rules it was built with. If a rule change makes one fault, take it off the
   list.

@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sim_ai::ai::{plan_turn_with_profile, profile_for, AiArchetype};
 use sim_ai::ai_profile::AiProfile;
-use sim_core::state::{AiDifficulty, EmpireId, EmpireOrders, FleetId, PlayerView, ScannedFleet};
+use sim_core::state::{EmpireId, EmpireOrders, FleetId, PlayerView, ScannedFleet};
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 
@@ -15,6 +15,7 @@ pub mod rhythm;
 
 pub use sim_ai;
 pub use sim_core;
+pub use sim_core::state::AiDifficulty;
 
 /// Hard protocol limit on `bot_state`, in bytes. Going over it is a fault.
 pub const MAX_STATE_BYTES: usize = 65_536;
@@ -89,21 +90,26 @@ pub fn turn_rng(turn: &Turn) -> ChaCha8Rng {
     ChaCha8Rng::seed_from_u64((u64::from(turn.turn_index) << 8) | u64::from(turn.view.empire.id))
 }
 
-/// The house Expert profile for this bot's race. Adjust it and pass it to [`orders_with_profile`].
+/// A house AI's profile for this bot's race. Adjust it and pass it to [`orders_with_profile`].
+pub fn house_profile(turn: &Turn, level: AiDifficulty) -> AiProfile {
+    profile_for(AiArchetype::Standard(level), turn.view.empire.race.prt)
+}
+
 pub fn expert_profile(turn: &Turn) -> AiProfile {
-    profile_for(
-        AiArchetype::Standard(AiDifficulty::Expert),
-        turn.view.empire.race.prt,
-    )
+    house_profile(turn, AiDifficulty::Expert)
 }
 
 pub fn orders_with_profile(turn: &Turn, profile: &AiProfile) -> EmpireOrders {
     plan_turn_with_profile(&turn.view, profile, &mut turn_rng(turn))
 }
 
-/// Exactly what the house Expert would do this turn.
+/// Exactly what a house AI would do this turn.
+pub fn house_orders(turn: &Turn, level: AiDifficulty) -> EmpireOrders {
+    orders_with_profile(turn, &house_profile(turn, level))
+}
+
 pub fn expert_orders(turn: &Turn) -> EmpireOrders {
-    orders_with_profile(turn, &expert_profile(turn))
+    house_orders(turn, AiDifficulty::Expert)
 }
 
 /// Plain Expert as a bot: the baseline every bot has to beat.

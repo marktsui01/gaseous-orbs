@@ -1,7 +1,7 @@
 [
   {
     "id": "expert-2026-12",
-    "name": "Expert",
+    "bin": "house_expert",
     "frozen": "2026-12-29",
     "commit": "d4aead3e0f47b992fac9d93e17edb448d485355e",
     "sha256": "00aed59bc1a6ea0ca8e7a3ea3cc54f7d5a4043923761bc9859461472a82fe36d"
