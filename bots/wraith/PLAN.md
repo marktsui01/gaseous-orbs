@@ -231,11 +231,11 @@ Wraith is accepted when, on held-out seeds:
 
 | Check | Bar | Result |
 | :--- | :--- | :--- |
-| Stronger than Magpie | At least 10 points better against both Verdant and Gatecrasher, 48 pairs each | Yes: +64 and +39 |
-| No worse elsewhere | Platinum score not below Magpie's by more than the error | Yes: 98 to 84 |
-| Not one-sided | Wins at least 25% against every other bot | Yes: 64 or more |
+| Stronger than Magpie | At least 10 points better against both Verdant and Gatecrasher, 48 pairs each | Yes: +69 and +45 |
+| No worse elsewhere | Platinum score not below Magpie's by more than the error | Yes: 96 to 84 |
+| Not one-sided | Wins at least 25% against every other bot | Yes: 69 or more |
 | Human pace | Stays within the `rhythm` allowance | Yes |
-| Safe | No faults, and peak fuel under 50% | Yes: 16% |
+| Safe | No faults, and peak fuel under 50% | Yes: 17% |
 
 ## Risks
 
