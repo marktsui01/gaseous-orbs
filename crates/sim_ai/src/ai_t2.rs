@@ -164,8 +164,8 @@ pub fn choose_research_field_t2_full(
             (Prt::Ar, TechField::Construction) if lvl < 2 => 69,
             (Prt::Ar, TechField::Electronics) if lvl < 1 => 74,
             (Prt::Ar, TechField::Propulsion) if lvl < 1 => 56,
-            (Prt::Ar, TechField::Energy) if lvl < 10 => 36,
-            (Prt::Ar, TechField::Energy) if lvl < 16 => 28,
+            (Prt::Ar, TechField::Energy) if lvl < 10 => crate::habitats::knob("EN1", 36.0) as i32,
+            (Prt::Ar, TechField::Energy) if lvl < 16 => crate::habitats::knob("EN2", 28.0) as i32,
             (Prt::Ar, TechField::Energy) if lvl < 22 => 26,
             (Prt::Ar, TechField::Energy) => 22,
             (Prt::Ar, TechField::Construction) if lvl < 13 => 30,
@@ -190,6 +190,7 @@ pub fn choose_research_field_t2_full(
             }
             (Prt::Ar, TechField::Propulsion) if lvl < 12 => 14,
             (Prt::Ar, TechField::Propulsion) => 2,
+            (Prt::Ar, TechField::Biotechnology) if crate::habitats::bio(emp) => 80,
             (Prt::Ar, TechField::Biotechnology)
                 if emp.tech.weapons < 24 || emp.tech.energy < 24 || emp.tech.construction < 18 =>
             {
@@ -259,7 +260,7 @@ pub fn choose_research_field_t2_full(
                     && emp.tech.weapons >= 13
                     && emp.tech.energy >= 11
                     && emp.tech.construction >= 13));
-        let skip_expensive_bio = f == TechField::Biotechnology
+        let skip_expensive_bio = f == TechField::Biotechnology && !crate::habitats::bio(emp)
             && if emp.race.prt == Prt::Ar {
                 emp.tech.weapons < 24 || emp.tech.energy < 24 || emp.tech.construction < 18
             } else {
@@ -1074,6 +1075,13 @@ pub(crate) fn build_starbase_design_t2(
                         best_defense_for_slot(emp, def.allowed_types, true, true, false),
                         fortress_slot_cap(def.max_count),
                     ),
+                };
+                let mode = crate::habitats::knob("ARMOR", 0.0) as u32;
+                let applies = is_ar || crate::habitats::knob("ARALL", 0.0) > 0.0;
+                let wants = match role { StarbaseRole::Fortress => mode & 1 > 0, StarbaseRole::LightHub => mode & 2 > 0 && is_ar, _ => false };
+                let (comp, cnt) = match crate::habitats::armour(emp) {
+                    Some(a) if applies && wants && def.allowed_types.contains(&SlotType::Armor) => (Some(a), def.max_count),
+                    _ => (comp, cnt),
                 };
                 if let Some(cid) = comp {
                     if cnt > 0 {

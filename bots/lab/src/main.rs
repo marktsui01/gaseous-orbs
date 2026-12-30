@@ -37,6 +37,7 @@ struct Bot {
 #[derive(Clone, Copy)]
 enum Brain {
     Native(PlanFn),
+    Try([usize; 7]),
     /// Loaded once and kept for the whole run.
     Frozen(&'static Frozen),
 }
@@ -112,6 +113,16 @@ fn bot_orders(bot: Bot, turn: &Turn, state: &mut Option<String>) -> Result<Empir
     let (orders, next) = match bot.brain {
         Brain::Native(plan) => catch_unwind(AssertUnwindSafe(|| plan(turn, state.as_deref())))
             .map_err(|_| "panic".to_string())?,
+        Brain::Try([q, e, b, ferry, counter, forts, gates]) => {
+            let mut p = bot_kit::house_profile(turn, AiDifficulty::Expert);
+            p.attention = (q > 0).then_some(bot_kit::sim_ai::rhythm::Attention { busy: b, quiet: q, expansion: e });
+            if ferry > 0 { p.breeder_ferry_threshold_pct = ferry as u8; }
+            use bot_kit::sim_ai::ai_profile::DesignSkill as D;
+            p.design_skill = [D::Basic, D::General, D::General, D::Counter, D::Counter][counter];
+            p.lean_battleships = counter == 2 || counter == 3;
+            p.frontier_forts = forts > 0; p.gate_routes = gates > 0;
+            (bot_kit::orders_with_profile(turn, &p), None)
+        }
         Brain::Frozen(f) => f.plan(turn, state.as_deref())?,
     };
     validate_orders_strings(&orders).map_err(|e| format!("{e:?}"))?;
@@ -308,7 +319,70 @@ fn play(bot: Bot, p: &Pairing, seat: usize) -> Game {
             .expect("house orders");
             all.insert(them, orders);
         }
+        if std::env::var("BASES").is_ok() && [2480, 2510, 2540].contains(&u.year) {
+            let e = &u.empires[&me];
+            for d in &e.designs {
+                let ps: Vec<_> = u.planets.iter().filter(|p| p.owner == Some(me) && p.starbase == Some(d.id)).collect();
+                if ps.is_empty() { continue }
+                let st = sim_core::rules::compute_design_stats_for_race(d, &e.tech, &e.race);
+                let n = ps.len() as u32;
+                let m = ps.iter().fold([0u32; 3], |a, p| [a[0] + p.surface.ironium, a[1] + p.surface.boranium, a[2] + p.surface.germanium]);
+                println!("B {} n{} {:?} arm{} sh{} wpn{:?} cost {:?} slots {:?} | avg surface {:?} res {}", u.year - 2400, n, d.hull, st.armor, st.shields, st.weapons.iter().map(|w| (w.count, w.damage_per_shot, w.range)).collect::<Vec<_>>(), st.cost, d.slots.iter().map(|s| (s.component, s.count)).collect::<Vec<_>>(), m.map(|x| x / n), ps.iter().map(|p| sim_core::rules::planet_gross_resources(p, e)).sum::<u32>() / n);
+            }
+            let mut w: Vec<_> = u.fleets.values().filter(|f| f.owner == them).flat_map(|f| f.ships.iter().map(|(d, c)| (*d, *c))).collect();
+            w.sort();
+            let o = &u.empires[&them];
+            for d in &o.designs {
+                let c: u32 = w.iter().filter(|x| x.0 == d.id).map(|x| x.1).sum();
+                let st = sim_core::rules::compute_design_stats_for_race(d, &o.tech, &o.race);
+                if c > 4 && st.is_armed() { println!("E {} x{} {:?} arm{} sh{} wpn{:?} biggest {}", u.year - 2400, c, d.hull, st.armor, st.shields, st.weapons.iter().map(|w| (w.count, w.damage_per_shot, w.range)).collect::<Vec<_>>(), u.fleets.values().filter(|f| f.owner == them).map(|f| f.ships.get(&d.id).copied().unwrap_or(0)).max().unwrap()); }
+            }
+        }
+        if std::env::var("FLOW").is_ok() && u.year % 5 == 2 {
+            let e = &u.empires[&me];
+            let mut t = [0u64; 12];
+            for p in u.planets.iter().filter(|p| p.owner == Some(me)) {
+                let q = all[&me].planet_queues.get(&p.id).unwrap_or(&p.queue);
+                let r = sim_core::rules::planet_gross_resources(p, e) as u64;
+                let big = p.starbase.and_then(|s| e.designs.iter().find(|d| d.id == s)).is_some_and(|d| sim_core::rules::hull_spec(d.hull).dock_capacity.is_none());
+                let kind = match q.first().map(|i| i.kind) { None => 0, Some(sim_core::state::QueueItemKind::Ship(id)) => if e.designs.iter().find(|d| d.id == id).is_some_and(|d| sim_core::rules::compute_design_stats_for_race(d, &e.tech, &e.race).is_armed()) { 1 } else { 2 }, Some(sim_core::state::QueueItemKind::Starbase(_)) => 3, Some(sim_core::state::QueueItemKind::MineralAlchemy) => 4, Some(k) if format!("{k:?}").contains("Packet") => 5, _ => 6 };
+                t[0] += r; t[1 + kind] += r;
+                if big { t[8] += r; if kind == 0 { t[9] += r } t[10] += p.surface.ironium as u64 } else { t[11] += p.surface.ironium as u64 }
+            }
+            println!("F {} {} {}", u.year - 2400, e.research_pct, t.map(|x| x.to_string()).join(" "));
+        }
+        let before: Vec<_> = if std::env::var("LOSS").is_ok() { u.planets.iter().filter(|p| p.owner == Some(me)).map(|p| (p.id, p.population, p.starbase)).collect() } else { vec![] };
         resolve_turn(&mut u, &all);
+        for (id, pop, sb) in before {
+            let p = u.planets.iter().find(|p| p.id == id).unwrap();
+            if p.owner != Some(me) {
+                let e = &u.empires[&me];
+                let hab = sim_core::rules::planet_habitability(p.env, &e.race);
+                let hull = sb.and_then(|s| e.designs.iter().find(|d| d.id == s)).map(|d| format!("{:?}{}", d.hull, if d.slots.is_empty() { "-bare" } else { "" })).unwrap_or("none".into());
+                let foe = u.fleets.values().any(|f| f.owner == them && (f.x - p.x).hypot(f.y - p.y) < 1.0);
+                println!("L {} {} {} {} {} {}", u.year - 2400, pop, hab, hull, if foe { "foe" } else { "nofoe" }, if p.owner.is_some() { "taken" } else { "gone" });
+            }
+        }
+        if std::env::var("PROBE").is_ok() && (u.year % 10 == 0) {
+            use sim_core::rules::*;
+            let e = &u.empires[&me];
+            let ps: Vec<_> = u.planets.iter().filter(|p| p.owner == Some(me)).collect();
+            let pop: u64 = ps.iter().map(|p| p.population as u64).sum();
+            let cap: u64 = ps.iter().map(|p| planet_max_pop(p, e) as u64).sum();
+            let hab: i64 = ps.iter().map(|p| planet_habitability(p.env, &e.race) as i64).sum();
+            let over = |x: u64| ps.iter().filter(|p| (p.population as u64) * 100 >= x * planet_max_pop(p, e).max(1) as u64).count();
+            let small = ps.iter().filter(|p| p.population < 60_000).count();
+            let hull = |h: sim_core::state::HullId| ps.iter().filter(|p| p.starbase.is_some_and(|s| e.designs.iter().any(|d| d.id == s && d.hull == h))).count();
+            use sim_core::state::HullId as H;
+            let m = ps.iter().fold([0u64; 3], |a, p| [a[0] + p.surface.ironium as u64, a[1] + p.surface.boranium as u64, a[2] + p.surface.germanium as u64]);
+            let miners: u32 = u.fleets.values().filter(|f| f.owner == me).flat_map(|f| f.ships.iter()).filter_map(|(id, c)| e.designs.iter().find(|d| d.id == *id).map(|d| compute_design_stats_for_race(d, &e.tech, &e.race).mining_rate * c)).sum();
+            let free = u.planets.iter().filter(|p| p.owner.is_none()).count();
+            let freegood = u.planets.iter().filter(|p| p.owner.is_none() && planet_habitability(p.env, &e.race) > 0).count();
+            let cols = u.fleets.values().filter(|f| f.owner == me).map(|f| f.cargo_colonists as u64).sum::<u64>();
+            let ql = ps.iter().filter(|p| p.queue.is_empty()).count();
+            let res: u32 = ps.iter().map(|p| planet_gross_resources(p, e)).sum();
+            println!("P {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}", u.year - 2400, ps.len(), pop / 1000, cap / 1000, hab / ps.len().max(1) as i64, over(25), over(50), small, res, e.tech.energy, e.tech.weapons, e.tech.construction, hull(H::OrbitalFort), hull(H::SpaceDock), hull(H::OrbitalStarbase), hull(H::UltraStation), hull(H::DeathStar), m[0], m[1], m[2], miners, free, freegood, cols / 1000, ql);
+        }
         curve.push(ArenaScorePoint {
             year: u.year,
             stats: compute_empire_turn_stats(&u),
@@ -549,6 +623,10 @@ fn find_bot(name: &str) -> Result<Bot, String> {
         "standard" => Brain::Native(|t, _| (house_orders(t, AiDifficulty::Standard), None)),
         "hard" => Brain::Native(|t, _| (house_orders(t, AiDifficulty::Hard), None)),
         "expert" => Brain::Native(bot_kit::plan_expert),
+        t if t.starts_with("try-") => {
+            let v: Vec<usize> = t[4..].split('-').map(|x| x.parse().unwrap()).collect();
+            Brain::Try([v[0], v[1], v[2], v[3], v[4], v[5], v[6]])
+        }
         _ => Brain::Frozen(Box::leak(Box::new(Frozen::load(id)?))),
     };
     Ok(Bot {

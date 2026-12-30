@@ -1648,7 +1648,7 @@ fn ar_goals(ctx: &EmpirePlan, yard: &Yard, designs: &YardDesigns) -> ArGoals {
         .ar_warship_first_cap
         .unwrap_or(12)
         .clamp(6, 60);
-    let ar_need_warships_first = is_ar_col
+    let ar_need_warships_first = is_ar_col && crate::habitats::knob("NOWF", 0.0) == 0.0
         && (ar_unlim_sbs >= ar_wf_min_sbs || rush_alarm)
         && inv.raw_miners >= 4
         && inv.warships < ar_wf_cap
@@ -1736,9 +1736,9 @@ fn next_economy_ship(ctx: &EmpirePlan, yard: &Yard, queued: &QueuedBuilds) -> Op
     };
     let ar_unlim_sbs_est = unlimited_docks as u32;
     let sb_col_cap = if is_ar_col {
-        (ar_unlim_sbs_est * 2 + 4)
-            .min(colonizer_cap)
-            .min(if view.year >= 2450 { 8 } else { 12 })
+        { let k = crate::habitats::knob("COL", 1.0) as u32; ((ar_unlim_sbs_est * 2 + 4) * k)
+            .min(colonizer_cap * k)
+            .min(if view.year >= 2450 { 8 * k } else { 12 * k }) }
     } else {
         (owned_sb_count as u32 * 3 + 2).min(colonizer_cap)
     };
@@ -1778,7 +1778,7 @@ fn next_economy_ship(ctx: &EmpirePlan, yard: &Yard, queued: &QueuedBuilds) -> Op
         buildable(ShipRole::Scout, scout_design_id, 1)
     } else if inv.colony_ships + queued.colony_ships < sb_col_cap
         && (!is_ar_col
-            || ((!ar_need_warships_first && (inv.colony_ships < 6 || starved_yards < 4))
+            || ((!ar_need_warships_first && (inv.colony_ships < 6 * crate::habitats::knob("COL", 1.0) as u32 || starved_yards < 4))
                 && (inv.raw_miners >= 1 || inv.colony_ships == 0 || planet_miner_id.is_none())))
     {
         buildable(ShipRole::ColonyShip, colony_design_id, 1)
@@ -1986,7 +1986,7 @@ fn next_combat_ship(ctx: &EmpirePlan, yard: &Yard, queued: &QueuedBuilds) -> Opt
         return None;
     }
     next_support_ship(ctx, yard, queued).or_else(|| {
-        choose_warship(ctx, yard).map(|wid| (ShipRole::Warship, wid, warship_batch(ctx, yard, wid)))
+        choose_warship(ctx, yard).map(|wid| (ShipRole::Warship, wid, warship_batch(ctx, yard, wid) * if is_ar_col { crate::habitats::knob("BATCH", 1.0) as u32 } else { 1 }))
     })
 }
 

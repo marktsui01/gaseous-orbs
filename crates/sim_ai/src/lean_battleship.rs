@@ -128,12 +128,13 @@ fn enemy_uses_beams(view: &PlayerView) -> bool {
 pub fn modernise(view: &PlayerView, orders: &mut EmpireOrders) {
     let emp = &view.empire;
     // This race has its own contest between designs, and did no better with this one.
-    if emp.race.prt == Prt::Ar {
+    if emp.race.prt == Prt::Ar && crate::habitats::knob("LEAN", 0.0) == 0.0 {
         return;
     }
     let didx = DesignIndex::new(emp);
     let current = battleship(emp).and_then(|id| emp.designs.iter().find(|d| d.id == id));
     let wanted = blueprint(emp, view.width, enemy_uses_beams(view));
+    if std::env::var("DBGL").is_ok() && emp.race.prt == Prt::Ar && view.year % 10 == 0 { println!("DL {} hull {} wanted {} count {} new {} bio {} con {} have {}", view.year - 2400, hull_unlocked(emp, HullId::Battleship), wanted.is_some(), didx.ship_design_count(), orders.new_designs.len(), emp.tech.biotechnology, emp.tech.construction, current.is_some()); }
     let is_rival = |d: &ShipDesign| d.hull == HullId::Battleship && !is_lean(d);
     if let Some(design) = wanted {
         let core = |d: &ShipDesign| -> BTreeSet<ComponentId> {
@@ -167,6 +168,18 @@ pub fn modernise(view: &PlayerView, orders: &mut EmpireOrders) {
             if planet.surface.ironium < cost.minerals.ironium * item.count.max(1) {
                 item.kind = QueueItemKind::Ship(ours);
             }
+        }
+    }
+    if emp.race.prt == Prt::Ar && crate::habitats::knob("LEAN", 0.0) >= 2.0 {
+        let Some(d) = emp.designs.iter().find(|d| d.id == ours) else { return };
+        let cost = compute_design_stats_for_race(d, &emp.tech, &emp.race).cost;
+        for p in &view.owned_planets {
+            let dock = p.starbase.and_then(|s| emp.designs.iter().find(|d| d.id == s)).is_some_and(|d| hull_spec(d.hull).dock_capacity.is_none());
+            let q = orders.planet_queues.get(&p.id).unwrap_or(&p.queue);
+            if !dock || !q.is_empty() { continue }
+            let m = &p.surface; let c = &cost.minerals;
+            let n = (m.ironium / c.ironium.max(1)).min(m.boranium / c.boranium.max(1)).min(m.germanium / c.germanium.max(1)).min(sim_core::rules::planet_gross_resources(p, emp) * 4 / cost.resources.max(1)).min(5);
+            if n > 0 { orders.planet_queues.insert(p.id, vec![sim_core::state::BuildQueueItem::new(QueueItemKind::Ship(ours), n)]); }
         }
     }
 }

@@ -397,6 +397,7 @@ pub fn plan_turn_with_profile(
     } else {
         plan_turn_modern(view, profile, rng)
     };
+    crate::habitats::grow(view, &mut orders);
     if profile.lean_battleships {
         crate::lean_battleship::modernise(view, &mut orders);
     }

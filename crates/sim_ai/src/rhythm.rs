@@ -111,7 +111,11 @@ pub fn pace(
     let mut jobs = jobs(view, &wanted);
     jobs.sort_by_key(|(rank, order, ..)| (*rank, *order));
     let mut ops: Vec<usize> = Vec::new();
-    for (_, _, cost, job) in jobs {
+    let probe = std::env::var("JOBS").is_ok();
+    for (rank, order, cost, job) in jobs {
+        if probe {
+            println!("J {} {} {} {} {} {}", year / 50 * 50, if is_busy(year) { "busy" } else { "quiet" }, rank as u8, order.0 as u8, cost, if cost > left { "drop" } else { "keep" });
+        }
         if cost > left {
             continue;
         }
@@ -215,7 +219,11 @@ fn jobs(view: &PlayerView, wanted: &EmpireOrders) -> Vec<(Rank, (Kind, i64), usi
             } else {
                 Rank::Housekeeping
             };
-            out.push((rank, (Kind::Queues, -output(p)), 1, Job::Queue(p.id)));
+            let hungry = crate::habitats::knob("QFIRST", 0.0) > 0.0 && p.is_orbital_colony && p.queue.is_empty()
+                && p.starbase.and_then(|s| view.empire.designs.iter().find(|d| d.id == s)).is_some_and(|d| sim_core::rules::hull_spec(d.hull).dock_capacity.is_none());
+            let kind = if hungry { Kind::Settlers } else { Kind::Queues };
+            let order = if hungry { i64::MIN / 2 - output(p) } else { -output(p) };
+            out.push((rank, (kind, order), 1, Job::Queue(p.id)));
         }
         if let Some((dest, warp)) = wanted.planet_packet_orders.get(&p.id) {
             if p.packet_dest != *dest || (dest.is_some() && p.packet_warp != *warp) {

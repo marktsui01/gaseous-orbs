@@ -13,6 +13,7 @@ pub mod ar_vcr;
 pub mod forts;
 pub mod gates;
 pub mod lean_battleship;
+pub mod habitats;
 pub mod rhythm;
 
 pub use ai::{
