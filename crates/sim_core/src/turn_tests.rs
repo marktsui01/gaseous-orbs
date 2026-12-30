@@ -1,6 +1,6 @@
 use super::*;
 use crate::galaxy::generate_galaxy;
-use crate::rules::{compute_design_stats, starbase_upgrade_cost};
+use crate::rules::{compute_design_stats, race_preset, starbase_upgrade_cost};
 use crate::state::{
     BuildQueueItem, ComponentId, HullId, ShipDesign, SlotAssignment, TechLevels,
 };
@@ -8058,4 +8058,158 @@ fn order_design_ids_are_kept_when_near_and_reassigned_when_far() {
     assert_eq!(id_of("Near"), near_id);
     assert_eq!(id_of("Far"), near_id + 1);
     assert_eq!(g.next_design_id, near_id + 2);
+}
+
+/// A Super Stealth thief 20 ly behind an enemy freighter that carries 100/50/25 kT, far from any planet.
+fn thief_and_freighter(scanner: ComponentId) -> UniverseState {
+    let mut g = generate_galaxy(21, 24, 2);
+    g.empires.get_mut(&1).unwrap().race = race_preset(Prt::Ss);
+    for e in g.empires.values_mut() {
+        e.tech = TechLevels::new(16, 16, 16, 16, 16, 16);
+    }
+    let slot = |slot_index, component, count| SlotAssignment {
+        slot_index,
+        component,
+        count,
+    };
+    let mut design = |owner, hull, slots| {
+        let d = ShipDesign {
+            id: 0,
+            name: format!("{hull:?}"),
+            hull,
+            slots,
+        };
+        add_design_to_empire(&mut g, owner, d).unwrap().id
+    };
+    let thief = design(
+        1,
+        HullId::Rogue,
+        vec![slot(0, ComponentId::AlphaDrive8, 2), slot(3, scanner, 1)],
+    );
+    let freighter = design(
+        2,
+        HullId::MediumFreighter,
+        vec![slot(0, ComponentId::QuickJump5, 1)],
+    );
+    g.fleets.clear();
+    for (id, owner, did, x, cargo) in [
+        (900, 1, thief, -500.0, Minerals::zero()),
+        (901, 2, freighter, -480.0, Minerals::new(100, 50, 25)),
+    ] {
+        let fleet = Fleet {
+            id,
+            name: "F".into(),
+            owner,
+            x,
+            y: -500.0,
+            ships: [(did, 1)].into_iter().collect(),
+            armor_damage: BTreeMap::new(),
+            cargo_colonists: 0,
+            cargo_minerals: cargo,
+            fuel: 400,
+            repeat_orders: false,
+            battle_plan: BattlePlan::default(),
+            waypoints: vec![Waypoint {
+                x: -400.0,
+                y: -500.0,
+                planet_id: None,
+                target_fleet_id: (id == 900).then_some(901),
+                warp: if id == 900 { 8 } else { 4 },
+                task: if id == 900 {
+                    WaypointTask::StealCargo
+                } else {
+                    WaypointTask::None
+                },
+            }],
+        };
+        g.fleets.insert(id, fleet);
+    }
+    g
+}
+
+#[test]
+fn thief_chases_and_robs_a_moving_freighter_in_deep_space() {
+    for scanner in [
+        ComponentId::PickPocketScanner,
+        ComponentId::RobberBaronScanner,
+    ] {
+        let mut g = thief_and_freighter(scanner);
+        resolve_turn(&mut g, &BTreeMap::new());
+        assert_eq!(g.fleets[&900].x, g.fleets[&901].x);
+        assert_eq!(g.fleets[&900].cargo_minerals, Minerals::new(100, 50, 25));
+        assert_eq!(g.fleets[&901].cargo_minerals, Minerals::zero());
+        assert!(g.turn_logs[&1]
+            .iter()
+            .any(|e| matches!(e, TurnEvent::StoleCargo { fleet_id: 900, .. })));
+        assert!(g.turn_logs[&2]
+            .iter()
+            .any(|e| matches!(e, TurnEvent::StealthRaidersStoleCargo { .. })));
+    }
+}
+
+#[test]
+fn thief_without_a_stealing_scanner_takes_nothing() {
+    let mut g = thief_and_freighter(ComponentId::ChameleonScanner);
+    resolve_turn(&mut g, &BTreeMap::new());
+    assert_eq!(g.fleets[&900].cargo_minerals, Minerals::zero());
+    assert_eq!(g.fleets[&901].cargo_minerals, Minerals::new(100, 50, 25));
+}
+
+#[test]
+fn only_the_robber_baron_robs_planets() {
+    for (scanner, expected) in [
+        (ComponentId::PickPocketScanner, 0),
+        (ComponentId::RobberBaronScanner, 500),
+    ] {
+        let mut g = thief_and_freighter(scanner);
+        g.fleets.remove(&901);
+        let p = g.planets.iter_mut().find(|p| p.owner == Some(2)).unwrap();
+        assert!(p.starbase.is_some());
+        p.surface = Minerals::new(2000, 2000, 2000);
+        let (x, y, pid) = (p.x, p.y, p.id);
+        let f = g.fleets.get_mut(&900).unwrap();
+        (f.x, f.y) = (x, y);
+        let wp = &mut f.waypoints[0];
+        (wp.x, wp.y, wp.planet_id, wp.target_fleet_id) = (x, y, Some(pid), None);
+        resolve_turn(&mut g, &BTreeMap::new());
+        assert_eq!(g.fleets[&900].cargo_minerals.total(), expected);
+    }
+}
+
+#[test]
+fn repeat_orders_keep_a_thief_looping_between_its_mark_and_home() {
+    let mut g = thief_and_freighter(ComponentId::RobberBaronScanner);
+    g.fleets.remove(&901);
+    let mark = g.planets.iter().position(|p| p.owner == Some(2)).unwrap();
+    let home = g.planets.iter().position(|p| p.owner == Some(1)).unwrap();
+    let (hx, hy) = (g.planets[home].x, g.planets[home].y);
+    g.planets[mark].x = hx + 60.0;
+    g.planets[mark].y = hy;
+    let f = g.fleets.get_mut(&900).unwrap();
+    (f.x, f.y, f.repeat_orders) = (hx, hy, true);
+    f.waypoints = [
+        (mark, WaypointTask::StealCargo),
+        (home, WaypointTask::UnloadAll),
+    ]
+    .into_iter()
+    .map(|(i, task)| Waypoint {
+        x: g.planets[i].x,
+        y: hy,
+        planet_id: Some(g.planets[i].id),
+        target_fleet_id: None,
+        warp: 8,
+        task,
+    })
+    .collect();
+    let mut thefts = 0;
+    for _ in 0..8 {
+        g.planets[mark].surface = Minerals::new(2000, 2000, 2000);
+        resolve_turn(&mut g, &BTreeMap::new());
+        thefts += g.turn_logs[&1]
+            .iter()
+            .filter(|e| matches!(e, TurnEvent::StoleCargo { .. }))
+            .count();
+    }
+    // One year each way, so it robs every second year.
+    assert!((3..=4).contains(&thefts), "{thefts} thefts in 8 years");
 }

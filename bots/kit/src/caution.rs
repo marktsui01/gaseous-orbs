@@ -1,10 +1,10 @@
 //! Second-guesses Expert's fleet orders with battle forecasts.
 
 use crate::forecast::{Forecaster, Side};
-use bot_kit::is_enemy;
-use bot_kit::sim_ai::ai_t1::{fleet_ideal_warp, safe_fuel_warp_t1};
-use bot_kit::sim_ai::ar_vcr::best_known_enemy_starbase_for_planet;
-use bot_kit::sim_core::state::{
+use crate::is_enemy;
+use sim_ai::ai_t1::{fleet_ideal_warp, safe_fuel_warp_t1};
+use sim_ai::ar_vcr::best_known_enemy_starbase_for_planet;
+use sim_core::state::{
     BattlePlan, DesignId, EmpireOrders, Fleet, FleetId, FleetOp, Planet, PlanetReportView,
     PlayerView, ShipDesign, TargetPriority, Waypoint, WaypointTask,
 };

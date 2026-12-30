@@ -61,6 +61,17 @@ fn cargo_rank(k: &ComponentKind) -> u32 {
     }
 }
 
+fn beam_rank(k: &ComponentKind) -> u32 {
+    match k {
+        ComponentKind::Beam {
+            damage,
+            is_sapper: false,
+            ..
+        } => *damage,
+        _ => 0,
+    }
+}
+
 fn fuel_rank(k: &ComponentKind) -> u32 {
     match k {
         ComponentKind::FuelTank { capacity } => *capacity,
@@ -68,8 +79,8 @@ fn fuel_rank(k: &ComponentKind) -> u32 {
     }
 }
 
-/// The best troop raider this empire can build now.
-pub fn design(emp: &Empire, year: u32) -> Option<ShipDesign> {
+/// The best troop raider this empire can build now. An armed one gives up a hold for beams.
+pub fn design(emp: &Empire, year: u32, armed: bool) -> Option<ShipDesign> {
     if !hull_unlocked(emp, HullId::Rogue) {
         return None;
     }
@@ -108,7 +119,9 @@ pub fn design(emp: &Empire, year: u32) -> Option<ShipDesign> {
                         .find(|&c| component_unlocked_any(emp, c, def.allowed_types)),
                     SlotType::General => {
                         general += 1;
-                        let rank = if general <= pods {
+                        let rank = if armed && general == 1 {
+                            beam_rank
+                        } else if general <= pods {
                             cargo_rank
                         } else {
                             fuel_rank
@@ -149,13 +162,13 @@ pub struct Designs {
     pub retire: Vec<DesignId>,
 }
 
-pub fn plan_designs(emp: &Empire, year: u32) -> Designs {
+pub fn plan_designs(emp: &Empire, year: u32, armed: bool) -> Designs {
     let best = emp
         .designs
         .iter()
         .filter(|d| is_thief(d))
         .max_by_key(|d| (throughput(d, emp), d.id));
-    let new = design(emp, year)
+    let new = design(emp, year, armed)
         .filter(|n| best.is_none_or(|b| throughput(n, emp) > throughput(b, emp) * 5 / 4));
     Designs {
         build: best.map(|d| d.id),

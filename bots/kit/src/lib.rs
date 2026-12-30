@@ -11,6 +11,8 @@ use sim_core::state::{AiDifficulty, EmpireId, EmpireOrders, FleetId, PlayerView,
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 
+pub mod caution;
+pub mod forecast;
 pub mod rhythm;
 
 pub use sim_ai;
@@ -176,6 +178,13 @@ pub fn is_enemy(view: &PlayerView, owner: EmpireId) -> bool {
     let me = view.empire.id;
     owner != me
         && (!view.teams.contains_key(&owner) || view.teams.get(&owner) != view.teams.get(&me))
+}
+
+#[cfg(test)]
+fn test_view() -> PlayerView {
+    let raw = include_str!("../../../docs/examples/bot_turn_request.json");
+    let mut request: serde_json::Value = serde_json::from_str(raw).unwrap();
+    serde_json::from_str(&request["view"].take().to_string()).unwrap()
 }
 
 #[cfg(test)]

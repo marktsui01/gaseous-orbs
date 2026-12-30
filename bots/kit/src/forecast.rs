@@ -1,13 +1,13 @@
 //! Runs the real combat code on battles that have not happened yet.
 
-use bot_kit::sim_core::combat::{resolve_battle_with_races, BattleParticipant};
-use bot_kit::sim_core::rules::{compute_design_stats_for_race, hull_spec, race_preset};
-use bot_kit::sim_core::state::{
+use rand_chacha::rand_core::SeedableRng;
+use rand_chacha::ChaCha8Rng;
+use sim_core::combat::{resolve_battle_with_races, BattleParticipant};
+use sim_core::rules::{compute_design_stats_for_race, hull_spec, race_preset};
+use sim_core::state::{
     BattlePlan, BattleTactic, ComponentId, ComputedShipStats, DesignId, Empire, HullId, Prt,
     RaceConfig, ShipDesign, TargetPriority, TechLevels,
 };
-use rand_chacha::rand_core::SeedableRng;
-use rand_chacha::ChaCha8Rng;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
@@ -270,7 +270,7 @@ fn likely_race(d: &ShipDesign) -> RaceConfig {
 mod tests {
     use super::*;
     use crate::test_view;
-    use bot_kit::sim_core::state::SlotAssignment;
+    use sim_core::state::SlotAssignment;
 
     fn armed_side(emp: &Empire, count: u32) -> Side {
         let design = ShipDesign {

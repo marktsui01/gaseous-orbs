@@ -1,6 +1,6 @@
 //! Picks warship designs by fighting them, at equal cost, against the enemy designs seen so far.
 
-use crate::forecast::{house_tactic, Forecaster, Side};
+use bot_kit::forecast::{house_tactic, Forecaster, Side};
 use bot_kit::is_enemy;
 use bot_kit::sim_ai::ai_t2::{
     analyze_seen_threats_from_view, best_engine_for_map, build_warship_design_t2_with_map,
