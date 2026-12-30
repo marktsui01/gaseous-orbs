@@ -19,6 +19,7 @@ import {
   isFleetIdle,
   isInvasionSuccessLog,
   isOrderWarningLog,
+  isPhoneLayout,
   isPlanetIdle,
   isTeammate,
   lastGameStorageKey,
@@ -36,6 +37,7 @@ import {
 import { ArenaModalController } from "./arena.js";
 import { DesignerController } from "./designer.js";
 import { describeMapHit } from "./map_touch.js";
+import { shipIconSvg, shipLegendHtml, SHIP_TYPES } from "./ship_icons.js";
 import { renderInspector } from "./planet_panel.js";
 import { ReportsController } from "./reports.js";
 import { DEFAULT_MAP_LAYERS, formatCompactMass, formatCompactPop, StarmapView } from "./starmap.js";
@@ -52,7 +54,12 @@ function fmtCompactHud(n) {
   return String(v);
 }
 
-const TEXT_SCALES = [100, 115, 130];
+const TEXT_SCALES = [85, 100, 115, 130];
+const MAP_SIZE_LABELS = { small: "Small", normal: "Normal", large: "Large" };
+const MAP_SIZES = {
+  text: { label: "Map text", scale: { small: 0.78, normal: 1, large: 1.22 } },
+  icons: { label: "Map icons", scale: { small: 0.68, normal: 1, large: 1.3 } },
+};
 const THEMES = ["soft", "warm", "classic"];
 const THEME_LABELS = { soft: "Soft", warm: "Warm", classic: "Classic" };
 const SCANNER_MODES = ["coverage", "selected", "off"];
@@ -70,12 +77,7 @@ function loadSavedMapLayers() {
     const raw = localStorage.getItem("stars_map_layers_v1");
     if (!raw) return { ...DEFAULT_MAP_LAYERS };
     const parsed = JSON.parse(raw);
-    return {
-      minefields: parsed.minefields !== false,
-      friendlyFleets: parsed.friendlyFleets !== false,
-      enemyFleets: parsed.enemyFleets !== false,
-      patrolZones: parsed.patrolZones !== false,
-    };
+    return Object.fromEntries(Object.keys(DEFAULT_MAP_LAYERS).map((key) => [key, parsed[key] !== false]));
   } catch {
     return { ...DEFAULT_MAP_LAYERS };
   }
@@ -111,6 +113,10 @@ const state = {
   theme: localStorage.getItem("stars_theme") || "soft",
   scannerMode: localStorage.getItem("stars_scanner_mode") || "coverage",
   mapLayers: loadSavedMapLayers(),
+  mapSizes: {
+    text: localStorage.getItem("stars_map_text_size"),
+    icons: localStorage.getItem("stars_map_icon_size"),
+  },
   historyNodes: [],
   historyGameId: null,
   historyPov: null,
@@ -282,6 +288,7 @@ const els = {
   mobilePlotBanner: document.getElementById("mobile-plot-banner"),
   mobilePlotLabel: document.getElementById("mobile-plot-label"),
   inspectorContent: document.getElementById("inspector-content"),
+  inspectorScroll: document.getElementById("inspector-scroll"),
   btnEndTurn: document.getElementById("btn-end-turn"),
   btnPlotMode: document.getElementById("btn-plot-mode"),
   btnToggleScanners: document.getElementById("btn-toggle-scanners"),
@@ -294,6 +301,7 @@ const els = {
   layerEnemyFleets: document.getElementById("layer-enemy-fleets"),
   layerPatrolZones: document.getElementById("layer-patrol-zones"),
   layerIdleFleets: document.getElementById("layer-idle-fleets"),
+  layerShipTypes: document.getElementById("layer-ship-types"),
   btnTextScale: document.getElementById("btn-text-scale"),
   btnTheme: document.getElementById("btn-theme"),
   savedGamesList: document.getElementById("saved-games-list"),
@@ -377,21 +385,45 @@ const els = {
   toastContainer: document.getElementById("toast-container"),
 };
 
-// Keep in step with the phone @media queries in styles.css. The second half is a phone held
-// sideways: larger models are wider than 860px there but still under 480px tall.
-const PHONE_QUERY = "(max-width: 860px), (max-width: 960px) and (max-height: 480px)";
+// A phone held sideways: larger models are wider than 860px there but still under 480px tall.
+// Keep in step with the @media queries in styles.css, like isPhoneLayout.
 const PHONE_LANDSCAPE_QUERY = "(max-width: 960px) and (max-height: 480px) and (orientation: landscape)";
-const PHONE_TEXT_SCALES = { 100: 1, 115: 1.12, 130: 1.25 };
+const PHONE_TEXT_SCALES = { 85: 1, 100: 1, 115: 1.12, 130: 1.25 };
 
-function isMobileLayout() {
-  return window.matchMedia(PHONE_QUERY).matches;
+/** Sideways, height is scarce and the top bar has a gap: Find, View and Tools go there if they fit. */
+function placeMapToolbar() {
+  const toolbar = document.getElementById("map-toolbar");
+  const shown = (side) => [...document.querySelectorAll(`.${side} > :not(#btn-end-turn)`)].filter((el) => el.offsetWidth > 0);
+  const sideways = window.matchMedia(PHONE_LANDSCAPE_QUERY).matches;
+  // The bar and the toolbar are both away while a panel is open sideways
+  if (sideways && document.body.classList.contains("mobile-sheet-open")) return;
+  const from = sideways ? Math.max(0, ...shown("hud-left").map((el) => el.getBoundingClientRect().right)) + 8 : 0;
+  const to = sideways ? Math.min(window.innerWidth, ...shown("hud-right").map((el) => el.getBoundingClientRect().left)) - 8 : 0;
+  const fits = to - from >= 150;
+  toolbar.classList.toggle("in-hud", fits);
+  toolbar.classList.toggle("in-hud-tight", fits && to - from < 290);
+  toolbar.style.setProperty("--hud-gap-left", `${from}px`);
+  toolbar.style.setProperty("--hud-gap-right", `${window.innerWidth - to}px`);
+}
+
+/** Phones: nothing but the map, until something on it is opened. */
+function setMapFull(full) {
+  document.body.classList.toggle("map-full", full);
+  const btn = document.getElementById("btn-map-full");
+  btn?.classList.toggle("active", full);
+  btn?.setAttribute("aria-pressed", String(full));
+  setMapToolsOpen(false);
+  syncMapLayout();
+  starmap.resize();
+  starmap.fitGalaxy();
 }
 
 /** Tells the map how to draw itself and which part of it panels leave visible. */
 function syncMapLayout() {
   if (!starmap) return;
-  const phone = isMobileLayout();
+  const phone = isPhoneLayout();
   starmap.setCompact(phone, PHONE_TEXT_SCALES[state.textScale] || 1);
+  placeMapToolbar();
   const canvas = document.getElementById("starmap-canvas")?.getBoundingClientRect();
   if (!phone || !canvas) {
     starmap.setInsets();
@@ -409,15 +441,38 @@ function syncMapLayout() {
     starmap.setInsets({ bottom: Math.max(0, canvas.bottom - canvas.top - Math.max(120, sheetTop - canvas.top)) });
   } else {
     const toolbarH = document.getElementById("map-toolbar")?.offsetHeight || 0;
-    starmap.setInsets({ top: toolbarH + 8, bottom: 60 });
+    starmap.setInsets({ top: document.body.classList.contains("map-full") ? 0 : toolbarH + 8, bottom: 60 });
   }
 }
 
 function setMobileSheet(mode) {
   const valid = mode === "half" || mode === "full" ? mode : "closed";
+  const [opens, closes] = [state.mobileSheet === "closed" && valid !== "closed", state.mobileSheet !== "closed" && valid === "closed"];
+  const fitted = starmap.isFitted();
+  const centered = starmap.isWhereCentered();
+  if (opens) {
+    state.mapBeforeSheet = { x: starmap.camX, y: starmap.camY, scale: starmap.scale, fitted };
+    starmap.centered = null;
+  }
   state.mobileSheet = valid;
   applyMobileSheetState();
+  if (closes && isPhoneLayout()) restoreMapAfterSheet(fitted, centered);
   closeMapChooser();
+}
+
+/** A panel pushes the map aside to show its subject. Undo that, unless the player has moved the map since. */
+function restoreMapAfterSheet(fitted, centered) {
+  const before = state.mapBeforeSheet;
+  if (!before || (!fitted && !centered)) return;
+  if (fitted || before.fitted) {
+    starmap.fitGalaxy();
+    return;
+  }
+  starmap.camX = before.x;
+  starmap.camY = before.y;
+  starmap.scale = before.scale;
+  starmap.render();
+  revealSheetSubject();
 }
 
 function applyMobileSheetState() {
@@ -425,9 +480,11 @@ function applyMobileSheetState() {
   if (els.inspectorDock) {
     els.inspectorDock.setAttribute("data-sheet", sheet);
   }
-  const showPlot = isMobileLayout() && Boolean(starmap?.plotMode) && state.selection.type === "fleet";
+  const showPlot = isPhoneLayout() && Boolean(starmap?.plotMode) && state.selection.type === "fleet";
   document.body.classList.toggle("mobile-sheet-open", sheet !== "closed");
   document.body.classList.toggle("mobile-plot-active", showPlot);
+  // Bars come and go with the panel, which changes the map's size
+  if (isPhoneLayout()) starmap.resizeInPlace();
   syncMapLayout();
   if (els.btnSheetExpand) {
     els.btnSheetExpand.textContent = sheet === "full" ? "▼" : "▲";
@@ -498,6 +555,8 @@ function stepSheet(step) {
   if (!picker?.items.length) return;
   const at = picker.items.findIndex((it) => it.id === picker.currentId);
   const next = at < 0 ? (step > 0 ? 0 : picker.items.length - 1) : (at + step + picker.items.length) % picker.items.length;
+  // Stepping keeps your place, to compare the same thing across colonies
+  state.inspectorSubject = inspectorSubject(picker.items[next].id);
   picker.select(picker.items[next].id);
 }
 
@@ -527,14 +586,20 @@ function openMapChooser(hits, onPick, { forPlot = false } = {}) {
   const list = document.getElementById("map-chooser-list");
   if (!box || !list) return;
   // An open sheet would cover the list
-  if (isMobileLayout()) setMobileSheet("closed");
+  if (isPhoneLayout()) setMobileSheet("closed");
   document.getElementById("map-chooser-title").textContent = forPlot ? "Send the fleet to…" : "Which one?";
   list.innerHTML = hits
     .map((hit, idx) => {
       const d = describeMapHit(state.gameState, hit);
+      const type = d.icon === "fleet" ? starmap.shipTypeOf([hit.item]) : "unknown";
+      const icon =
+        d.icon === "fleet"
+          ? `<i class="map-choice-ship" aria-hidden="true">${shipIconSvg(type)}</i>`
+          : `<i class="map-choice-icon icon-${d.icon}" aria-hidden="true"></i>`;
+      const detail = type === "unknown" ? d.detail : `${SHIP_TYPES[type].label} • ${d.detail}`;
       return `<button type="button" class="map-choice tone-${d.tone}" data-choice="${idx}">
-        <i class="map-choice-icon icon-${d.icon}" aria-hidden="true"></i>
-        <span><strong>${escHtml(d.title)}</strong><span class="map-choice-detail">${escHtml(d.detail)}</span></span>
+        ${icon}
+        <span><strong>${escHtml(d.title)}</strong><span class="map-choice-detail">${escHtml(detail)}</span></span>
       </button>`;
     })
     .join("");
@@ -550,7 +615,7 @@ function openMapChooser(hits, onPick, { forPlot = false } = {}) {
 
 /** On phones, brings the selected object out from behind the sheet that just opened. */
 function revealOnMap(item) {
-  if (isMobileLayout() && item) starmap.ensureVisible(item.x, item.y);
+  if (isPhoneLayout() && item) starmap.ensureVisible(item.x, item.y);
 }
 
 function syncMapModeButtons() {
@@ -595,8 +660,8 @@ function renderAlertsContainers() {
       .map(
         (al, idx) => `<button type="button" class="hud-alert-row ${escHtml(al.severity)}" data-alert-idx="${idx}">
           <div class="row-between" style="width:100%;gap:6px;">
-            <strong style="font-size:12.5px;">${escHtml(al.label)}</strong>
-            <span class="badge ${al.severity === "danger" ? "badge-danger" : al.severity === "warn" ? "badge-warn" : "badge-info"}" style="font-size:10.5px;">${al.severity === "danger" ? "Risk" : al.severity === "warn" ? "Check" : "Info"}</span>
+            <strong style="font-size:max(var(--fs-min), calc(12.5px * var(--fs-scale)));">${escHtml(al.label)}</strong>
+            <span class="badge ${al.severity === "danger" ? "badge-danger" : al.severity === "warn" ? "badge-warn" : "badge-info"}" style="font-size:max(var(--fs-min), calc(10.5px * var(--fs-scale)));">${al.severity === "danger" ? "Risk" : al.severity === "warn" ? "Check" : "Info"}</span>
           </div>
           <span class="muted small-note">${escHtml(al.detail)}${al.keyHint ? `<span class="key-hint"> (${escHtml(al.keyHint)})</span>` : ""}</span>
         </button>`
@@ -631,7 +696,7 @@ function syncToastBottom() {
     pane.style.setProperty("--map-legend-h", `${Math.ceil(legendH || 42)}px`);
     pane.style.setProperty("--map-toolbar-h", `${Math.ceil(toolbarH || 40)}px`);
   }
-  if (isMobileLayout()) {
+  if (isPhoneLayout()) {
     const specBar = els.mobileSpectatorBar;
     const replayBar = els.replayBar;
     const specVisible = Boolean(specBar && !specBar.classList.contains("hidden"));
@@ -674,6 +739,48 @@ function applyTextScale(scale) {
   syncMapLayout();
   starmap?.resize?.();
   syncToastBottom();
+}
+
+/** Size of the names or the markers on the map, apart from the size of all other text. */
+function applyMapSize(kind, size) {
+  const valid = size in MAP_SIZE_LABELS ? size : "normal";
+  state.mapSizes[kind] = valid;
+  localStorage.setItem(kind === "text" ? "stars_map_text_size" : "stars_map_icon_size", valid);
+  starmap.setMapSizes({
+    text: MAP_SIZES.text.scale[state.mapSizes.text],
+    icons: MAP_SIZES.icons.scale[state.mapSizes.icons],
+  });
+  document.querySelectorAll(`[data-map-size-group="${kind}"] [data-size]`).forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.size === valid);
+    btn.setAttribute("aria-pressed", String(btn.dataset.size === valid));
+  });
+  document.querySelectorAll(`[data-map-size-cycle="${kind}"]`).forEach((btn) => {
+    btn.textContent = `${MAP_SIZES[kind].label}: ${MAP_SIZE_LABELS[valid]}`;
+  });
+}
+
+function wireMapSizes() {
+  document.querySelectorAll("[data-map-size-group]").forEach((group) => {
+    group.innerHTML = Object.entries(MAP_SIZE_LABELS)
+      .map(([size, label]) => `<button type="button" class="quick-chip" data-size="${size}">${label}</button>`)
+      .join("");
+    group.addEventListener("click", (e) => {
+      const size = e.target.closest("[data-size]")?.dataset.size;
+      if (size) applyMapSize(group.dataset.mapSizeGroup, size);
+    });
+  });
+  document.querySelectorAll("[data-map-size-cycle]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const kind = btn.dataset.mapSizeCycle;
+      const sizes = Object.keys(MAP_SIZE_LABELS);
+      applyMapSize(kind, sizes[(sizes.indexOf(state.mapSizes[kind]) + 1) % sizes.length]);
+    })
+  );
+  document.querySelectorAll("[data-ship-legend]").forEach((el) => {
+    el.innerHTML = shipLegendHtml();
+  });
+  applyMapSize("text", state.mapSizes.text);
+  applyMapSize("icons", state.mapSizes.icons);
 }
 
 function applyTheme(theme) {
@@ -726,6 +833,7 @@ function applyMapLayers(nextLayers = {}) {
   if (els.layerEnemyFleets) els.layerEnemyFleets.checked = state.mapLayers.enemyFleets !== false;
   if (els.layerPatrolZones) els.layerPatrolZones.checked = state.mapLayers.patrolZones !== false;
   if (els.layerIdleFleets) els.layerIdleFleets.checked = state.mapLayers.idleFleets !== false;
+  if (els.layerShipTypes) els.layerShipTypes.checked = state.mapLayers.shipTypes !== false;
   if (els.btnMapLayers) {
     const keys = Object.keys(DEFAULT_MAP_LAYERS);
     const activeCount = keys.filter((k) => state.mapLayers[k] !== false).length;
@@ -760,7 +868,7 @@ function jumpToResolvedTarget(target) {
     vcrViewer.open(state.gameState?.view?.recent_replays || [], target.replayIdx || 0, state.catalog, empireNames());
   } else if (target.kind === "coords") {
     starmap.centerOn(target.x, target.y);
-    if (isMobileLayout()) setMobileSheet("closed");
+    if (isPhoneLayout()) setMobileSheet("closed");
   }
 }
 
@@ -997,7 +1105,7 @@ const starmap = new StarmapView(
       state.lastPlanetId = planetId;
       setScannedFleet(null);
       setTab("planet");
-      if (isMobileLayout() && state.mobileSheet === "closed") setMobileSheet("half");
+      if (isPhoneLayout() && state.mobileSheet === "closed") setMobileSheet("half");
       starmap.setSelection(state.selection);
       revealOnMap(state.gameState?.view?.planet_reports?.find((p) => p.id === planetId));
     },
@@ -1006,14 +1114,14 @@ const starmap = new StarmapView(
       state.selection = { type: "fleet", id: fleetId };
       setScannedFleet(null);
       setTab("fleet");
-      if (isMobileLayout() && state.mobileSheet === "closed") setMobileSheet("half");
+      if (isPhoneLayout() && state.mobileSheet === "closed") setMobileSheet("half");
       starmap.setSelection(state.selection);
       revealOnMap(state.gameState?.view?.owned_fleets?.find((f) => f.id === fleetId));
     },
     onInspectScannedFleet: (fl) => {
       setScannedFleet(fl);
       setTab("fleet");
-      if (isMobileLayout() && state.mobileSheet === "closed") setMobileSheet("half");
+      if (isPhoneLayout() && state.mobileSheet === "closed") setMobileSheet("half");
       revealOnMap(fl);
     },
     onChooseHit: openMapChooser,
@@ -1254,7 +1362,7 @@ function focusPlanet(planetId, { center = true, openSheetHalf = false } = {}) {
   state.lastPlanetId = planetId;
   setScannedFleet(null);
   setTab("planet");
-  if (openSheetHalf && isMobileLayout()) setMobileSheet("half");
+  if (openSheetHalf && isPhoneLayout()) setMobileSheet("half");
   starmap.setSelection(state.selection);
   if (center) {
     const p =
@@ -1269,7 +1377,7 @@ function focusFleet(fleetId, { center = true, openSheetHalf = false } = {}) {
   state.selection = { type: "fleet", id: fleetId };
   setScannedFleet(null);
   setTab("fleet");
-  if (openSheetHalf && isMobileLayout()) setMobileSheet("half");
+  if (openSheetHalf && isPhoneLayout()) setMobileSheet("half");
   starmap.setSelection(state.selection);
   if (center) {
     const f =
@@ -1895,7 +2003,7 @@ async function enterArenaSpectatorMode(
     };
     state.spectatorGameId = Number(gs.game_id);
     state.spectatorPov = pov;
-    state.spectatorCompareOpen = Boolean(gs.spectator_omniscient && !isMobileLayout());
+    state.spectatorCompareOpen = Boolean(gs.spectator_omniscient && !isPhoneLayout());
     state.spectatorFocusEmpireId = gs.spectator_empires?.[0]?.id ?? 1;
     state.spectatorListFilter = "all";
     state.spectatorFollowLive = false;
@@ -1960,7 +2068,7 @@ async function switchSpectatorPov(nextPov) {
     if (seq !== state.spectatorNavSeq) return;
     state.spectatorPov = nextPov;
     state.spectatorCompareOpen =
-      nextPov === "omniscient" && Boolean(state.spectatorArena) && !isMobileLayout();
+      nextPov === "omniscient" && Boolean(state.spectatorArena) && !isPhoneLayout();
     state.turnReplaysCache.clear();
     if (nextPov.startsWith("empire:")) {
       state.spectatorFocusEmpireId = Number(nextPov.slice(7)) || 1;
@@ -2668,7 +2776,7 @@ function renderTimelineModal() {
           <span class="muted small-note">${timelineViewingNoteHtml(gs.game_status.year, gs.timeline?.branch_name)}</span>
         </div>
         <div class="row-actions" style="gap:6px;">
-          <button type="button" id="btn-modal-scores" class="btn btn-sm" title="Open SC2 Power &amp; Economy Graphs + Turning-Point Battle (F10)">${chartIconSvg()}Graphs (F10)</button>
+          <button type="button" id="btn-modal-scores" class="btn btn-sm" title="Open SC2 Power &amp; Economy Graphs + Turning-Point Battle (F10)">${chartIconSvg()}<span>Graphs<span class="key-hint"> (F10)</span></span></button>
           ${isMp ? "" : `<button type="button" id="btn-modal-replay" class="btn btn-sm btn-primary" ${path.length < 2 ? "disabled" : ""}>▶ Watch Replay</button>`}
           ${isMp ? "" : `<button type="button" id="btn-modal-jump-latest" class="btn btn-sm" ${canLatest ? "" : "disabled"}>Jump to Latest</button>`}
         </div>
@@ -3104,12 +3212,17 @@ function renderHud() {
     renderAlertsContainers();
   }
   applyMobileSheetState();
+  placeMapToolbar();
+}
+
+function inspectorSubject(id) {
+  return `${state.activeTab}:${id ?? ""}`;
 }
 
 function captureInspectorUiState() {
   const root = els.inspectorContent;
   if (!root) return {};
-  const scrollTop = root.scrollTop;
+  const scrollTop = els.inspectorScroll.scrollTop;
   const splitEl = root.querySelector("#fleet-split-details");
   if (splitEl) state.splitDetailsOpen = splitEl.open;
   const designSel = root.querySelector("#planet-design-select");
@@ -3161,7 +3274,12 @@ function restoreInspectorUiState(snap) {
       designQty.value = saved.qty;
     }
   }
-  root.scrollTop = snap.scrollTop || 0;
+  // On phones a panel fills the screen: another subject starts at its top
+  const { type, id } = state.selection;
+  const subject = inspectorSubject(state.activeTab === "fleet" && state.scannedFleet ? state.scannedFleet.id : type === state.activeTab ? id : null);
+  const sameSubject = !isPhoneLayout() || subject === state.inspectorSubject;
+  state.inspectorSubject = subject;
+  els.inspectorScroll.scrollTop = sameSubject ? snap.scrollTop || 0 : 0;
   if (snap.focusInfo?.selector) {
     const target = root.querySelector(snap.focusInfo.selector);
     if (target && typeof target.focus === "function") {
@@ -3193,9 +3311,9 @@ function renderCurrentInspector() {
     scannedFleet: state.scannedFleet,
     plotMode: starmap.plotMode,
     queueTemplate: state.queueTemplate,
-    isMobileQueue: isMobileLayout(),
-    hidePicker: isMobileLayout() && !state.pickerOpen,
-    mobileQueueX10: isMobileLayout() && state.mobileQueueX10,
+    isMobileQueue: isPhoneLayout(),
+    hidePicker: isPhoneLayout() && !state.pickerOpen,
+    mobileQueueX10: isPhoneLayout() && state.mobileQueueX10,
     onToggleMobileQueueX10: () => {
       state.mobileQueueX10 = !state.mobileQueueX10;
       renderCurrentInspector();
@@ -3399,7 +3517,7 @@ function renderCurrentInspector() {
       if (fid) state.selection = { type: "fleet", id: fid };
       starmap.setSelection(state.selection);
       starmap.setPlotMode(flag);
-      if (flag && isMobileLayout()) state.mobileSheet = "closed";
+      if (flag && isPhoneLayout()) setMobileSheet("closed");
       syncMapModeButtons();
       renderCurrentInspector();
     },
@@ -3702,7 +3820,7 @@ async function refreshScenariosList() {
         (s) => `<div class="saved-game-row" style="align-items:flex-start;">
           <div style="flex:1;padding-right:8px;">
             <div><span class="badge">${escHtml(s.milestone)}</span> <strong>${escHtml(s.name)}</strong> <span class="mono muted">• Yr ${s.year}</span></div>
-            <div class="muted" style="font-size:12.5px;margin-top:3px;">${escHtml(s.description)}</div>
+            <div class="muted" style="font-size:max(var(--fs-min), calc(12.5px * var(--fs-scale)));margin-top:3px;">${escHtml(s.description)}</div>
           </div>
           <button class="btn btn-sm btn-primary" data-launch-scen="${escHtml(s.id)}">Launch</button>
         </div>`
@@ -4857,7 +4975,7 @@ function wireStaticControls() {
   window.addEventListener("resize", () => {
     syncToastBottom();
     applyMobileSheetState();
-    const nowMobQ = isMobileLayout();
+    const nowMobQ = isPhoneLayout();
     if (nowMobQ !== state.lastPhoneLayout) {
       state.lastPhoneLayout = nowMobQ;
       if (state.gameState) renderCurrentInspector();
@@ -5166,6 +5284,9 @@ function wireStaticControls() {
   document.getElementById("btn-zoom-in")?.addEventListener("click", () => starmap.zoomBy(1.2));
   document.getElementById("btn-zoom-out")?.addEventListener("click", () => starmap.zoomBy(0.83));
   document.getElementById("btn-zoom-fit")?.addEventListener("click", () => starmap.fitGalaxy());
+  document.getElementById("btn-map-full")?.addEventListener("click", () =>
+    setMapFull(!document.body.classList.contains("map-full"))
+  );
 
   els.btnToggleScanners?.addEventListener("click", cycleScannerMode);
 
@@ -5204,6 +5325,8 @@ function wireStaticControls() {
   wireLayerCheckbox(els.layerEnemyFleets, "enemyFleets");
   wireLayerCheckbox(els.layerPatrolZones, "patrolZones");
   wireLayerCheckbox(els.layerIdleFleets, "idleFleets");
+  wireLayerCheckbox(els.layerShipTypes, "shipTypes");
+  wireMapSizes();
 
   els.btnHudAlerts?.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -5244,7 +5367,7 @@ function wireStaticControls() {
     const nextPlot = !starmap.plotMode;
     starmap.setPlotMode(nextPlot);
     setMapToolsOpen(false);
-    if (nextPlot && isMobileLayout()) state.mobileSheet = "closed";
+    if (nextPlot && isPhoneLayout()) setMobileSheet("closed");
     syncMapModeButtons();
     renderCurrentInspector();
   });
@@ -5273,13 +5396,14 @@ function wireStaticControls() {
     setMobileSheet(state.mobileSheet === "full" ? "half" : "full");
   });
 
+  document.getElementById("btn-sheet-close")?.addEventListener("click", () => setMobileSheet("closed"));
   document.getElementById("btn-sheet-prev")?.addEventListener("click", () => stepSheet(-1));
   document.getElementById("btn-sheet-next")?.addEventListener("click", () => stepSheet(1));
   document.getElementById("btn-sheet-picker")?.addEventListener("click", () => {
     state.pickerOpen = !state.pickerOpen;
     if (state.pickerOpen && state.activeTab === "fleet") setScannedFleet(null);
     renderCurrentInspector();
-    els.inspectorContent.scrollTop = 0;
+    els.inspectorScroll.scrollTop = 0;
   });
 
   const sheetHeaderEl = document.querySelector(".mobile-sheet-header");
@@ -5310,8 +5434,9 @@ function wireStaticControls() {
 
   document.getElementById("btn-mobile-plot-done")?.addEventListener("click", () => {
     clearPlotMode();
-    if (isMobileLayout()) setMobileSheet("half");
+    if (isPhoneLayout()) setMobileSheet("half");
     renderCurrentInspector();
+    revealSheetSubject();
   });
 
   document.getElementById("btn-mobile-menu")?.addEventListener("click", () => {
@@ -5623,6 +5748,7 @@ function wireStaticControls() {
         id: f.id,
         name: f.name,
         meta: "Fleet",
+        detail: describeMapHit(state.gameState, { kind: "owned_fleet", item: f }).detail,
         x: f.x,
         y: f.y,
         rank: 0,
@@ -5655,8 +5781,8 @@ function wireStaticControls() {
       ? items
           .map(
             (it, idx) => `<button type="button" class="jump-row ${idx === jumpActiveIdx ? "active" : ""}" data-jump-pick="${idx}">
-              <span><strong>${escHtml(it.name)}</strong> <span class="muted small-note">(${escHtml(it.meta)})</span></span>
-              <span class="mono muted small-note">(${Math.round(it.x)}, ${Math.round(it.y)})</span>
+              <span><strong>${escHtml(it.name)}</strong> <span class="muted small-note ${it.detail ? "no-phone" : ""}">(${escHtml(it.meta)})</span>${it.detail ? `<span class="phone-text jump-detail">${escHtml(it.detail)}</span>` : ""}</span>
+              <span class="mono muted small-note jump-coords">(${Math.round(it.x)}, ${Math.round(it.y)})</span>
             </button>`
           )
           .join("")
@@ -5681,10 +5807,14 @@ function wireStaticControls() {
       b.classList.toggle("active", b.dataset.jumpFilter === "all")
     );
     const inp = document.getElementById("jump-search-input");
-    if (inp) inp.value = "";
+    if (inp) {
+      inp.value = "";
+      inp.placeholder = isPhoneLayout() ? "Type a name…" : "Type planet or fleet name... (↑/↓ & Enter jumps)";
+    }
     renderJumpResults("", true);
     openModal("modal-jump");
-    setTimeout(() => inp?.focus(), 0);
+    // Sideways, the on-screen keyboard would cover the whole list
+    if (!window.matchMedia(PHONE_LANDSCAPE_QUERY).matches) setTimeout(() => inp?.focus(), 0);
   }
 
   els.hudVictoryBadge?.addEventListener("click", () => {
@@ -5833,7 +5963,7 @@ function wireStaticControls() {
       );
       const inp = document.getElementById("jump-search-input");
       renderJumpResults(inp?.value || "", true);
-      inp?.focus();
+      if (!window.matchMedia(PHONE_LANDSCAPE_QUERY).matches) inp?.focus();
     })
   );
   document.getElementById("jump-search-input")?.addEventListener("input", (e) => {
@@ -5945,7 +6075,7 @@ function renderSavedAccountRows(container, { allowSignInCurrent = false } = {}) 
       return `<div class="saved-game-row">
         <div class="account-row-meta">
           <div><strong>${escHtml(acc.username)}</strong>${isCurrent ? ` <span class="badge badge-ok">Active</span>` : ""}</div>
-          <div class="mono muted" style="font-size:11.5px;">${escHtml(masked)}</div>
+          <div class="mono muted" style="font-size:max(var(--fs-min), calc(11.5px * var(--fs-scale)));">${escHtml(masked)}</div>
         </div>
         <div class="row-actions">
           ${
@@ -6953,7 +7083,7 @@ async function bootAuth() {
 }
 
 async function boot() {
-  state.lastPhoneLayout = isMobileLayout();
+  state.lastPhoneLayout = isPhoneLayout();
   applyTextScale(state.textScale);
   applyTheme(state.theme);
   applyScannerMode(state.scannerMode);
@@ -6967,7 +7097,8 @@ async function boot() {
   });
   // Turning the phone changes the map's shape too much to keep the old view
   phoneSideways.addEventListener("change", () => {
-    if (!isMobileLayout()) return;
+    if (!isPhoneLayout()) return;
+    if (state.mapBeforeSheet) state.mapBeforeSheet.fitted = true;
     syncMapLayout();
     starmap.resize();
     starmap.fitGalaxy();
@@ -6983,6 +7114,7 @@ async function boot() {
   applyLoadedGame(null, false, { clearLastGame: false, keepSpectateUrl: true });
   try {
     state.catalog = await api.catalog();
+    starmap.setCatalog(state.catalog);
     raceWizard.setCatalog(state.catalog);
     await bootAuth();
   } catch (err) {

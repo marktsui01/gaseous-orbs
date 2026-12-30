@@ -15,6 +15,7 @@ import {
   fleetUsedCargo,
   isFleetGuarding,
   isFleetIdle,
+  isPhoneLayout,
   isPlanetIdle,
   isTeammate,
   parseQueueKind,
@@ -109,30 +110,34 @@ export class ReportsController {
       : gs.view.owned_fleets;
     const ownSet = new Set(allOmniPlanets.map((p) => p.id));
     const surveyedCount = (gs.view.planet_reports || []).filter((pr) => !ownSet.has(pr.id) && pr.intel).length;
+    const tabs = [
+      ["planets", "Planets", allOmniPlanets.length],
+      ...(showAllOmni ? [] : [["surveyed", "Surveyed Worlds", surveyedCount]]),
+      ["fleets", "Fleets", allOmniFleets.length],
+      ["mines", "Minefields", minesCount],
+      ["packets", "Packets", packetsCount],
+      ...(showAllOmni ? [] : [["intel", "Captured Enemy Designs", seenCount]]),
+    ];
     const tabsHtml = `${specBarHtml}
       <div class="row-between reports-tabs-bar" style="flex-wrap:wrap;gap:8px;">
         <div class="quick-list reports-tabs-strip">
-          <button class="quick-chip ${this.activeTab === "planets" ? "active" : ""}" data-rep-tab="planets">
-            Planets (${allOmniPlanets.length})
-          </button>
-          ${showAllOmni ? "" : `<button class="quick-chip ${this.activeTab === "surveyed" ? "active" : ""}" data-rep-tab="surveyed">Surveyed Worlds (${surveyedCount})</button>`}
-          <button class="quick-chip ${this.activeTab === "fleets" ? "active" : ""}" data-rep-tab="fleets">
-            Fleets (${allOmniFleets.length})
-          </button>
-          <button class="quick-chip ${this.activeTab === "mines" ? "active" : ""}" data-rep-tab="mines">
-            Minefields (${minesCount})
-          </button>
-          <button class="quick-chip ${this.activeTab === "packets" ? "active" : ""}" data-rep-tab="packets">
-            Packets (${packetsCount})
-          </button>
-          ${showAllOmni ? "" : `<button class="quick-chip ${this.activeTab === "intel" ? "active" : ""}" data-rep-tab="intel">Captured Enemy Designs (${seenCount})</button>`}
+          ${tabs
+            .map(
+              ([id, label, n]) =>
+                `<button class="quick-chip ${this.activeTab === id ? "active" : ""}" data-rep-tab="${id}">${label} (${n})</button>`
+            )
+            .join("")}
         </div>
-        <button type="button" class="btn btn-sm btn-primary" data-open-scores="1" title="Open Galactic Score &amp; Power Graphs (F10)">
-          ${chartIconSvg()}Scores &amp; Graphs (F10)
+        <select class="reports-tab-select" aria-label="Report">
+          ${tabs.map(([id, label, n]) => `<option value="${id}" ${this.activeTab === id ? "selected" : ""}>${label} (${n})</option>`).join("")}
+          <option value="scores">Scores &amp; Graphs…</option>
+        </select>
+        <button type="button" class="reports-scores-btn btn btn-sm btn-primary" data-open-scores="1" aria-label="Scores &amp; Graphs" title="Open Galactic Score &amp; Power Graphs (F10)">
+          ${chartIconSvg()}<span>Scores &amp; Graphs<span class="key-hint"> (F10)</span></span>
         </button>
         ${
           !showAllOmni && this.activeTab === "planets"
-            ? `<div class="row-actions" style="gap:10px;flex-wrap:wrap;">
+            ? `<div class="row-actions reports-filter" style="gap:10px;flex-wrap:wrap;">
                 ${this.renderEmpireMiningSummary(gs)}
                 <label class="row-actions muted"><input id="rep-idle-planets-only" type="checkbox" ${this.idlePlanetsOnly ? "checked" : ""} /> Idle Planets Only (${gs.view.owned_planets.filter((p) => isPlanetIdle(gs, p)).length})</label>
               </div>`
@@ -146,7 +151,7 @@ export class ReportsController {
                     else if (isFleetGuarding(gs, f)) guardCount += 1;
                   }
                   const activeCount = Math.max(0, owned.length - idleCount - guardCount);
-                  return `<div class="quick-list" role="group" aria-label="Filter fleets by status">
+                  return `<div class="quick-list reports-filter" role="group" aria-label="Filter fleets by status">
                     <button type="button" class="quick-chip ${this.fleetStatusFilter === "all" ? "active" : ""}" data-rep-fleet-filter="all">All (${owned.length})</button>
                     <button type="button" class="quick-chip ${this.fleetStatusFilter === "idle" ? "active" : ""}" data-rep-fleet-filter="idle">Idle (${idleCount})</button>
                     <button type="button" class="quick-chip ${this.fleetStatusFilter === "guard" ? "active" : ""}" data-rep-fleet-filter="guard">Guard (${guardCount})</button>
@@ -179,7 +184,12 @@ export class ReportsController {
       bodyHtml = this.renderAllEmpiresPlanetsTable(rawGs);
     }
 
+    // Ticking a row redraws the table: stay where the reader was
+    const old = this.shownTab === this.activeTab ? this.bodyEl.querySelector(".report-table-wrap") : null;
+    const [top, left] = [old?.scrollTop || 0, old?.scrollLeft || 0];
+    this.shownTab = this.activeTab;
     this.bodyEl.innerHTML = tabsHtml + bodyHtml;
+    this.bodyEl.querySelector(".report-table-wrap")?.scrollTo(left, top);
 
     this.bodyEl.querySelectorAll("[data-spec-rep-emp]").forEach((btn) =>
       btn.addEventListener("click", () => {
@@ -192,15 +202,17 @@ export class ReportsController {
     this.bodyEl.querySelector("[data-open-scores]")?.addEventListener("click", () => {
       this.callbacks.onOpenScores?.();
     });
-    this.bodyEl.querySelectorAll("[data-rep-tab]").forEach((b) =>
-      b.addEventListener("click", () => {
-        if (this.activeTab !== b.dataset.repTab) {
-          this.selectedFleetIds.clear();
-        }
-        this.activeTab = b.dataset.repTab;
-        this.render();
-      })
-    );
+    const openTab = (tab) => {
+      if (this.activeTab !== tab) this.selectedFleetIds.clear();
+      this.activeTab = tab;
+      this.render();
+    };
+    this.bodyEl.querySelectorAll("[data-rep-tab]").forEach((b) => b.addEventListener("click", () => openTab(b.dataset.repTab)));
+    this.bodyEl.querySelector(".reports-tab-select")?.addEventListener("change", (e) => {
+      if (e.target.value !== "scores") return openTab(e.target.value);
+      e.target.value = this.activeTab;
+      this.callbacks.onOpenScores?.();
+    });
     this.bodyEl.querySelectorAll("[data-survey-filter]").forEach((b) =>
       b.addEventListener("click", () => {
         this.surveyedFilter = b.dataset.surveyFilter;
@@ -323,7 +335,13 @@ export class ReportsController {
       })
     );
     this.bodyEl.querySelectorAll("[data-jump-fleet]").forEach((tr) =>
-      tr.addEventListener("click", () => {
+      tr.addEventListener("click", (ev) => {
+        // A finger that just misses the checkbox still means the checkbox, not "open this fleet"
+        const box = tr.querySelector("[data-rep-fleet-select]");
+        if (box && isPhoneLayout() && ev.clientX < box.getBoundingClientRect().right + 10) {
+          box.click();
+          return;
+        }
         this.callbacks.onJumpFleet(Number(tr.dataset.jumpFleet));
       })
     );
@@ -522,8 +540,7 @@ export class ReportsController {
       })
       .join("");
 
-    return `<div class="muted mobile-only" style="font-size:calc(12px * var(--fs-scale));margin-bottom:4px;">Swipe table horizontally to view all columns &rarr;</div>
-    <div class="report-table-wrap">
+    return `<div class="report-table-wrap">
       <table class="report-table">
         <thead><tr>
           <th data-psort="name">Planet${sortArrow(this.planetSort, "name")}</th>
@@ -643,7 +660,7 @@ export class ReportsController {
 
     const bulkBarHtml = isReadOnly
       ? ""
-      : `<div class="fleet-report-bulk-bar">
+      : `<div class="fleet-report-bulk-bar ${selectedRows.length ? "" : "none-selected"}">
           <span class="muted">Selected: <strong>${selectedRows.length}</strong> / ${rows.length}</span>
           <div class="row-actions" style="gap:6px;flex-wrap:wrap;">
             <button type="button" id="rep-fleets-bulk-guard" class="btn btn-sm" ${canGuardCount === 0 ? "disabled" : ""}>Set Guard (${canGuardCount})</button>
@@ -685,8 +702,7 @@ export class ReportsController {
       : `<span class="fleet-name-cell"><input type="checkbox" id="rep-fleet-select-all" ${allChecked ? "checked" : ""} ${rows.length === 0 ? "disabled" : ""} aria-label="Select all visible fleets" /><span>Fleet${sortArrow(this.fleetSort, "name")}</span></span>`;
     const colSpan = isReadOnly ? 10 : 11;
 
-    return `${bulkBarHtml}<div class="muted mobile-only" style="font-size:calc(12px * var(--fs-scale));margin-bottom:4px;">Swipe table horizontally to view all columns &rarr;</div>
-    <div class="report-table-wrap">
+    return `${bulkBarHtml}<div class="report-table-wrap">
       <table class="report-table">
         <thead><tr>
           <th data-fsort="name">${fleetThContent}</th>
@@ -835,7 +851,7 @@ export class ReportsController {
     });
 
     const toolbar = `
-      <div class="row-between" style="flex-wrap:wrap;gap:8px;margin:8px 0;">
+      <div class="row-between reports-filter" style="flex-wrap:wrap;gap:8px;margin:8px 0;">
         <div class="quick-list">
           <button class="quick-chip ${this.surveyedFilter === "all" ? "active" : ""}" data-survey-filter="all">All (${raw.length})</button>
           <button class="quick-chip ${this.surveyedFilter === "green" ? "active" : ""}" data-survey-filter="green">Green</button>

@@ -457,7 +457,7 @@ async function main() {
       chips: document.querySelectorAll("[data-pick-planet]").length,
       title: document.getElementById("mobile-sheet-title").textContent,
       detailTop: document.querySelector("#inspector-content .panel-box").getBoundingClientRect().top,
-      bodyTop: document.getElementById("inspector-content").getBoundingClientRect().top,
+      bodyTop: document.getElementById("inspector-scroll").getBoundingClientRect().top,
     })`);
     assert.equal(foldedPicker.chips, 0, "Colony list starts folded into the sheet header");
     assert(foldedPicker.detailTop - foldedPicker.bodyTop <= 16, `The planet itself must come first: ${JSON.stringify(foldedPicker)}`);
@@ -487,8 +487,12 @@ async function main() {
       };
     })()`);
     assert(chooser.rows.length >= 2 && chooser.onTop, `Chooser lists every candidate, above the sheet: ${JSON.stringify(chooser)}`);
+    assert(
+      chooser.rows.some((row) => /(Colony ship|Scout|Warship|Freighter) • \d+ ship/.test(row)),
+      `Fleets in the list say what kind of ship they are: ${JSON.stringify(chooser)}`
+    );
     await checkTapTargets("390x844 Which one?");
-    await cdp.eval(`document.querySelector('.map-choice .icon-fleet').closest("button").click()`);
+    await cdp.eval(`document.querySelector('.map-choice .map-choice-ship').closest("button").click()`);
     await cdp.waitFor(
       `document.getElementById("map-chooser").classList.contains("hidden") &&
        document.querySelector('.inspector-dock').dataset.sheet === "half" &&
@@ -646,8 +650,8 @@ async function main() {
         };
       })()`);
       assert(tabOk.overflow <= 1 && tabOk.h >= 180, `Designer mobile tab ${tab} broken: ${JSON.stringify(tabOk)}`);
-      if (tab === "preview") {
-        assert(tabOk.footerHidden, `Designer mobile footer should be hidden on preview tab: ${JSON.stringify(tabOk)}`);
+      if (tab !== "editor") {
+        assert(tabOk.footerHidden, `Designer save bar belongs to the Configure tab, not ${tab}: ${JSON.stringify(tabOk)}`);
       } else {
         assert(!tabOk.footerHidden && tabOk.footerBottom <= tabOk.innerH + 1, `Designer mobile footer off-screen on ${tab}: ${JSON.stringify(tabOk)}`);
       }
@@ -744,7 +748,147 @@ async function main() {
     await cdp.click("#btn-zoom-fit", "Fit after turning the phone");
     await new Promise((res) => setTimeout(res, 300));
     assert(turnedMap === (await cdp.eval(mapPixels)), "Turning the phone must leave the whole galaxy in view");
+
+    // Every dialog, on a small phone and sideways: fits, can be closed, readable text, full-size controls
+    const dialogs = [
+      ["btn-mobile-menu", "modal-mobile-menu", []],
+      ["btn-mob-games", "modal-games", ['[data-games-tab="new"]', '[data-games-tab="public"]']],
+      ["btn-mob-tech-tree", "modal-tech", []],
+      ["btn-mob-reports", "modal-reports", ['[data-rep-tab="surveyed"]', '[data-rep-tab="fleets"]', '[data-rep-tab="mines"]']],
+      ["btn-mob-designer", "modal-designer", ['[data-des-mob-tab="blueprints"]', '[data-des-mob-tab="preview"]']],
+      ["btn-jump-picker", "modal-jump", []],
+      ["btn-mob-scores", "modal-victory", ['[data-vic-tab="scoreboard"]']],
+      ["btn-timeline-toggle", "modal-timeline", []],
+      ["btn-mob-account", "modal-account", []],
+      ["btn-mob-arena", "modal-arena", []],
+      ["btn-mob-vcr", "modal-vcr", []],
+    ];
+    const dialogProblems = (id) => `(() => {
+      const card = document.querySelector("#${id} .modal-card");
+      const box = card.getBoundingClientRect();
+      const bad = [];
+      const shown = (el) => { const r = el.getBoundingClientRect(); return r.width > 1 && r.height > 1 && getComputedStyle(el).visibility !== "hidden" ? r : null; };
+      const name = (el) => el.id || el.textContent.trim().slice(0, 24) || String(el.className);
+      if (box.left < -1 || box.right > innerWidth + 1 || box.bottom > innerHeight + 1) bad.push("card off screen");
+      const x = card.querySelector("[data-close]").getBoundingClientRect();
+      if (x.top < 0 || x.right > innerWidth || x.bottom > innerHeight) bad.push("close button off screen");
+      const scrolls = (el) => { for (let p = el.parentElement; p && p !== card; p = p.parentElement) if (/auto|scroll/.test(getComputedStyle(p).overflowX) && p.scrollWidth > p.clientWidth + 1) return true; return false; };
+      for (const el of card.querySelectorAll("*")) {
+        const r = shown(el);
+        if (!r) continue;
+        if (r.right > box.right + 1 && !scrolls(el)) bad.push("sticks out: " + name(el));
+        const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
+        const drawn = el.ownerSVGElement ? el.ownerSVGElement.getBoundingClientRect().width / (el.ownerSVGElement.viewBox.baseVal.width || 1) : 1;
+        const px = parseFloat(getComputedStyle(el).fontSize) * drawn;
+        if (own && !el.closest("option") && px < 11.9) bad.push("text " + px.toFixed(1) + "px: " + name(el));
+        if (!el.matches("button, select, input, summary")) continue;
+        if (!el.matches("[data-close]") && !scrolls(el) && r.right > x.left + 1 && r.left < x.right - 1 && r.bottom > x.top + 1 && r.top < x.bottom - 1) bad.push("under the close button: " + name(el));
+        const target = el.matches("[type=checkbox], [type=radio]") ? el.closest("label, td, th") || el : el;
+        const t = target.getBoundingClientRect();
+        if (Math.min(t.width, t.height) < 43.5) bad.push("small " + Math.round(t.width) + "x" + Math.round(t.height) + ": " + name(el));
+      }
+      return [...new Set(bad)].slice(0, 12);
+    })()`;
+    for (const [w, h] of [[360, 640], [844, 390]]) {
+      await setMobileViewport(cdp, w, h);
+      for (const [opener, id, tabs] of dialogs) {
+        await cdp.eval(`document.getElementById("${opener}").click()`);
+        await cdp.waitFor(
+          `!document.getElementById("${id}").classList.contains("hidden") && document.querySelector("#${id} .modal-body").textContent.trim().length > 20 && !/^Loading/.test(document.querySelector("#${id} .modal-body").textContent.trim()) && document.getAnimations().length === 0`,
+          `${id} open at ${w}x${h}`
+        );
+        assert.deepEqual(await cdp.eval(dialogProblems(id)), [], `${id} at ${w}x${h}`);
+        for (const tab of tabs) {
+          await cdp.eval(`document.querySelector('#${id} ${tab}').click()`);
+          assert.deepEqual(await cdp.eval(dialogProblems(id)), [], `${id} ${tab} at ${w}x${h}`);
+        }
+        await cdp.eval(`document.querySelector('[data-close="${id}"]').click()`);
+      }
+    }
+
+    // Sideways, a report is mostly its table, and ticking a fleet does not move the rows
     await setMobileViewport(cdp, 844, 390);
+    await cdp.eval(`document.getElementById("btn-mob-reports").click()`);
+    await cdp.eval(`(() => { const s = document.querySelector(".reports-tab-select"); s.value = "fleets"; s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    const fleetRows = `(() => {
+      const wrap = document.querySelector("#modal-reports .report-table-wrap").getBoundingClientRect();
+      const row = document.querySelector("#modal-reports tbody tr").getBoundingClientRect();
+      const bar = document.querySelector(".fleet-report-bulk-bar").getBoundingClientRect();
+      return { share: (Math.min(wrap.bottom, innerHeight) - row.top) / innerHeight, rowTop: row.top, bar: bar.height, barBottom: bar.bottom };
+    })()`;
+    const untickedRows = await cdp.eval(fleetRows);
+    assert(untickedRows.share > 0.65 && untickedRows.bar === 0, `Fleet rows get most of a sideways screen: ${JSON.stringify(untickedRows)}`);
+    await cdp.eval(`document.querySelector("[data-rep-fleet-select]").click()`);
+    const tickedRows = await cdp.eval(fleetRows);
+    assert(
+      tickedRows.rowTop === untickedRows.rowTop && tickedRows.bar >= 44 && tickedRows.barBottom <= 390,
+      `Buttons for ticked fleets appear below the table: ${JSON.stringify(tickedRows)}`
+    );
+    await cdp.eval(`document.getElementById("rep-fleets-clear-sel").click()`);
+    await cdp.eval(`document.querySelector('[data-close="modal-reports"]').click()`);
+
+    // Sideways, the map's own buttons sit in the gap of the top bar
+    for (const [w, h] of [[844, 390], [667, 375]]) {
+      await setMobileViewport(cdp, w, h);
+      await new Promise((res) => setTimeout(res, 200));
+      const gap = await cdp.eval(`(() => {
+        const box = (id) => document.getElementById(id).getBoundingClientRect().toJSON();
+        const hud = document.querySelector(".hud-bar").getBoundingClientRect();
+        const left = Math.max(...[...document.querySelectorAll(".hud-left > *")].map((e) => e.getBoundingClientRect().right));
+        const right = Math.min(...[...document.querySelectorAll(".hud-right > :not(#btn-end-turn)")].map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0).map((r) => r.left));
+        return { left, right, hud: hud.bottom, find: box("btn-jump-picker"), tools: box("btn-map-tools") };
+      })()`);
+      assert(
+        gap.find.left >= gap.left && gap.tools.right <= gap.right && gap.tools.bottom <= gap.hud,
+        `Find and Tools fit between the year and the alerts at ${w}x${h}: ${JSON.stringify(gap)}`
+      );
+      await checkTapTargets(`${w}x${h} map`);
+    }
+
+    // Map text and icon sizes, and the panel that holds them, on every shape of phone
+    const canvasPixels = `document.getElementById("starmap-canvas").toDataURL()`;
+    for (const [w, h] of [[360, 640], [390, 844], [667, 375], [844, 390]]) {
+      await setMobileViewport(cdp, w, h);
+      await new Promise((res) => setTimeout(res, 200));
+      await cdp.click("#btn-map-tools", "Open map tools for sizes");
+      await cdp.click("#btn-map-layers", "Open Layers for sizes");
+      const panel = await cdp.eval(`(() => {
+        const r = document.getElementById("map-layers-popover").getBoundingClientRect();
+        const nav = document.getElementById("mobile-bottom-nav").getBoundingClientRect();
+        const inNav = r.right > nav.left && r.left < nav.right && r.bottom > nav.top && r.top < nav.bottom;
+        return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight && !inNav;
+      })()`);
+      assert(panel, `Layers panel fits the screen at ${w}x${h}`);
+      await checkTapTargets(`${w}x${h} Layers panel`);
+      await cdp.click("#btn-map-tools", "Close map tools after sizes");
+    }
+    const normalSizes = await cdp.eval(canvasPixels);
+    for (const kind of ["text", "icons"]) {
+      await cdp.eval(`document.querySelector('[data-map-size-group="${kind}"] [data-size="small"]').click()`);
+    }
+    assert.deepEqual(
+      await cdp.eval(`[localStorage.getItem("stars_map_text_size"), localStorage.getItem("stars_map_icon_size"), document.querySelector('[data-map-size-cycle="icons"]').textContent]`),
+      ["small", "small", "Map icons: Small"],
+      "Map sizes are remembered and shown in the menu"
+    );
+    assert((await cdp.eval(canvasPixels)) !== normalSizes, "Small text and icons change the map");
+    for (const kind of ["text", "icons"]) {
+      await cdp.eval(`document.querySelector('[data-map-size-group="${kind}"] [data-size="normal"]').click()`);
+    }
+
+    // Full-screen map: all of the screen, bars back while a sheet is open, and out again
+    await cdp.click("#btn-map-full", "Full-screen map");
+    const mapHeight = `Math.round(document.getElementById("starmap-canvas").getBoundingClientRect().height)`;
+    assert.equal(await cdp.eval(mapHeight), 390, "Full-screen map fills the phone");
+    await cdp.eval(`document.querySelector('[data-mobile-nav="planet"]').click()`);
+    assert(
+      await cdp.eval(`document.getElementById("mobile-bottom-nav").getBoundingClientRect().height > 0 && document.getElementById("btn-end-turn").getBoundingClientRect().height > 0`),
+      "The bars are there while a sheet is open"
+    );
+    await cdp.click('[data-mobile-nav="map"]', "Back to the full-screen map");
+    assert.equal(await cdp.eval(mapHeight), 390, "Closing the sheet returns to the full-screen map");
+    await cdp.click("#btn-map-full", "Leave the full-screen map");
+    assert((await cdp.eval(mapHeight)) < 390, "The bars return");
     await cdp.click('[data-mobile-nav="planet"]', "Open Planet sheet in landscape");
     await cdp.waitFor(
       `document.querySelector('.inspector-dock')?.getAttribute('data-sheet') === 'half'`,
@@ -754,7 +898,6 @@ async function main() {
       const dock = document.querySelector(".inspector-dock").getBoundingClientRect();
       const tb = document.querySelector(".map-toolbar").getBoundingClientRect();
       const pill = document.querySelector(".sheet-pill");
-      const zg = document.querySelector(".map-zoom-group").getBoundingClientRect();
       const nav = document.getElementById("mobile-bottom-nav").getBoundingClientRect();
       return {
         overflow: document.documentElement.scrollWidth - window.innerWidth,
@@ -762,19 +905,57 @@ async function main() {
         dockWidth: dock.width,
         tbRight: tb.right,
         pillDisplay: pill ? getComputedStyle(pill).display : "none",
-        zgRight: zg.right,
-        zgBottom: zg.bottom,
-        navTop: nav.top,
+        navRight: nav.right,
       };
     })()`);
     assert.equal(landMetrics.overflow, 0, `Landscape overflow: ${JSON.stringify(landMetrics)}`);
-    assert(landMetrics.dockLeft >= 400 && landMetrics.zgRight <= landMetrics.dockLeft, `Landscape side-sheet / zoom layout invalid: ${JSON.stringify(landMetrics)}`);
+    assert(landMetrics.dockLeft >= 400 && landMetrics.navRight <= 80, `Landscape side-sheet / zoom layout invalid: ${JSON.stringify(landMetrics)}`);
     assert(landMetrics.tbRight <= landMetrics.dockLeft + 2, `Landscape toolbar overlapped drawer: ${JSON.stringify(landMetrics)}`);
     assert.equal(landMetrics.pillDisplay, "none", `Landscape drawer pill should be hidden: ${JSON.stringify(landMetrics)}`);
-    assert(landMetrics.zgBottom <= landMetrics.navTop, `Landscape zoom pill occluded by bottom nav: ${JSON.stringify(landMetrics)}`);
     await checkTapTargets("844x390 Planet drawer");
     const landX10Disp = await cdp.eval(`getComputedStyle(document.getElementById("btn-queue-x10")).display`);
     assert.notEqual(landX10Disp, "none", "Mobile x10 toggle should also appear in landscape mobile drawer");
+
+    // Sideways the top bar steps aside for a panel, and an expanded panel takes the left bar's place too
+    const onTop = (id) => `(() => {
+      const el = document.getElementById("${id}");
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+    })()`;
+    const barsShown = async () => [await cdp.eval(onTop("hud-year")), await cdp.eval(onTop("btn-end-turn"))];
+    assert.deepEqual(await barsShown(), [false, true], "A panel beside the map hides the top bar and keeps the left bar");
+    await cdp.eval(`document.getElementById("inspector-scroll").scrollTop = 200`);
+    await cdp.click("#btn-sheet-expand", "Expand Planet sideways");
+    await cdp.waitFor(`document.querySelector(".inspector-dock").getAnimations().length === 0`, "Expanded panel has settled");
+    const wide = await cdp.eval(`(() => {
+      const scroll = document.getElementById("inspector-scroll");
+      const [first, queue] = [document.querySelector("#inspector-content > .panel-box"), document.querySelector("#inspector-content > .second-col")].map((el) => el.getBoundingClientRect());
+      return { dock: document.querySelector(".inspector-dock").getBoundingClientRect().toJSON(), beside: queue.left >= first.right && Math.abs(queue.top - first.top) < 2, over: scroll.scrollWidth - scroll.clientWidth, h: scroll.clientHeight };
+    })()`);
+    assert.deepEqual(await barsShown(), [false, false], "An expanded panel hides both bars");
+    assert(wide.dock.width === 844 && wide.dock.height === 390 && wide.beside && wide.over <= 0 && wide.h >= 330, `Expanded panel: whole screen, two columns: ${JSON.stringify(wide)}`);
+    await checkTapTargets("844x390 expanded Planet");
+    await cdp.click("#btn-sheet-close", "Back to the map from an expanded panel");
+    assert.deepEqual(await barsShown(), [true, true], "Closing the panel brings both bars back");
+
+    // Another subject opens at its top
+    await cdp.eval(`document.querySelector('[data-mobile-nav="planet"]').click(); document.getElementById("inspector-scroll").scrollTop = 200; document.querySelector('[data-mobile-nav="fleet"]').click()`);
+    assert.equal(await cdp.eval(`document.getElementById("inspector-scroll").scrollTop`), 0, "Fleet opens at its top after reading down in Planet");
+    await cdp.eval(`document.querySelector('[data-mobile-nav="map"]').click()`);
+
+    // Panels push the map aside only while they are open, but a view the player chose stays
+    for (const [w, h] of [[390, 844], [844, 390]]) {
+      await setMobileViewport(cdp, w, h);
+      await new Promise((res) => setTimeout(res, 300));
+      await cdp.eval(`document.getElementById("btn-zoom-fit").click()`);
+      const fitted = await cdp.eval(canvasPixels);
+      const visit = (during) => `document.querySelector('[data-mobile-nav="planet"]').click(); ${during} document.querySelector('[data-mobile-nav="map"]').click()`;
+      await cdp.eval(visit(`document.getElementById("btn-sheet-expand").click();`));
+      assert((await cdp.eval(canvasPixels)) === fitted, `Closing a panel puts the map back at ${w}x${h}`);
+      await cdp.eval(visit(`document.getElementById("starmap-canvas").dispatchEvent(new WheelEvent("wheel", { deltaY: -300, clientX: 150, clientY: 150, bubbles: true, cancelable: true }));`));
+      assert((await cdp.eval(canvasPixels)) !== fitted, `Closing a panel keeps a view the player zoomed to at ${w}x${h}`);
+      await cdp.eval(`document.getElementById("btn-zoom-fit").click()`);
+    }
 
     // Launch M1 Tactical Siege -> End Turn -> verify landscape VCR modal fits cleanly
     await cdp.click("#btn-mobile-menu", "Menu for Siege");
@@ -789,9 +970,13 @@ async function main() {
     const vcrLand = await cdp.eval(`(() => {
       const c = document.getElementById("vcr-canvas").getBoundingClientRect();
       const play = document.getElementById("vcr-play").getBoundingClientRect();
-      return { cw: c.width, playBottom: play.bottom, winH: window.innerHeight };
+      const slider = document.getElementById("vcr-scrubber").getBoundingClientRect();
+      return { cw: c.width, boardBottom: c.bottom, playBottom: play.bottom, sliderBottom: slider.bottom, winH: window.innerHeight };
     })()`);
-    assert(vcrLand.cw <= 190 && vcrLand.playBottom <= vcrLand.winH, `Landscape VCR clipped: ${JSON.stringify(vcrLand)}`);
+    assert(
+      vcrLand.cw >= 330 && vcrLand.boardBottom <= vcrLand.winH && vcrLand.playBottom <= vcrLand.winH && vcrLand.sliderBottom <= vcrLand.winH,
+      `Landscape battle board fills the height with its controls on screen: ${JSON.stringify(vcrLand)}`
+    );
     await cdp.click('[data-close="modal-vcr"]', "Close VCR modal");
 
     // 4. Custom Game / Multiplayer modal across 390x844, 375x667, and 844x390 + Solo 2v2 launch
@@ -987,7 +1172,7 @@ async function main() {
     if (cdp) cdp.close();
     await stopProc(chromeChild);
     await stopProc(serverChild);
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 

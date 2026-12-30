@@ -1168,7 +1168,7 @@ async function main() {
       await cdp.click('[data-close="modal-tech"]', "Close Tech modal opened from log");
     }
 
-    // 7b. Verify Text Scale toggle (100% -> 115% -> 130% -> 100%) and zero HUD overflow at 1280x800 (Defect #1 + Batch B)
+    // 7b. Verify Text Scale toggle (100% -> 115% -> 130% -> 85% -> 100%) and zero HUD overflow at 1280x800 (Defect #1 + Batch B)
     await cdp.click("#btn-text-scale", "Cycle text scale to 115%");
     assert.equal(await cdp.eval(`document.documentElement.dataset.textScale`), "115");
     await cdp.click("#btn-text-scale", "Cycle text scale to 130%");
@@ -1196,6 +1196,8 @@ async function main() {
       return { ok, boxRight: box?.right, rateTexts: rates.map((r) => r.textContent) };
     })()`);
     assert(mineral130Diag.ok, `Expected non-overlapping 4-column mineral stock and +rate/yr at 130% text scale: ${JSON.stringify(mineral130Diag)}`);
+    await cdp.click("#btn-text-scale", "Cycle text scale to 85%");
+    assert.equal(await cdp.eval(`document.documentElement.dataset.textScale`), "85");
     await cdp.click("#btn-text-scale", "Reset text scale to 100%");
     assert.equal(await cdp.eval(`document.documentElement.dataset.textScale`), "100");
 
@@ -2204,7 +2206,7 @@ async function main() {
     if (cdp) cdp.close();
     await stopProc(chromeChild);
     await stopProc(serverChild);
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 

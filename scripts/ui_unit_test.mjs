@@ -1069,6 +1069,7 @@ async function main() {
       enemyFleets: true,
       patrolZones: true,
       idleFleets: true,
+      shipTypes: true,
     });
     {
       const planetA = { id: 101, name: "Kestrel", x: 100, y: 200 };
@@ -2431,11 +2432,35 @@ async function main() {
       clusterFleetEntries,
       describeMapHit,
       mapLabelBudget,
+      minefieldCaption,
       placeMapLabels,
       planetLabelRank,
+      rimLabelBox,
       TOUCH_SLOP,
     } = await import(pathToFileURL(path.join(ROOT, "web", "src", "map_touch.js")).href);
     const lblBounds = { x1: 0, y1: 0, x2: 390, y2: 500 };
+    const rimOpts = { w: 80, h: 16, bounds: lblBounds };
+    const rimAlone = rimLabelBox([{ sx: 200, sy: 200, r: 50 }], rimOpts);
+    assert.deepEqual(rimAlone, { x: 160, y: 242, w: 80, h: 16 }, "Caption sits on the bottom of its circle");
+    const rimJoined = rimLabelBox([{ sx: 200, sy: 200, r: 50 }, { sx: 200, sy: 240, r: 45 }], rimOpts);
+    assert.ok(rimJoined.y < 160, "Caption skips the stretch of edge hidden inside the neighbouring circle");
+    const rimEdge = rimLabelBox([{ sx: 380, sy: 200, r: 30 }], rimOpts);
+    assert.equal(rimEdge.x + rimEdge.w, 390, "Caption slides back onto the screen");
+    const rimForeign = rimLabelBox([{ sx: 200, sy: 200, r: 50 }], { ...rimOpts, avoid: [{ sx: 200, sy: 270, r: 40 }] });
+    assert.ok(rimForeign.y + 16 <= 230 || rimForeign.y >= 310, "Caption never sits on another minefield");
+    assert.equal(rimLabelBox([{ sx: 200, sy: 200, r: 900 }], rimOpts), null, "No caption when the edge is off screen");
+    const rimWall = [{ x: 0, y: 0, w: 390, h: 400 }];
+    assert.equal(rimLabelBox([{ sx: 200, sy: 200, r: 50 }], { ...rimOpts, obstacles: rimWall }), null);
+    const rimForced = rimLabelBox([{ sx: 200, sy: 200, r: 50 }], {
+      ...rimOpts,
+      obstacles: [...rimWall, { x: 160, y: 242, w: 80, h: 16 }],
+      force: true,
+    });
+    assert.ok(rimForced && rimForced.y !== 242, "A forced caption takes the least crowded spot");
+    const mineGs = { human_empire_id: 1, empires: [{ id: 1, team_id: 1 }, { id: 2, team_id: 1 }, { id: 3, team_id: 2 }] };
+    assert.equal(minefieldCaption(mineGs, { owner: 1, mine_type: "Standard" }), "Your mines");
+    assert.equal(minefieldCaption(mineGs, { owner: 3, mine_type: "SpeedTrap" }), "Enemy speed traps");
+    assert.equal(minefieldCaption({ spectator_omniscient: true }, { owner: 3, mine_type: "Heavy" }), "Heavy mines");
     const lblReqs = Array.from({ length: 60 }, (_, i) => ({
       text: `P${i}`,
       x: 20 + (i % 10) * 36,
@@ -2489,6 +2514,63 @@ async function main() {
       icon: "planet",
     });
     assert.equal(describeMapHit(hitState, { kind: "planet", item: { id: 8, name: "X", intel: { owner: 2 } } }).tone, "enemy");
+
+    // Ship type icons: parts decide, then the hull; unidentified enemies stay unidentified
+    const { fleetShipType, SHIP_TYPES, shipTypeLookup, shipTypeOfDesign } = await import(
+      pathToFileURL(path.join(ROOT, "web", "src", "ship_icons.js")).href
+    );
+    const shipLookup = shipTypeLookup({
+      hulls: [
+        { id: "Scout" },
+        { id: "Destroyer" },
+        { id: "SuperMineLayer" },
+        { id: "Freighter", cargo_capacity: 70 },
+        { id: "Tanker", fuel_gen_per_year: 200 },
+      ],
+      components: [
+        { id: "Laser", kind: { Beam: {} } },
+        { id: "Torp", kind: { Torpedo: {} } },
+        { id: "Cherry", kind: { Bomb: {} } },
+        { id: "Pod", kind: "ColonyPod" },
+        { id: "Drill", kind: { Miner: {} } },
+        { id: "Layer", kind: { MineLayer: {} } },
+      ],
+    });
+    const shipDesign = (id, hull, ...parts) => ({ id, hull, slots: parts.map((component) => ({ component, count: 1 })) });
+    for (const [hull, parts, type] of [
+      ["Scout", [], "scout"],
+      ["Freighter", [], "freighter"],
+      ["Freighter", ["Pod"], "colony"],
+      ["Freighter", ["Laser"], "warship"],
+      ["Tanker", [], "tanker"],
+      ["Destroyer", ["Torp"], "warship"],
+      ["Destroyer", ["Laser", "Cherry"], "bomber"],
+      ["Destroyer", ["Laser", "Layer"], "warship"],
+      ["SuperMineLayer", ["Laser", "Layer"], "minelayer"],
+      ["Scout", ["Drill"], "miner"],
+      ["NoSuchHull", [], "unknown"],
+    ]) {
+      assert.equal(shipTypeOfDesign(shipDesign(1, hull, ...parts), shipLookup), type, `${hull} with ${parts} is a ${type}`);
+    }
+    const emptySlot = { id: 1, hull: "Scout", slots: [{ component: "Laser", count: 0 }] };
+    assert.equal(shipTypeOfDesign(emptySlot, shipLookup), "scout", "A slot with nothing in it does not arm a ship");
+    const typeState = {
+      view: { empire: { id: 1, designs: [shipDesign(1, "Scout"), shipDesign(2, "Destroyer", "Laser"), shipDesign(3, "Freighter")] } },
+    };
+    assert.equal(fleetShipType(typeState, { owner: 1, ships: { 1: 5, 2: 1, 3: 0 } }, shipLookup), "warship");
+    assert.equal(fleetShipType(typeState, { owner: 1, ships: { 1: 5, 2: 0 } }, shipLookup), "scout");
+    assert.equal(
+      fleetShipType(typeState, { owner: 2, name: "Scout #1", ships_by_design: [] }, shipLookup),
+      "unknown",
+      "An enemy you have not identified must not be given away"
+    );
+    assert.equal(
+      fleetShipType(typeState, { owner: 2, ships_by_design: [[shipDesign(1, "Destroyer", "Cherry"), 2]] }, shipLookup),
+      "bomber"
+    );
+    for (const [type, { points }] of Object.entries(SHIP_TYPES)) {
+      assert(points.every(([x, y]) => Math.hypot(x, y) <= 1.5), `${type} icon stays within its marker`);
+    }
 
     console.log("UI UNIT PASS: 150+ catalog, queue, cargo, helper, vector, battle, minefield, overlay, timeline, sparkline, score-graphs, mining, Race Wizard, Designer P0-P2, Starbase parity, VCR P0-P2 & Waypoint Reorder checks verified.");
 

@@ -18,11 +18,15 @@ import {
 import {
   ambiguousHits,
   clusterFleetEntries,
+  FLEET_CLUSTER_RADIUS,
   mapLabelBudget,
+  minefieldCaption,
   placeMapLabels,
   planetLabelRank,
+  rimLabelBox,
   TOUCH_RADIUS,
 } from "./map_touch.js";
+import { fleetShipType, leadShipType, SHIP_TYPES, shipTypeLookup, traceShipIcon } from "./ship_icons.js";
 
 const SOFT_EMPIRE_COLORS = {
   1: "#72b4d6",
@@ -68,6 +72,9 @@ export function getActiveTheme() {
   }
   return "soft";
 }
+
+/** Phones name only this many minefields at once, enemy and larger ones first. */
+const MAX_MINE_CAPTIONS = 5;
 
 export const CANVAS_THEMES = {
   soft: {
@@ -345,6 +352,7 @@ export const DEFAULT_MAP_LAYERS = {
   enemyFleets: true,
   patrolZones: true,
   idleFleets: true,
+  shipTypes: true,
 };
 
 export function computeNormalizedBubbleRadius(value, maxValue, { minR = 6, maxR = 28 } = {}) {
@@ -438,6 +446,10 @@ export class StarmapView {
     // Phone rendering: larger marks and type, ranked labels, merged fleets (see setCompact)
     this.compact = false;
     this.compactTextScale = 1;
+    // The player's own map sizes (see setMapSizes), 1 = as designed
+    this.textSize = 1;
+    this.iconSize = 1;
+    this.shipTypes = null;
     // Screen px of the canvas covered by toolbars or the open sheet
     this.insets = { top: 0, right: 0, bottom: 0, left: 0 };
 
@@ -452,13 +464,32 @@ export class StarmapView {
     this.render();
   }
 
+  /** How large names and markers are drawn. What a finger can hit stays the same. */
+  setMapSizes({ text = 1, icons = 1 }) {
+    this.textSize = text;
+    this.iconSize = icons;
+    this.render();
+  }
+
+  /** Parts and hulls, which tell what kind of ship a design is. */
+  setCatalog(catalog) {
+    this.shipTypes = shipTypeLookup(catalog);
+    this.render();
+  }
+
+  /** What a fleet marker is drawn as; several fleets under one marker show the most important. */
+  shipTypeOf(fleets) {
+    if (!this.shipTypes || this.layers?.shipTypes === false) return "unknown";
+    return leadShipType(fleets.map((f) => fleetShipType(this.gameState, f, this.shipTypes)));
+  }
+
   setInsets(next = {}) {
     this.insets = { top: 0, right: 0, bottom: 0, left: 0, ...next };
   }
 
-  /** Canvas text size: as given on desktop, never below 14px on phones. */
+  /** Canvas text size: as given on desktop, at least 14px on phones unless the player picked small map text. */
   fontPx(px) {
-    return this.compact ? Math.max(14, Math.round(px * 1.15)) * this.compactTextScale : px;
+    return (this.compact ? Math.max(14, Math.round(px * 1.15)) * this.compactTextScale : px) * this.textSize;
   }
 
   /** The part of the canvas nothing covers, in screen px. */
@@ -553,7 +584,7 @@ export class StarmapView {
     this.setScannerMode(flag ? "coverage" : "off");
   }
 
-  drawUnionScannerLayer(ctx, rect, circles, color, fillAlpha, rimAlpha, rimWidth = 1.25) {
+  drawUnionScannerLayer(ctx, rect, circles, color, fillAlpha, rimAlpha, rimWidth = 1.25, rimDash = null) {
     if (!circles.length || typeof document === "undefined") return;
     const dpr = window.devicePixelRatio || 1;
     const pw = Math.max(1, Math.floor(rect.width * dpr));
@@ -582,9 +613,18 @@ export class StarmapView {
     if (rimAlpha > 0 && rimWidth > 0) {
       sctx.globalCompositeOperation = "source-over";
       sctx.clearRect(0, 0, rect.width, rect.height);
-      sctx.fillStyle = color;
-      traceCircles(rimWidth);
-      sctx.fill();
+      if (rimDash) {
+        sctx.strokeStyle = color;
+        sctx.lineWidth = rimWidth * 2;
+        sctx.setLineDash(rimDash);
+        traceCircles(0);
+        sctx.stroke();
+        sctx.setLineDash([]);
+      } else {
+        sctx.fillStyle = color;
+        traceCircles(rimWidth);
+        sctx.fill();
+      }
 
       sctx.globalCompositeOperation = "destination-out";
       traceCircles(0);
@@ -614,12 +654,17 @@ export class StarmapView {
   }
 
   getMineStipplePattern(ctx, theme, mineType, isHostile, tc) {
-    const key = `${theme}:${mineType}:${isHostile ? "h" : "f"}`;
+    const key = `${theme}:${mineType}:${isHostile ? "h" : "f"}${this.compact ? ":phone" : ""}`;
     const cached = this._minePatterns.get(key);
     if (cached) return cached;
     if (typeof document === "undefined") return null;
 
     const color = tc.mfColors?.[mineType] || tc.mfColors?.Standard || "#d8a657";
+    if (this.compact) {
+      const pattern = this.makeCompactMinePattern(ctx, mineType, isHostile, color);
+      if (pattern) this._minePatterns.set(key, pattern);
+      return pattern;
+    }
     const size = isHostile ? 10 : 14;
     const tile = document.createElement("canvas");
     tile.width = size;
@@ -649,6 +694,45 @@ export class StarmapView {
 
     const pattern = ctx.createPattern(tile, "repeat");
     if (pattern) this._minePatterns.set(key, pattern);
+    return pattern;
+  }
+
+  /** Phone fill: a sharp, larger mark whose shape tells the mine type apart without colour. */
+  makeCompactMinePattern(ctx, mineType, isHostile, color) {
+    const dpr = Math.max(1, Math.round(window.devicePixelRatio || 1));
+    const size = isHostile ? 13 : 17;
+    const tile = document.createElement("canvas");
+    tile.width = size * dpr;
+    tile.height = size * dpr;
+    const t = tile.getContext("2d");
+    t.scale(dpr, dpr);
+    t.fillStyle = color;
+    t.strokeStyle = color;
+    t.lineWidth = 1.5;
+    t.lineCap = "round";
+    t.globalAlpha = isHostile ? 0.14 : 0.07;
+    t.fillRect(0, 0, size, size);
+    t.globalAlpha = isHostile ? 0.85 : 0.6;
+    for (const c of [size * 0.25, size * 0.75]) {
+      t.beginPath();
+      if (mineType === "Heavy") {
+        t.moveTo(c - 2, c - 2);
+        t.lineTo(c + 2, c + 2);
+        t.moveTo(c + 2, c - 2);
+        t.lineTo(c - 2, c + 2);
+        t.stroke();
+      } else if (mineType === "SpeedTrap") {
+        t.moveTo(c - 1.5, c - 2.3);
+        t.lineTo(c + 1.2, c);
+        t.lineTo(c - 1.5, c + 2.3);
+        t.stroke();
+      } else {
+        t.arc(c, c, 1.7, 0, Math.PI * 2);
+        t.fill();
+      }
+    }
+    const pattern = ctx.createPattern(tile, "repeat");
+    pattern?.setTransform(new DOMMatrix().scale(1 / dpr));
     return pattern;
   }
 
@@ -709,16 +793,40 @@ export class StarmapView {
     const area = this.clearArea(rect);
     this.camX = wx - ((area.x1 + area.x2) / 2 - rect.width / 2) / this.scale;
     this.camY = wy - ((area.y1 + area.y2) / 2 - rect.height / 2) / this.scale;
+    this.centered = { x: this.camX, y: this.camY, scale: this.scale };
     this.render();
   }
 
-  /** Pans only if the point is covered by a panel or too near the edge. */
-  ensureVisible(wx, wy, margin = 40) {
+  /** Pans only if the point is covered by a panel or too near the edge, and then no further than needed. */
+  ensureVisible(wx, wy, margin = 56) {
     const p = this.worldToScreen(wx, wy);
+    const rect = this.canvas.getBoundingClientRect();
+    if (p.x < 0 || p.y < 0 || p.x > rect.width || p.y > rect.height) {
+      this.centerOn(wx, wy);
+      return;
+    }
+    const { x1, y1, x2, y2 } = this.clearArea(rect);
+    const push = (at, from, to) => (to - from < margin * 2 ? (from + to) / 2 : Math.max(from + margin, Math.min(to - margin, at))) - at;
+    const [dx, dy] = [push(p.x, x1, x2), push(p.y, y1, y2)];
+    if (!dx && !dy) return;
+    this.camX -= dx / this.scale;
+    this.camY -= dy / this.scale;
+    this.centered = { x: this.camX, y: this.camY, scale: this.scale };
+    this.render();
+  }
+
+  /** Whether the whole galaxy is on show, as after Fit. */
+  isFitted() {
     const area = this.clearArea();
-    const hidden =
-      p.x < area.x1 + margin || p.x > area.x2 - margin || p.y < area.y1 + margin || p.y > area.y2 - margin;
-    if (hidden) this.centerOn(wx, wy);
+    const p = this.worldToScreen((this.gameState?.view?.width || 400) / 2, (this.gameState?.view?.height || 400) / 2);
+    const off = Math.hypot(p.x - (area.x1 + area.x2) / 2, p.y - (area.y1 + area.y2) / 2);
+    return off < 2 && Math.abs(this.scale / this.fitScale() - 1) < 0.01;
+  }
+
+  /** Whether the map is still where the game last put it, not moved by hand since. */
+  isWhereCentered() {
+    const c = this.centered;
+    return Boolean(c) && Math.hypot(c.x - this.camX, c.y - this.camY) * this.scale < 1 && c.scale === this.scale;
   }
 
   fitGalaxy() {
@@ -746,8 +854,24 @@ export class StarmapView {
     this.render();
   }
 
+  /** For bars that come and go: the canvas changes size, but no star moves on the screen. */
+  resizeInPlace() {
+    const old = this.pageCenter;
+    const rect = this.canvas.getBoundingClientRect();
+    const dx = old ? (rect.left + rect.width / 2 - old.x) / this.scale : 0;
+    const dy = old ? (rect.top + rect.height / 2 - old.y) / this.scale : 0;
+    if (this.centered) {
+      this.centered.x += dx;
+      this.centered.y += dy;
+    }
+    this.camX += dx;
+    this.camY += dy;
+    this.resize();
+  }
+
   resize() {
     const rect = this.canvas.getBoundingClientRect();
+    this.pageCenter = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
     const dpr = window.devicePixelRatio || 1;
     this.canvas.width = Math.max(1, Math.floor(rect.width * dpr));
     this.canvas.height = Math.max(1, Math.floor(rect.height * dpr));
@@ -805,6 +929,7 @@ export class StarmapView {
       pushCompact(visibleEnemy, false);
       pushCompact(visibleOwned, true);
       return clusterFleetEntries(entries, {
+        radius: FLEET_CLUSTER_RADIUS * Math.min(1, this.iconSize),
         isPinned: (e) =>
           e.isOwned
             ? this.selection.type === "fleet" && this.selection.id === e.fl.id
@@ -1455,7 +1580,8 @@ export class StarmapView {
           : isTeammate(this.gameState, fl.owner)
             ? `Ally (#${fl.owner})`
             : `Empire #${fl.owner}`;
-      html = `<strong>${escHtml(fl.name)}</strong><div>${flOwnerTxt} • ${count} ship(s)</div>`;
+      const type = this.shipTypeOf([fl]);
+      html = `<strong>${escHtml(fl.name)}</strong><div>${flOwnerTxt} • ${count} ship(s)${type === "unknown" ? "" : ` • ${SHIP_TYPES[type].label}`}</div>`;
       if (hit.kind === "owned_fleet") {
         const st = describeFleetMapStatus(this.gameState, fl);
         const stStyle =
@@ -1561,6 +1687,9 @@ export class StarmapView {
       ctx.stroke();
     }
 
+    // Phones: captions drawn on the edges of scanner ranges and minefields, most important first
+    const rimCaptions = [];
+
     // Scanner coverage: merged flat union (Coverage), single active unit (Selected), or Off
     // Skip global scanner circles in Omniscient spectator mode (switch to an Empire POV to view scanners).
     if (this.gameState?.spectator_omniscient) {
@@ -1607,19 +1736,24 @@ export class StarmapView {
         rect,
         normalCircles,
         tc.scanNormalColor,
-        tc.scanNormalAlpha,
-        tc.scanNormalRimAlpha,
-        1.25
+        tc.scanNormalAlpha * (this.compact ? 1.5 : 1),
+        this.compact ? 0.85 : tc.scanNormalRimAlpha,
+        this.compact ? 2 : 1.25
       );
       this.drawUnionScannerLayer(
         ctx,
         rect,
         penCircles,
         tc.scanPenColor,
-        tc.scanPenAlpha,
-        tc.scanPenRimAlpha,
-        1.2
+        tc.scanPenAlpha * (this.compact ? 1.5 : 1),
+        this.compact ? 1 : tc.scanPenRimAlpha,
+        this.compact ? 2.2 : 1.2,
+        this.compact ? [9, 6] : null
       );
+      if (this.compact) {
+        rimCaptions.push({ text: "Pen scan", circles: penCircles, color: tc.scanPenColor });
+        rimCaptions.push({ text: "Scan range", circles: normalCircles, color: tc.scanNormalColor });
+      }
     } else if (this.scannerMode === "selected") {
       const drawSingleScanner = (x, y, normal, pen, softHover = false) => {
         const reach = Math.max(normal, pen);
@@ -1628,9 +1762,9 @@ export class StarmapView {
         ctx.save();
         if (softHover) ctx.globalAlpha = 0.65;
         if (normal > 0) {
-          ctx.strokeStyle = tc.scanNormalStroke;
+          ctx.strokeStyle = this.compact ? tc.scanNormalColor : tc.scanNormalStroke;
           ctx.fillStyle = tc.scanNormalFill;
-          ctx.lineWidth = 1.3;
+          ctx.lineWidth = this.compact ? 2 : 1.3;
           ctx.setLineDash([]);
           ctx.beginPath();
           ctx.arc(sp.x, sp.y, normal * this.scale, 0, Math.PI * 2);
@@ -1638,14 +1772,19 @@ export class StarmapView {
           ctx.stroke();
         }
         if (pen > 0) {
-          ctx.strokeStyle = tc.scanPenStroke;
-          ctx.lineWidth = 1.3;
-          ctx.setLineDash([4, 4]);
+          ctx.strokeStyle = this.compact ? tc.scanPenColor : tc.scanPenStroke;
+          ctx.lineWidth = this.compact ? 2.2 : 1.3;
+          ctx.setLineDash(this.compact ? [9, 6] : [4, 4]);
           ctx.beginPath();
           ctx.arc(sp.x, sp.y, pen * this.scale, 0, Math.PI * 2);
           ctx.stroke();
         }
         ctx.restore();
+        if (this.compact && !softHover) {
+          const at = (r) => [{ sx: sp.x, sy: sp.y, r: r * this.scale }];
+          if (pen > 0) rimCaptions.push({ text: "Pen scan", circles: at(pen), color: tc.scanPenColor });
+          if (normal > 0) rimCaptions.push({ text: "Scan range", circles: at(normal), color: tc.scanNormalColor });
+        }
       };
 
       if (this.selection.type === "planet") {
@@ -1720,6 +1859,27 @@ export class StarmapView {
         ctx.globalAlpha = isPrimaryHover ? (isHostile ? 0.95 : 0.78) : (isHostile ? 0.78 : 0.45);
         ctx.lineWidth = isPrimaryHover ? (isHostile ? 2.1 : 1.65) : (isHostile ? 1.65 : 1.1);
         ctx.setLineDash(isHostile ? [7, 3] : [5, 5]);
+        if (this.compact) {
+          // Solid edge: a danger. Dashed edge: yours or an ally's.
+          ctx.globalAlpha = isHostile ? 1 : 0.9;
+          ctx.lineWidth = isHostile ? 2.6 : 2;
+          ctx.setLineDash(isHostile ? [] : [7, 5]);
+          if (rPx >= 18) {
+            rimCaptions.push({
+              text: minefieldCaption(this.gameState, mf),
+              circles: [{ sx: sp.x, sy: sp.y, r: rPx }],
+              color: this.gameState.spectator_omniscient
+                ? empireColor(mf.owner, theme)
+                : isAllyMf
+                  ? tc.mmAlly
+                  : isHostile
+                    ? tc.mmEnemy
+                    : tc.mmOwned,
+              rank: (isHostile ? 1e9 : 0) + rPx,
+              force: isHostile,
+            });
+          }
+        }
         ctx.stroke();
         ctx.restore();
       }
@@ -2062,7 +2222,7 @@ export class StarmapView {
     // Phones: collected while drawing, then placed together once every marker is known
     const labelRequests = [];
     const labelObstacles = [];
-    const markScale = this.compact ? (this.scale < 0.8 ? 1.25 : 1.5) : 1;
+    const markScale = (this.compact ? (this.scale < 0.8 ? 1.25 : 1.5) : 1) * this.iconSize;
     const isMassOverlay = this.overlayMode === "fleet_mass";
     const isPopOverlay = this.overlayMode === "pop";
     let maxPop = 50_000;
@@ -2224,7 +2384,7 @@ export class StarmapView {
         }
       } else if (showPlanetLabel) {
         const labelTxt = isAllyPlanet ? `${pr.name} [Ally]` : pr.name;
-        ctx.font = owned || isAllyPlanet ? "600 13px sans-serif" : "12.5px sans-serif";
+        ctx.font = owned || isAllyPlanet ? `600 ${this.fontPx(13)}px sans-serif` : `${this.fontPx(12.5)}px sans-serif`;
         const labelW = ctx.measureText(labelTxt).width;
         const labelH = 14;
         const clampX = (rawX) => Math.max(8, Math.min(Math.max(8, rect.width - labelW - 8), rawX));
@@ -2503,11 +2663,7 @@ export class StarmapView {
         !this.gameState?.spectator_omniscient &&
         this.layers?.idleFleets !== false &&
         members.some((m) => isFleetIdle(this.gameState, m));
-      ctx.beginPath();
-      ctx.moveTo(ox, oy - 6 * markScale);
-      ctx.lineTo(ox + 5 * markScale, oy + 4 * markScale);
-      ctx.lineTo(ox - 5 * markScale, oy + 4 * markScale);
-      ctx.closePath();
+      traceShipIcon(ctx, this.shipTypeOf(members), ox, oy, 6 * markScale);
       if (showIdleMarker) {
         ctx.fillStyle = tc.spaceBg;
         ctx.fill();
@@ -2533,16 +2689,16 @@ export class StarmapView {
         ctx.stroke();
       }
       if (this.compact) {
-        const half = 6 * markScale;
+        const half = 7 * markScale;
         let w = half * 2;
         if (count > 1 && !isMassOverlay) {
           ctx.font = `bold ${this.fontPx(12)}px sans-serif`;
           ctx.strokeStyle = tc.textStroke;
           ctx.lineWidth = 3.5;
           ctx.lineJoin = "round";
-          ctx.strokeText(String(count), ox + half + 1, oy + 4);
+          ctx.strokeText(String(count), ox + half + 2, oy + 4);
           ctx.fillStyle = empCol;
-          ctx.fillText(String(count), ox + half + 1, oy + 4);
+          ctx.fillText(String(count), ox + half + 2, oy + 4);
           w += ctx.measureText(String(count)).width + 2;
         }
         labelObstacles.push({ x: ox - half, y: oy - half, w, h: half * 2 });
@@ -2748,7 +2904,10 @@ export class StarmapView {
       ctx.restore();
     }
 
-    if (this.compact) this.drawPlacedLabels(labelRequests, labelObstacles, rect, tc);
+    if (this.compact) {
+      this.drawRimCaptions(rimCaptions, labelObstacles, rect, tc);
+      this.drawPlacedLabels(labelRequests, labelObstacles, rect, tc);
+    }
 
     // Plot-mode snap target reticle
     if (this.plotMode && this.selection.type === "fleet" && this.plotHoverTarget) {
@@ -2797,6 +2956,47 @@ export class StarmapView {
     }
 
     this.renderMinimap();
+  }
+
+  /** Names scanner ranges and the most important minefields; adds the captions to `obstacles`. */
+  drawRimCaptions(captions, obstacles, rect, tc) {
+    const ctx = this.ctx;
+    const fontPx = this.fontPx(11.5);
+    const h = Math.round(fontPx * 1.25);
+    const area = this.clearArea(rect);
+    const bounds = { x1: area.x1 + 4, y1: area.y1 + 2, x2: area.x2 - 4, y2: area.y2 - 2 };
+    const mines = captions.filter((c) => c.rank != null).sort((a, b) => b.rank - a.rank);
+    const ranges = captions.filter((c) => c.rank == null);
+    ctx.save();
+    ctx.font = `italic 600 ${fontPx}px sans-serif`;
+    ctx.textAlign = "center";
+    ctx.strokeStyle = tc.textStroke;
+    ctx.lineWidth = 5;
+    ctx.lineJoin = "round";
+    this.rimCaptions = [];
+    // Obstacles gain each caption in turn, so the planet names placed next keep clear of them
+    for (const cap of [...mines, ...ranges]) {
+      if (cap.rank != null && this.rimCaptions.length >= MAX_MINE_CAPTIONS) continue;
+      const avoid = cap.rank == null ? [] : mines.filter((m) => m !== cap).map((m) => m.circles[0]);
+      const box = rimLabelBox(cap.circles, {
+        w: ctx.measureText(cap.text).width + 6,
+        h,
+        bounds,
+        obstacles,
+        taken: this.rimCaptions,
+        avoid,
+        force: cap.force,
+      });
+      if (!box) continue;
+      obstacles.push(box);
+      this.rimCaptions.push({ text: cap.text, ...box });
+      const x = box.x + box.w / 2;
+      const y = box.y + h * 0.78;
+      ctx.strokeText(cap.text, x, y);
+      ctx.fillStyle = cap.color;
+      ctx.fillText(cap.text, x, y);
+    }
+    ctx.restore();
   }
 
   drawPlacedLabels(requests, obstacles, rect, tc) {

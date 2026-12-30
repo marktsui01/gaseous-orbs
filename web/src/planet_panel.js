@@ -689,13 +689,13 @@ function renderPlanetTab(container, ctx, selection) {
   const popDelta = estimatePlanetPopDelta(gameState, owned, report);
   const popDeltaTag =
     popDelta !== 0
-      ? `<span class="mono ${popDelta > 0 ? "accent" : ""}" style="font-size:calc(11.5px * var(--fs-scale));${popDelta < 0 ? "color:var(--danger-text);" : ""}" title="Estimated next-turn population change">${popDelta > 0 ? `+${popDelta.toLocaleString()}` : popDelta.toLocaleString()}/yr</span>`
+      ? `<span class="mono ${popDelta > 0 ? "accent" : ""}" style="font-size:max(var(--fs-min), calc(11.5px * var(--fs-scale)));${popDelta < 0 ? "color:var(--danger-text);" : ""}" title="Estimated next-turn population change">${popDelta > 0 ? `+${popDelta.toLocaleString()}` : popDelta.toLocaleString()}/yr</span>`
       : "";
 
   bodyHtml += `
     <div class="panel-box">
       <div class="row-between" style="margin-bottom:6px;flex-wrap:wrap;gap:6px;">
-        <h3 style="min-width:0;">${escHtml(owned.name)} <span class="muted mono">(${Math.round(owned.x)}, ${Math.round(owned.y)})</span>${isArOrbital ? ` <span class="badge badge-info">AR Orbital</span>` : ""}</h3>
+        <h3 style="min-width:0;"><span class="sheet-repeats">${escHtml(owned.name)} </span><span class="muted mono">(${Math.round(owned.x)}, ${Math.round(owned.y)})</span>${isArOrbital ? ` <span class="badge badge-info">AR Orbital</span>` : ""}</h3>
         ${sbDesign ? `<span class="badge badge-ok" title="${escHtml(sbDesign.name + sbDockNote)}">SB: ${escHtml(sbDesign.name)}${escHtml(sbDockNote)}</span>` : `<span class="badge badge-warn">No Starbase</span>`}
       </div>
       <div class="stat-grid">
@@ -749,7 +749,7 @@ function renderPlanetTab(container, ctx, selection) {
       ${orbitFleetsHtml}
     </div>
 
-    <div class="panel-box">
+    <div class="panel-box second-col">
       <div class="row-between" style="margin-bottom:6px;flex-wrap:wrap;gap:6px;">
         <h3 style="margin:0;">Build Queue</h3>
         <div class="row-actions" style="gap:4px;">
@@ -1633,7 +1633,7 @@ function renderFleetTab(container, ctx, scannedFleet) {
           <button id="btn-fleet-fuel-take" class="btn btn-sm" ${myFuelNeed <= 0 ? "disabled" : ""} title="Refill this fleet from selected co-located fleet">Take Fuel</button>
         </div>
       </div>`
-    : `<div class="muted" style="font-size:calc(12.5px * var(--fs-scale));margin-top:4px;">No other friendly fleets at this coordinate to merge or refuel.</div>`;
+    : `<div class="muted no-phone" style="font-size:calc(12.5px * var(--fs-scale));margin-top:4px;">No other friendly fleets at this coordinate to merge or refuel.</div>`;
 
   const initSplitShips = {};
   for (const [did, cnt] of shipEntries) {
@@ -1836,17 +1836,18 @@ function renderFleetTab(container, ctx, scannedFleet) {
   ]
     .filter(Boolean)
     .join("");
+  const renameHtml = `<div class="row-actions" style="margin-bottom:6px;flex-wrap:nowrap;gap:6px;">
+        <input id="fleet-rename-input" type="text" value="${escHtml(fleet.name)}" style="flex:1;min-width:0;" />
+        <button id="btn-fleet-rename" class="btn btn-sm" style="flex-shrink:0;">Rename</button>
+      </div>`;
   html += `
     <div class="panel-box">
       <div style="margin-bottom:6px;">
-        <h3 style="margin:0 0 2px 0;">${escHtml(fleet.name)}</h3>
+        <h3 class="sheet-repeats" style="margin:0 0 2px 0;">${escHtml(fleet.name)}</h3>
         <div class="mono muted" style="font-size:calc(12.5px * var(--fs-scale));">${escHtml(resolveFleetLocationLabel(gameState, fleet.x, fleet.y, { prefixOrbit: true }))} • Ideal W${maxWarp}${freeWarp > 0 ? ` • Free W${freeWarp}` : ""}</div>
       </div>
       ${fleetStatusBadges ? `<div class="row-actions" style="margin-bottom:6px;flex-wrap:wrap;">${fleetStatusBadges}</div>` : ""}
-      <div class="row-actions" style="margin-bottom:6px;flex-wrap:nowrap;gap:6px;">
-        <input id="fleet-rename-input" type="text" value="${escHtml(fleet.name)}" style="flex:1;min-width:0;" />
-        <button id="btn-fleet-rename" class="btn btn-sm" style="flex-shrink:0;">Rename</button>
-      </div>
+      ${ctx.isMobileQueue ? "" : renameHtml}
       ${shipsHtml}
       <div style="margin-top:6px;">
         <div class="row-between" style="font-size:calc(12.5px * var(--fs-scale));">
@@ -1865,7 +1866,7 @@ function renderFleetTab(container, ctx, scannedFleet) {
     ${cargoTransferHtml}
     ${salvageTransferHtml}
 
-    <div class="panel-box">
+    <div class="panel-box second-col">
       <div class="row-between" style="margin-bottom:6px;gap:6px;flex-wrap:wrap;">
         <div class="row-actions" style="gap:6px;flex-wrap:wrap;">
           <h3 style="margin:0;">Waypoints</h3>
@@ -1881,8 +1882,8 @@ function renderFleetTab(container, ctx, scannedFleet) {
         <div class="row-actions" style="flex-wrap:wrap;">
           <label class="row-actions muted" style="font-size:calc(12.5px * var(--fs-scale));"><input id="fleet-repeat-orders" type="checkbox" ${repeatOrders ? "checked" : ""} /> Repeat</label>
           <button id="btn-fleet-hold-toggle" class="btn btn-sm ${isGuarding ? "btn-primary" : ""}" ${gameState.spectator ? "disabled" : ""} title="${isGuarding ? "Release Guard order" : "Station fleet on Guard (clears idle marker &amp; alerts)"}">${isGuarding ? "Release Guard" : "Guard"}</button>
-          <button id="btn-fleet-patrol-here" class="btn btn-sm" title="Patrol current location (auto-intercept enemies inside range)">Patrol Here</button>
-          <button id="btn-fleet-plot" class="btn btn-sm ${ctx.plotMode ? "btn-primary" : ""}">${ctx.plotMode ? "Plotting..." : "Plot on Map"}</button>
+          <button id="btn-fleet-patrol-here" class="btn btn-sm" title="Patrol current location (auto-intercept enemies inside range)">${ctx.isMobileQueue ? "Patrol" : "Patrol Here"}</button>
+          <button id="btn-fleet-plot" class="btn btn-sm ${ctx.plotMode ? "btn-primary" : ""}">${ctx.plotMode ? "Plotting..." : ctx.isMobileQueue ? "Plot" : "Plot on Map"}</button>
           <button id="btn-fleet-clear-wps" class="btn btn-sm">Clear</button>
         </div>
       </div>
@@ -1914,6 +1915,7 @@ function renderFleetTab(container, ctx, scannedFleet) {
         </label>
       </div>
     </div>
+    ${ctx.isMobileQueue ? `<div class="panel-box">${renameHtml}</div>` : ""}
   `;
 
   container.innerHTML = html;
@@ -2731,7 +2733,7 @@ function renderTechAndLogTab(container, ctx) {
       ${fieldRows}
     </div>
 
-    <div class="panel-box turn-log-panel">
+    <div class="panel-box turn-log-panel second-col">
       <div class="row-between" style="margin-bottom:6px;">
         <h3>Turn Log (Year ${curYear})</h3>
         ${replays.length ? `<button id="btn-open-vcr-log" class="btn btn-sm btn-primary">Watch ${replays.length} Battle(s)</button>` : ""}
@@ -3253,7 +3255,7 @@ function renderOmniscientTechAndLogTab(container, ctx) {
       ${emp ? `<div class="muted small-note" style="margin-bottom:6px;">Research Tax: <strong>${emp.research_pct ?? 0}%</strong></div>` : ""}
       ${techRows}
     </div>
-    <div class="panel-box turn-log-panel">
+    <div class="panel-box turn-log-panel second-col">
       <div class="row-between" style="margin-bottom:6px;">
         <h3 style="margin:0;">Turn Log — Yr ${gameState.view.year}</h3>
         ${battles.length > 0 ? `<button id="btn-open-vcr-from-log" class="btn btn-sm btn-primary" type="button">Battles (${battles.length})</button>` : ""}
