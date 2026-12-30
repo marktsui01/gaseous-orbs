@@ -15,6 +15,14 @@ import {
   resolveWaypointTarget,
   simulateFleetRouteFuel,
 } from "./api.js";
+import {
+  ambiguousHits,
+  clusterFleetEntries,
+  mapLabelBudget,
+  placeMapLabels,
+  planetLabelRank,
+  TOUCH_RADIUS,
+} from "./map_touch.js";
 
 const SOFT_EMPIRE_COLORS = {
   1: "#72b4d6",
@@ -427,9 +435,56 @@ export class StarmapView {
     this.lastTouchEndTime = 0;
     this.minimapCanvas = null;
     this.minimapDragging = false;
+    // Phone rendering: larger marks and type, ranked labels, merged fleets (see setCompact)
+    this.compact = false;
+    this.compactTextScale = 1;
+    // Screen px of the canvas covered by toolbars or the open sheet
+    this.insets = { top: 0, right: 0, bottom: 0, left: 0 };
 
     this.bindEvents();
     this.resize();
+  }
+
+  setCompact(flag, textScale = 1) {
+    if (this.compact === Boolean(flag) && this.compactTextScale === textScale) return;
+    this.compact = Boolean(flag);
+    this.compactTextScale = textScale;
+    this.render();
+  }
+
+  setInsets(next = {}) {
+    this.insets = { top: 0, right: 0, bottom: 0, left: 0, ...next };
+  }
+
+  /** Canvas text size: as given on desktop, never below 14px on phones. */
+  fontPx(px) {
+    return this.compact ? Math.max(14, Math.round(px * 1.15)) * this.compactTextScale : px;
+  }
+
+  /** The part of the canvas nothing covers, in screen px. */
+  clearArea(rect = this.canvas.getBoundingClientRect()) {
+    const { top, right, bottom, left } = this.insets;
+    return { x1: left, y1: top, x2: Math.max(left, rect.width - right), y2: Math.max(top, rect.height - bottom) };
+  }
+
+  fitScale(rect = this.canvas.getBoundingClientRect()) {
+    const w = this.gameState?.view?.width || 400;
+    const h = this.gameState?.view?.height || 400;
+    const pad = this.compact ? 28 : 44;
+    const area = this.clearArea(rect);
+    return Math.max(0.12, Math.min(3.5, (area.x2 - area.x1 - pad) / w, (area.y2 - area.y1 - pad) / h));
+  }
+
+  /** How far the map is zoomed in, 1 being the whole galaxy; panels opening over it do not count. */
+  zoomLevel(rect = this.canvas.getBoundingClientRect()) {
+    const w = this.gameState?.view?.width || 400;
+    const h = this.gameState?.view?.height || 400;
+    return this.scale / Math.max(0.01, Math.min(rect.width / w, rect.height / h));
+  }
+
+  /** On phones, orders of fleets that are not selected are drawn only once zoomed in. */
+  showsAllRoutes() {
+    return !this.compact || this.zoomLevel() >= 1.7;
   }
 
   setMinimapCanvas(canvasEl) {
@@ -650,9 +705,20 @@ export class StarmapView {
   }
 
   centerOn(wx, wy) {
-    this.camX = wx;
-    this.camY = wy;
+    const rect = this.canvas.getBoundingClientRect();
+    const area = this.clearArea(rect);
+    this.camX = wx - ((area.x1 + area.x2) / 2 - rect.width / 2) / this.scale;
+    this.camY = wy - ((area.y1 + area.y2) / 2 - rect.height / 2) / this.scale;
     this.render();
+  }
+
+  /** Pans only if the point is covered by a panel or too near the edge. */
+  ensureVisible(wx, wy, margin = 40) {
+    const p = this.worldToScreen(wx, wy);
+    const area = this.clearArea();
+    const hidden =
+      p.x < area.x1 + margin || p.x > area.x2 - margin || p.y < area.y1 + margin || p.y > area.y2 - margin;
+    if (hidden) this.centerOn(wx, wy);
   }
 
   fitGalaxy() {
@@ -660,13 +726,9 @@ export class StarmapView {
     const h = this.gameState?.view?.height || 400;
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
-      const pad = 44;
-      this.scale = Math.max(
-        0.12,
-        Math.min(3.5, (rect.width - pad) / w, (rect.height - pad) / h)
-      );
-      this.camX = w / 2;
-      this.camY = h / 2;
+      this.scale = this.fitScale(rect);
+      this.centerOn(w / 2, h / 2);
+      return;
     }
     this.render();
   }
@@ -722,6 +784,33 @@ export class StarmapView {
     const visibleEnemy = showEnemy ? scanned_fleets : [];
     const entries = [];
     const countsByLoc = new Map();
+
+    if (this.compact) {
+      const atPlanet = new Set(
+        (this.gameState.view.planet_reports || []).map((pr) => `${Math.round(pr.x)},${Math.round(pr.y)}`)
+      );
+      const pushCompact = (list, isOwned) => {
+        for (const fl of list) {
+          const sp = this.worldToScreen(fl.x, fl.y);
+          const orbiting = atPlanet.has(`${Math.round(fl.x)},${Math.round(fl.y)}`);
+          entries.push({
+            fl,
+            isOwned,
+            sx: sp.x + (orbiting ? (isOwned ? 14 : -14) : 0),
+            sy: sp.y - (orbiting ? 13 : 0),
+            mass: fleetDisplayMass(this.gameState, fl, isOwned),
+          });
+        }
+      };
+      pushCompact(visibleEnemy, false);
+      pushCompact(visibleOwned, true);
+      return clusterFleetEntries(entries, {
+        isPinned: (e) =>
+          e.isOwned
+            ? this.selection.type === "fleet" && this.selection.id === e.fl.id
+            : this.inspectedScannedFleetId === e.fl.id,
+      });
+    }
 
     const pushGroup = (list, isOwned) => {
       for (const fl of list) {
@@ -940,9 +1029,52 @@ export class StarmapView {
     return null;
   }
 
+  /** Everything a fingertip at this point could have meant, nearest first. */
+  touchHits(sx, sy, { forPlot = false } = {}) {
+    const view = this.gameState?.view;
+    if (!view) return [];
+    const hits = [];
+    const add = (kind, item, x, y, reach = TOUCH_RADIUS) => {
+      const dist = Math.hypot(x - sx, y - sy);
+      if (dist <= reach) hits.push({ kind, item, dist, sx: x, sy: y });
+    };
+    const addAt = (kind, list) => {
+      for (const it of list || []) {
+        const p = this.worldToScreen(it.x, it.y);
+        add(kind, it, p.x, p.y);
+      }
+    };
+    addAt("planet", view.planet_reports);
+    for (const e of this.computeFleetScreenEntries()) {
+      if (forPlot && e.isOwned && e.fl.id === this.selection.id) continue;
+      add(e.isOwned ? "owned_fleet" : "scanned_fleet", e.fl, e.sx, e.sy);
+    }
+    addAt("mystery_trader", view.mystery_traders);
+    addAt("wormhole", view.visible_wormholes);
+    addAt("salvage", view.visible_salvage);
+    if (!forPlot) addAt("packet", view.visible_packets);
+    return ambiguousHits(hits);
+  }
+
   handleTapAt(sx, sy, shiftKey = false, isTouch = false) {
     if (!this.gameState?.view) return;
     const world = this.screenToWorld(sx, sy);
+
+    if (this.compact && isTouch && !this.rulerMode) {
+      const forPlot = this.plotMode && !this.gameState.spectator && this.selection.type === "fleet";
+      const act = (hit) => {
+        if (forPlot) this.plotTo(hit, world);
+        else this.selectHit(hit, sx, sy);
+      };
+      const hits = this.touchHits(sx, sy, { forPlot });
+      if (hits.length > 1 && this.handlers.onChooseHit) {
+        this.handlers.onChooseHit(hits, act, { forPlot });
+        return;
+      }
+      act(hits[0] || (forPlot ? null : this.findHit(sx, sy, true)));
+      return;
+    }
+
     const hit = this.findHit(sx, sy, isTouch);
 
     if (this.rulerMode) {
@@ -962,65 +1094,73 @@ export class StarmapView {
     }
 
     if (!this.gameState?.spectator && (shiftKey || this.plotMode) && this.selection.type === "fleet") {
-      const snapped = this.resolvePlotTarget(sx, sy, isTouch);
-      if (snapped?.kind === "owned_fleet" || snapped?.kind === "scanned_fleet") {
-        this.handlers.onPlotWaypoint?.(this.selection.id, {
-          x: snapped.item.x,
-          y: snapped.item.y,
-          planet_id: null,
-          target_fleet_id: snapped.item.id,
-        });
-        return;
-      }
-      if (snapped?.kind === "planet") {
-        this.handlers.onPlotWaypoint?.(this.selection.id, {
-          x: snapped.item.x,
-          y: snapped.item.y,
-          planet_id: snapped.item.id,
-          target_fleet_id: null,
-        });
-        return;
-      }
-      if (snapped?.kind === "wormhole") {
-        this.handlers.onPlotWaypoint?.(this.selection.id, {
-          x: snapped.item.x,
-          y: snapped.item.y,
-          planet_id: null,
-          target_fleet_id: null,
-          task: "Wormhole",
-        });
-        return;
-      }
-      if (snapped?.kind === "mystery_trader") {
-        this.handlers.onPlotWaypoint?.(this.selection.id, {
-          x: snapped.item.x,
-          y: snapped.item.y,
-          planet_id: null,
-          target_fleet_id: null,
-          task: { InterceptTrader: { trader_id: snapped.item.id } },
-        });
-        return;
-      }
-      if (snapped?.kind === "salvage") {
-        this.handlers.onPlotWaypoint?.(this.selection.id, {
-          x: snapped.item.x,
-          y: snapped.item.y,
-          planet_id: null,
-          target_fleet_id: null,
-        });
-        return;
-      }
-      const tx = Math.round(Math.max(0, Math.min(this.gameState.view.width, world.x)));
-      const ty = Math.round(Math.max(0, Math.min(this.gameState.view.height, world.y)));
+      this.plotTo(this.resolvePlotTarget(sx, sy, isTouch), world);
+      return;
+    }
+
+    this.selectHit(hit);
+  }
+
+  /** Adds a waypoint for the selected fleet at what was hit, or at the bare map position. */
+  plotTo(snapped, world) {
+    if (snapped?.kind === "owned_fleet" || snapped?.kind === "scanned_fleet") {
       this.handlers.onPlotWaypoint?.(this.selection.id, {
-        x: tx,
-        y: ty,
+        x: snapped.item.x,
+        y: snapped.item.y,
+        planet_id: null,
+        target_fleet_id: snapped.item.id,
+      });
+      return;
+    }
+    if (snapped?.kind === "planet") {
+      this.handlers.onPlotWaypoint?.(this.selection.id, {
+        x: snapped.item.x,
+        y: snapped.item.y,
+        planet_id: snapped.item.id,
+        target_fleet_id: null,
+      });
+      return;
+    }
+    if (snapped?.kind === "wormhole") {
+      this.handlers.onPlotWaypoint?.(this.selection.id, {
+        x: snapped.item.x,
+        y: snapped.item.y,
+        planet_id: null,
+        target_fleet_id: null,
+        task: "Wormhole",
+      });
+      return;
+    }
+    if (snapped?.kind === "mystery_trader") {
+      this.handlers.onPlotWaypoint?.(this.selection.id, {
+        x: snapped.item.x,
+        y: snapped.item.y,
+        planet_id: null,
+        target_fleet_id: null,
+        task: { InterceptTrader: { trader_id: snapped.item.id } },
+      });
+      return;
+    }
+    if (snapped?.kind === "salvage") {
+      this.handlers.onPlotWaypoint?.(this.selection.id, {
+        x: snapped.item.x,
+        y: snapped.item.y,
         planet_id: null,
         target_fleet_id: null,
       });
       return;
     }
+    const tx = Math.round(Math.max(0, Math.min(this.gameState.view.width, world.x)));
+    const ty = Math.round(Math.max(0, Math.min(this.gameState.view.height, world.y)));
+    this.handlers.onPlotWaypoint?.(this.selection.id, {
+      x: tx,
+      y: ty,
+      planet_id: null,
+      target_fleet_id: null,
+    });
+  }
 
+  selectHit(hit, sx = null, sy = null) {
     if (!hit) return;
     if (hit.kind === "planet") {
       this.handlers.onSelectPlanet?.(hit.item.id);
@@ -1028,6 +1168,9 @@ export class StarmapView {
       this.handlers.onSelectFleet?.(hit.item.id);
     } else if (hit.kind === "scanned_fleet") {
       this.handlers.onInspectScannedFleet?.(hit.item);
+    } else if (sx != null) {
+      // Nothing to open, and phones have no hover: show the hover card instead
+      this.updateTooltip(hit, sx, sy);
     }
   }
 
@@ -1582,11 +1725,12 @@ export class StarmapView {
       }
     }
 
+    const allRoutes = this.showsAllRoutes();
     // Planet Auto-Route lines with directional chevrons
     const reportsById = new Map(view.planet_reports.map((pr) => [pr.id, pr]));
     for (const p of view.owned_planets) {
       const targetId = effectivePlanetRoute(this.gameState, p);
-      if (targetId == null) continue;
+      if (targetId == null || !allRoutes) continue;
       const dest = reportsById.get(targetId);
       if (!dest) continue;
       const a = this.worldToScreen(p.x, p.y);
@@ -1638,6 +1782,7 @@ export class StarmapView {
       if (!wps.length) continue;
       const selected = this.selection.type === "fleet" && this.selection.id === fl.id;
       if (!showFriendlyLayer && !(this.plotMode && selected)) continue;
+      if (!allRoutes && !selected) continue;
       const routeSim = selected ? simulateFleetRouteFuel(this.gameState, fl, wps) : null;
       const ownerEntry = ownedEntryById.get(fl.id) || null;
       ctx.save();
@@ -1802,7 +1947,7 @@ export class StarmapView {
               ctx.stroke();
               ctx.setLineDash([]);
               const patLabel = `Patrol ${Math.round(radWorld)} ly • W${pat.warp || wp.warp || 6}`;
-              ctx.font = "bold 11.5px monospace";
+              ctx.font = `bold ${this.fontPx(11.5)}px monospace`;
               ctx.textAlign = "center";
               ctx.globalAlpha = 0.9;
               ctx.strokeStyle = tc.textStroke;
@@ -1822,7 +1967,7 @@ export class StarmapView {
           }
         }
         if (selected && (legDist >= 0.5 || wp.target_fleet_id != null || legSim?.isStargate)) {
-          ctx.font = "bold 12.5px monospace";
+          ctx.font = `bold ${this.fontPx(12.5)}px monospace`;
           const targetKindLabel = isPatrolInt ? "PATROL INT" : isOwnTarget ? "RDV" : "INT";
           const etaTxt = wp.target_fleet_id
             ? `${targetKindLabel} #${wp.target_fleet_id} • ${cumYrs}yr (${legFuel}mg${isDry ? " DRY!" : ""})`
@@ -1914,6 +2059,10 @@ export class StarmapView {
     const denseMap = view.planet_reports.length > 80;
     const padWorld = Math.max(25, 36 / Math.max(0.12, this.scale));
     const placedPlanetLabels = [];
+    // Phones: collected while drawing, then placed together once every marker is known
+    const labelRequests = [];
+    const labelObstacles = [];
+    const markScale = this.compact ? (this.scale < 0.8 ? 1.25 : 1.5) : 1;
     const isMassOverlay = this.overlayMode === "fleet_mass";
     const isPopOverlay = this.overlayMode === "pop";
     let maxPop = 50_000;
@@ -1992,9 +2141,11 @@ export class StarmapView {
         radius = 4.6;
       }
 
+      radius *= markScale;
+
       if (this.selection.type === "planet" && this.selection.id === pr.id) {
         ctx.strokeStyle = tc.focus;
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 2 * markScale;
         ctx.beginPath();
         ctx.arc(sp.x, sp.y, radius + 5, 0, Math.PI * 2);
         ctx.stroke();
@@ -2025,7 +2176,7 @@ export class StarmapView {
         ctx.strokeStyle = tc.textStroke;
         ctx.lineWidth = 1.2;
         ctx.beginPath();
-        ctx.arc(sp.x, sp.y, 3.2, 0, Math.PI * 2);
+        ctx.arc(sp.x, sp.y, 3.2 * markScale, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
       }
@@ -2045,7 +2196,33 @@ export class StarmapView {
         (this.selection.type === "planet" && this.selection.id === pr.id) ||
         (this.hoverItem?.kind === "planet" && this.hoverItem.item?.id === pr.id) ||
         (denseMap ? this.scale >= 0.78 : this.scale >= 1.1);
-      if (showPlanetLabel) {
+      if (this.compact) {
+        const marked = owned || intel?.owner || isSelectedPlanet;
+        if (marked) {
+          labelObstacles.push({ x: sp.x - radius, y: sp.y - radius, w: radius * 2, h: radius * 2 });
+        }
+        const valueTxt =
+          this.overlayMode === "hab" && pr.hab_now != null
+            ? `${pr.hab_now}%`
+            : isPopOverlay && popVal
+              ? formatCompactPop(popVal)
+              : "";
+        const isValueView = this.overlayMode === "hab" || isPopOverlay;
+        if (isSelectedPlanet || (isValueView ? valueTxt : !isMassOverlay)) {
+          labelRequests.push({
+            text: isValueView && !isSelectedPlanet ? valueTxt : [pr.name, valueTxt].filter(Boolean).join(" "),
+            x: sp.x,
+            y: sp.y,
+            r: Math.max(radius, popR),
+            rank:
+              this.overlayMode === "hab" && !isSelectedPlanet
+                ? pr.hab_now
+                : planetLabelRank({ owned, intel, hab: pr.hab_now, selected: isSelectedPlanet }),
+            force: isSelectedPlanet,
+            color: owned ? tc.labelOwned : isAllyPlanet ? tc.mmAlly : intel?.owner ? empireColor(intel.owner, theme) : tc.labelOther,
+          });
+        }
+      } else if (showPlanetLabel) {
         const labelTxt = isAllyPlanet ? `${pr.name} [Ally]` : pr.name;
         ctx.font = owned || isAllyPlanet ? "600 13px sans-serif" : "12.5px sans-serif";
         const labelW = ctx.measureText(labelTxt).width;
@@ -2102,12 +2279,12 @@ export class StarmapView {
             ctx.fillRect(sp.x - 6 + bi * 5, sp.y + radius + 3, 3.5, h);
           });
         }
-      } else if (this.overlayMode === "hab" && pr.hab_now != null) {
+      } else if (!this.compact && this.overlayMode === "hab" && pr.hab_now != null) {
         const hVal = pr.hab_now;
         const vis = planetHabVisual(hVal, true, pr.hab_after_terraform, theme);
         const ht = `${hVal}%`;
         ctx.save();
-        ctx.font = "bold 11.5px monospace";
+        ctx.font = `bold ${this.fontPx(11.5)}px monospace`;
         ctx.strokeStyle = tc.textStroke;
         ctx.lineWidth = 3;
         ctx.fillStyle = vis.rim || vis.color;
@@ -2120,12 +2297,12 @@ export class StarmapView {
           ctx.fillText(ht, sp.x + radius + 5, sp.y + 18);
         }
         ctx.restore();
-      } else if (isPopOverlay) {
+      } else if (!this.compact && isPopOverlay) {
         if (popVal) {
           const pt = formatCompactPop(popVal);
           const lblX = sp.x + Math.max(radius, popR) + 5;
           const lblY = showPlanetLabel ? sp.y + 18 : sp.y + 4;
-          ctx.font = "bold 12px monospace";
+          ctx.font = `bold ${this.fontPx(12)}px monospace`;
           ctx.strokeStyle = tc.textStroke;
           ctx.lineWidth = 3;
           ctx.strokeText(pt, lblX, lblY);
@@ -2141,8 +2318,8 @@ export class StarmapView {
       : 0;
 
     // Scanned enemy velocity vectors (heading + projected 1-yr warp reach)
-    for (const { fl, isOwned, sx: ox, sy: oy } of fleetEntries) {
-      if (isOwned || !(fl.warp > 0)) continue;
+    for (const { fl, isOwned, sx: ox, sy: oy, lead } of fleetEntries) {
+      if (isOwned || !(fl.warp > 0) || lead === false) continue;
       const hdx = Number(fl.heading_dx || 0);
       const hdy = Number(fl.heading_dy || 0);
       const hlen = Math.hypot(hdx, hdy);
@@ -2185,16 +2362,20 @@ export class StarmapView {
       ctx.lineTo(tx - headLen * Math.cos(ang + 0.52), ty - headLen * Math.sin(ang + 0.52));
       ctx.stroke();
 
-      if (this.scale >= 0.55 || isFocus) {
+      if ((this.compact ? this.zoomLevel(rect) >= 2.4 : this.scale >= 0.55) || isFocus) {
         const motion = formatScannedFleetMotion(fl);
         const vecTxt = isFocus ? motion.shortText : `W${fl.warp}`;
-        ctx.font = "bold 11.5px monospace";
+        ctx.font = `bold ${this.fontPx(11.5)}px monospace`;
         const lx = tx + ux * 7 + (ux < -0.35 ? -20 : 2);
         const ly = ty + uy * 7 + 4;
         ctx.globalAlpha = 0.96;
         ctx.strokeStyle = tc.textStroke;
         ctx.lineWidth = 3;
         ctx.lineJoin = "round";
+        if (this.compact) {
+          const px = this.fontPx(11.5);
+          labelObstacles.push({ x: lx, y: ly - px, w: ctx.measureText(vecTxt).width, h: px * 1.2 });
+        }
         ctx.strokeText(vecTxt, lx, ly);
         ctx.fillStyle = empCol;
         ctx.fillText(vecTxt, lx, ly);
@@ -2203,9 +2384,10 @@ export class StarmapView {
     }
 
     // Owned & Scanned Fleets using the exact same screen positions as findHit()
+    const visibleEntries = this.compact ? fleetEntries.filter((e) => e.lead) : fleetEntries;
     const drawFleetEntries = isMassOverlay
-      ? [...fleetEntries].sort((a, b) => a.mass - b.mass || (a.fl.id ?? 0) - (b.fl.id ?? 0))
-      : fleetEntries;
+      ? [...visibleEntries].sort((a, b) => a.mass - b.mass || (a.fl.id ?? 0) - (b.fl.id ?? 0))
+      : visibleEntries;
 
     // Throttle & de-overlap Fleet Mass labels in dense mid/late-game maps (heaviest & focused stacks win)
     const massLabelKeys = new Set();
@@ -2275,7 +2457,7 @@ export class StarmapView {
       }
     }
 
-    for (const { fl, isOwned, sx: ox, sy: oy, mass } of drawFleetEntries) {
+    for (const { fl, isOwned, sx: ox, sy: oy, mass, count = 1, members = [fl] } of drawFleetEntries) {
       if (ox < -32 || ox > rect.width + 32 || oy < -32 || oy > rect.height + 32) continue;
       const selected = isOwned && this.selection.type === "fleet" && this.selection.id === fl.id;
       const scannedSelected = !isOwned && this.inspectedScannedFleetId === fl.id;
@@ -2305,14 +2487,14 @@ export class StarmapView {
         ctx.strokeStyle = tc.focus;
         ctx.lineWidth = 1.8;
         ctx.beginPath();
-        ctx.arc(ox, oy, Math.max(9, bubbleR + 2), 0, Math.PI * 2);
+        ctx.arc(ox, oy, Math.max(9 * markScale, bubbleR + 2), 0, Math.PI * 2);
         ctx.stroke();
       } else if (scannedSelected) {
         ctx.strokeStyle = tc.focus;
         ctx.lineWidth = 1.6;
         ctx.setLineDash([3, 3]);
         ctx.beginPath();
-        ctx.arc(ox, oy, Math.max(9, bubbleR + 2), 0, Math.PI * 2);
+        ctx.arc(ox, oy, Math.max(9 * markScale, bubbleR + 2), 0, Math.PI * 2);
         ctx.stroke();
         ctx.setLineDash([]);
       }
@@ -2320,11 +2502,11 @@ export class StarmapView {
         isOwned &&
         !this.gameState?.spectator_omniscient &&
         this.layers?.idleFleets !== false &&
-        isFleetIdle(this.gameState, fl);
+        members.some((m) => isFleetIdle(this.gameState, m));
       ctx.beginPath();
-      ctx.moveTo(ox, oy - 6);
-      ctx.lineTo(ox + 5, oy + 4);
-      ctx.lineTo(ox - 5, oy + 4);
+      ctx.moveTo(ox, oy - 6 * markScale);
+      ctx.lineTo(ox + 5 * markScale, oy + 4 * markScale);
+      ctx.lineTo(ox - 5 * markScale, oy + 4 * markScale);
       ctx.closePath();
       if (showIdleMarker) {
         ctx.fillStyle = tc.spaceBg;
@@ -2337,7 +2519,7 @@ export class StarmapView {
         ctx.lineWidth = 1.8;
         ctx.stroke();
         ctx.beginPath();
-        ctx.arc(ox + 4.5, oy - 4.5, 2.2, 0, Math.PI * 2);
+        ctx.arc(ox + 4.5 * markScale, oy - 4.5 * markScale, 2.2 * markScale, 0, Math.PI * 2);
         ctx.fillStyle = tc.idlePip;
         ctx.fill();
         ctx.strokeStyle = tc.fleetOutline;
@@ -2350,12 +2532,27 @@ export class StarmapView {
         ctx.lineWidth = 1;
         ctx.stroke();
       }
+      if (this.compact) {
+        const half = 6 * markScale;
+        let w = half * 2;
+        if (count > 1 && !isMassOverlay) {
+          ctx.font = `bold ${this.fontPx(12)}px sans-serif`;
+          ctx.strokeStyle = tc.textStroke;
+          ctx.lineWidth = 3.5;
+          ctx.lineJoin = "round";
+          ctx.strokeText(String(count), ox + half + 1, oy + 4);
+          ctx.fillStyle = empCol;
+          ctx.fillText(String(count), ox + half + 1, oy + 4);
+          w += ctx.measureText(String(count)).width + 2;
+        }
+        labelObstacles.push({ x: ox - half, y: oy - half, w, h: half * 2 });
+      }
       if (isMassOverlay && massLabelKeys.has(`${isOwned ? "o" : "s"}:${fl.id}`)) {
         const massLabel = formatCompactMass(mass);
         const lx = ox + Math.max(7, bubbleR + 4);
         const ly = oy + 4;
         ctx.globalAlpha = ratio >= 0.05 || isFocus ? 0.95 : 0.7;
-        ctx.font = ratio >= 0.35 ? "bold 12px monospace" : "bold 11px monospace";
+        ctx.font = `bold ${this.fontPx(ratio >= 0.35 ? 12 : 11)}px monospace`;
         ctx.strokeStyle = tc.textStroke;
         ctx.lineWidth = 3;
         ctx.lineJoin = "round";
@@ -2393,12 +2590,16 @@ export class StarmapView {
       ctx.strokeStyle = tc.fleetOutline;
       ctx.lineWidth = 1;
       ctx.stroke();
-      ctx.font = "bold 12px monospace";
+      ctx.font = `bold ${this.fontPx(12)}px monospace`;
       ctx.strokeStyle = tc.textStroke;
       ctx.lineWidth = 3;
-      ctx.strokeText(`W${pkt.warp}`, sp.x + 7, sp.y + 4);
-      ctx.fillStyle = tc.pktLabel;
-      ctx.fillText(`W${pkt.warp}`, sp.x + 7, sp.y + 4);
+      if (this.compact) {
+        labelRequests.push({ text: `W${pkt.warp}`, x: sp.x, y: sp.y, r: 5, rank: 60_000, color: tc.pktLabel });
+      } else {
+        ctx.strokeText(`W${pkt.warp}`, sp.x + 7, sp.y + 4);
+        ctx.fillStyle = tc.pktLabel;
+        ctx.fillText(`W${pkt.warp}`, sp.x + 7, sp.y + 4);
+      }
       ctx.restore();
     }
 
@@ -2424,13 +2625,17 @@ export class StarmapView {
       ctx.moveTo(sp.x + 3, sp.y - 3);
       ctx.lineTo(sp.x - 3, sp.y + 3);
       ctx.stroke();
-      ctx.font = "bold 11px monospace";
+      ctx.font = `bold ${this.fontPx(11)}px monospace`;
       ctx.strokeStyle = tc.textStroke;
       ctx.lineWidth = 3;
       const lbl = `${total}kT`;
-      ctx.strokeText(lbl, sp.x + 7, sp.y + 4);
-      ctx.fillStyle = "#e8be6a";
-      ctx.fillText(lbl, sp.x + 7, sp.y + 4);
+      if (this.compact) {
+        labelRequests.push({ text: lbl, x: sp.x, y: sp.y, r: 5, rank: 40_000, color: "#e8be6a" });
+      } else {
+        ctx.strokeText(lbl, sp.x + 7, sp.y + 4);
+        ctx.fillStyle = "#e8be6a";
+        ctx.fillText(lbl, sp.x + 7, sp.y + 4);
+      }
       ctx.restore();
     }
 
@@ -2475,13 +2680,17 @@ export class StarmapView {
       ctx.beginPath();
       ctx.arc(sp.x, sp.y, 1.8, 0, Math.PI * 2);
       ctx.fill();
-      ctx.font = "bold 10.5px monospace";
+      ctx.font = `bold ${this.fontPx(10.5)}px monospace`;
       ctx.strokeStyle = tc.textStroke;
       ctx.lineWidth = 3;
       const whLbl = `WH (${whStabShort[wh.stability] || wh.stability})`;
-      ctx.strokeText(whLbl, sp.x + 10, sp.y + 4);
-      ctx.fillStyle = "#d8b4fe";
-      ctx.fillText(whLbl, sp.x + 10, sp.y + 4);
+      if (this.compact) {
+        labelRequests.push({ text: "Wormhole", x: sp.x, y: sp.y, r: 8, rank: 200_000, color: "#d8b4fe" });
+      } else {
+        ctx.strokeText(whLbl, sp.x + 10, sp.y + 4);
+        ctx.fillStyle = "#d8b4fe";
+        ctx.fillText(whLbl, sp.x + 10, sp.y + 4);
+      }
       ctx.restore();
     }
 
@@ -2525,15 +2734,21 @@ export class StarmapView {
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
-      ctx.font = "bold 11px monospace";
+      ctx.font = `bold ${this.fontPx(11)}px monospace`;
       ctx.strokeStyle = tc.textStroke;
       ctx.lineWidth = 3;
       const trLbl = `Mystery Trader W${tr.warp} (≥${tr.min_minerals}kT)`;
-      ctx.strokeText(trLbl, sp.x + 11, sp.y + 4);
-      ctx.fillStyle = "#fde047";
-      ctx.fillText(trLbl, sp.x + 11, sp.y + 4);
+      if (this.compact) {
+        labelRequests.push({ text: "Trader", x: sp.x, y: sp.y, r: 8, rank: 1e10, color: "#fde047" });
+      } else {
+        ctx.strokeText(trLbl, sp.x + 11, sp.y + 4);
+        ctx.fillStyle = "#fde047";
+        ctx.fillText(trLbl, sp.x + 11, sp.y + 4);
+      }
       ctx.restore();
     }
+
+    if (this.compact) this.drawPlacedLabels(labelRequests, labelObstacles, rect, tc);
 
     // Plot-mode snap target reticle
     if (this.plotMode && this.selection.type === "fleet" && this.plotHoverTarget) {
@@ -2566,7 +2781,7 @@ export class StarmapView {
       ctx.setLineDash([]);
       const effDist = dist >= 0.5 ? Math.max(0, dist - 0.05) : 0;
       const label = `${dist.toFixed(1)} ly (W5:${Math.ceil(effDist / 25)}yr W7:${Math.ceil(effDist / 49)}yr W9:${Math.ceil(effDist / 81)}yr)`;
-      ctx.font = "bold 12.5px monospace";
+      ctx.font = `bold ${this.fontPx(12.5)}px monospace`;
       const tw = ctx.measureText(label).width + 12;
       const th = 20;
       const boxX = Math.max(8, Math.min(rect.width - tw - 8, (a.x + b.x) / 2 - tw / 2));
@@ -2582,6 +2797,33 @@ export class StarmapView {
     }
 
     this.renderMinimap();
+  }
+
+  drawPlacedLabels(requests, obstacles, rect, tc) {
+    const ctx = this.ctx;
+    const fontPx = this.fontPx(13);
+    const area = this.clearArea(rect);
+    ctx.save();
+    ctx.font = `600 ${fontPx}px sans-serif`;
+    const placed = placeMapLabels(
+      requests.map((req) => ({ ...req, w: ctx.measureText(req.text).width })),
+      {
+        bounds: { x1: area.x1 + 4, y1: area.y1 + 2, x2: area.x2 - 4, y2: area.y2 - 2 },
+        obstacles,
+        budget: mapLabelBudget(area.x2 - area.x1, area.y2 - area.y1, fontPx),
+        fontPx,
+      }
+    );
+    ctx.strokeStyle = tc.textStroke;
+    ctx.lineWidth = 4;
+    ctx.lineJoin = "round";
+    for (const lbl of placed) {
+      ctx.strokeText(lbl.text, lbl.lx, lbl.ly);
+      ctx.fillStyle = lbl.color;
+      ctx.fillText(lbl.text, lbl.lx, lbl.ly);
+    }
+    ctx.restore();
+    this.placedLabels = placed;
   }
 
   renderMinimap() {

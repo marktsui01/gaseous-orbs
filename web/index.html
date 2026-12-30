@@ -100,12 +100,13 @@
 
     <main class="main-split">
       <section class="starmap-pane">
-        <div class="map-toolbar">
+        <div id="map-toolbar" class="map-toolbar">
           <div class="map-zoom-group">
             <button id="btn-zoom-in" class="btn-icon" title="Zoom In">+</button>
             <button id="btn-zoom-out" class="btn-icon" title="Zoom Out">−</button>
             <button id="btn-zoom-fit" class="btn-icon" title="Fit Galaxy">Fit</button>
           </div>
+          <button id="btn-map-tools" class="btn-icon mobile-only" type="button" aria-expanded="false" aria-controls="map-toolbar" title="Show map tools">Tools</button>
           <button id="btn-toggle-scanners" class="btn-icon active" title="Cycle Scanners: Coverage / Selected / Off (R)">Scanners</button>
           <button id="btn-plot-mode" class="btn-icon" title="Click stars, enemy fleets, or space to append waypoint (P)">Plot Route</button>
           <button id="btn-ruler-mode" class="btn-icon" title="Click two points to measure distance and warp ETA (M)">Ruler</button>
@@ -139,6 +140,14 @@
         <canvas id="starmap-minimap" class="starmap-minimap" width="144" height="144" title="Sector Minimap — Click or drag to pan" aria-label="Sector Minimap"></canvas>
 
         <div id="map-tooltip" class="map-tooltip hidden"></div>
+
+        <div id="map-chooser" class="map-chooser hidden" role="dialog" aria-labelledby="map-chooser-title">
+          <div class="map-chooser-head">
+            <strong id="map-chooser-title">Which one?</strong>
+            <button id="btn-map-chooser-close" class="btn btn-sm" type="button">Cancel</button>
+          </div>
+          <div id="map-chooser-list" class="map-chooser-list"></div>
+        </div>
 
         <div id="mobile-plot-banner" class="mobile-plot-banner hidden mobile-only">
           <span id="mobile-plot-label">Tap stars or space to plot waypoint</span>
@@ -193,12 +202,14 @@
       <aside class="inspector-dock" data-sheet="closed">
         <div class="mobile-sheet-header mobile-only">
           <div class="sheet-pill" aria-hidden="true"></div>
-          <div class="row-between" style="width:100%;gap:8px;">
-            <strong id="mobile-sheet-title" class="mobile-sheet-title">Inspector</strong>
-            <div class="row-actions" style="gap:6px;flex-shrink:0;">
-              <button id="btn-sheet-expand" class="btn btn-sm" type="button">Expand</button>
-              <button id="btn-sheet-close" class="btn btn-sm" type="button">Map</button>
-            </div>
+          <div class="sheet-head-row">
+            <button id="btn-sheet-prev" class="btn" type="button" aria-label="Previous">‹</button>
+            <button id="btn-sheet-picker" class="btn sheet-picker" type="button" aria-expanded="false">
+              <strong id="mobile-sheet-title" class="mobile-sheet-title">Inspector</strong>
+              <span id="mobile-sheet-sub" class="mobile-sheet-sub"></span>
+            </button>
+            <button id="btn-sheet-next" class="btn" type="button" aria-label="Next">›</button>
+            <button id="btn-sheet-expand" class="btn" type="button" aria-label="Expand panel">▲</button>
           </div>
         </div>
         <nav class="dock-tabs" role="tablist" aria-label="Inspector Tabs">

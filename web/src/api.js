@@ -3142,7 +3142,8 @@ export function computePreTurnAlerts(gameState, catalog = null) {
     alerts.push({
       severity: "info",
       label: `${idleOtherFleets.length} Idle Fleet${idleOtherFleets.length > 1 ? "s" : ""}`,
-      detail: `e.g. ${idleOtherFleets[0].name} (press N to cycle)`,
+      detail: `e.g. ${idleOtherFleets[0].name}`,
+      keyHint: "press N to cycle",
       target: { type: "fleet", id: idleOtherFleets[0].id },
     });
   }

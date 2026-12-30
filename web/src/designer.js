@@ -915,14 +915,14 @@ export class DesignerController {
         <div class="stat-cell">
           <div class="lbl">Fuel / Free Warp</div>
           <div class="val">${st.fuel_capacity ?? 0} mg / W${st.free_warp ?? 0}${st.is_ramscoop ? " Ram" : ""}${st.is_radiating ? " Rad" : ""}</div>
-          <div class="muted" style="font-size:11px;">Range ${escHtml(summary.fuelRangeLabel)}${escHtml(fuelGenTxt)}</div>
+          <div class="muted" style="font-size:calc(11px * var(--fs-scale));">Range ${escHtml(summary.fuelRangeLabel)}${escHtml(fuelGenTxt)}</div>
         </div>
         <div class="stat-cell"><div class="lbl">Shields / Armor</div><div class="val"><span class="shd-color">${st.shields}</span> / <span class="arm-color">${st.armor}</span></div></div>
         <div class="stat-cell"><div class="lbl">Scan (Norm / Pen)</div><div class="val">${normScan} / ${penScan} ly</div></div>
         <div class="stat-cell"><div class="lbl">Cloak / Anti-Cloak</div><div class="val">${summary.cloakPct}% (${st.cloak_pts ?? 0}) / ${st.tachyon_detectors ?? 0}</div></div>
         <div class="stat-cell"><div class="lbl">Initiative</div><div class="val">${st.base_initiative}</div></div>
         <div class="stat-cell"><div class="lbl">Cargo</div><div class="val">${st.cargo_capacity} kT</div></div>
-        <div class="stat-cell" style="grid-column:1 / -1;"><div class="lbl">Special Capabilities</div><div class="val" style="font-size:12.5px;">${escHtml(capsLabel)}</div></div>
+        <div class="stat-cell" style="grid-column:1 / -1;"><div class="lbl">Special Capabilities</div><div class="val" style="font-size:calc(12.5px * var(--fs-scale));">${escHtml(capsLabel)}</div></div>
       </div>
       <div class="panel-box" style="padding:8px;margin-bottom:8px;">
         <div class="lbl">${escHtml(costLabel)}</div>
@@ -952,12 +952,12 @@ export class DesignerController {
                   const dmgEach = w.is_torpedo
                     ? w.damage_per_shot
                     : Math.round(w.damage_per_shot * (st.capacitor_mult || 1));
-                  return `<div class="mono" style="font-size:12px;">${w.count}x ${escHtml(w.name)} (${w.is_torpedo ? "Torp" : "Beam"} R${w.range}, ${dmgEach} dmg, ${accText})</div>`;
+                  return `<div class="mono" style="font-size:calc(12px * var(--fs-scale));">${w.count}x ${escHtml(w.name)} (${w.is_torpedo ? "Torp" : "Beam"} R${w.range}, ${dmgEach} dmg, ${accText})</div>`;
                 })
                 .join("")
             : `<div class="muted">Unarmed</div>`
         }
-        <div class="muted mono" style="font-size:12px;margin-top:4px;">
+        <div class="muted mono" style="font-size:calc(12px * var(--fs-scale));margin-top:4px;">
           Comp +${Math.round(st.computer_bonus * 100)}%${st.jammer > 0 ? ` • Jam -${Math.round(st.jammer * 100)}%` : ""} • Cap x${st.capacitor_mult.toFixed(2)}
         </div>
       </div>
@@ -1110,8 +1110,8 @@ export class DesignerController {
     if (this.mode !== "edit" || !st) {
       footer.innerHTML =
         this.mode === "edit" && this.preview?.error
-          ? `<span class="muted" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(this.preview.error)}</span>`
-          : `<span class="muted" style="font-size:11.5px;">Switch tabs to inspect or configure</span>`;
+          ? `<span class="muted" style="font-size:calc(11.5px * var(--fs-scale));overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(this.preview.error)}</span>`
+          : `<span class="muted" style="font-size:calc(11.5px * var(--fs-scale));">Switch tabs to inspect or configure</span>`;
       return;
     }
     const spd = (st.battle_speed_quarters * 0.25).toFixed(2);
@@ -1257,7 +1257,7 @@ export class DesignerController {
             <span class="des-deploy-pill ${badgeCls}">${badgeTxt}</span>
           </div>
           <div class="row-between" style="gap:6px;">
-            <span class="muted" style="font-size:12px;">${escHtml(hullName)}${st ? ` • R:${st.cost.resources}` : ""}</span>
+            <span class="muted" style="font-size:calc(12px * var(--fs-scale));">${escHtml(hullName)}${st ? ` • R:${st.cost.resources}` : ""}</span>
             <span class="row-actions" style="flex-wrap:nowrap;flex-shrink:0;gap:4px;">
               <button class="btn-icon" data-clone-did="${d.id}" title="Clone into editor">Clone</button>
               <button class="btn-icon" data-del-did="${d.id}" title="${escHtml(delTitle)}" ${inUse ? "disabled" : ""}>✕</button>
@@ -1290,12 +1290,12 @@ export class DesignerController {
                   <strong style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(d.name)}</strong>
                   <span class="badge badge-danger" style="flex-shrink:0;">${ownerLabel}</span>
                 </div>
-                <div class="muted" style="font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escHtml(hullName)} • ${escHtml(compNames || "No fitted modules")}</div>
+                <div class="muted" style="font-size:calc(12.5px * var(--fs-scale));white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escHtml(hullName)} • ${escHtml(compNames || "No fitted modules")}</div>
               </div>
             </div>`;
           })
           .join("")
-      : `<div class="muted" style="font-size:13.5px;">No enemy designs observed yet. Survive a tactical battle to gather enemy hull intel.</div>`;
+      : `<div class="muted" style="font-size:calc(13.5px * var(--fs-scale));">No enemy designs observed yet. Survive a tactical battle to gather enemy hull intel.</div>`;
 
     const designsListHtml = this.designTab === "seen" ? seenHtml : designsHtml;
 
@@ -1485,7 +1485,7 @@ export class DesignerController {
 
           const qtyControlHtml = reqSlot
             ? `<label class="des-qty-group" title="Required engine count for this hull">
-                <span class="muted" style="font-size:11.5px;">Qty</span>
+                <span class="muted" style="font-size:calc(11.5px * var(--fs-scale));">Qty</span>
                 <input data-slot-cnt="${idx}" type="number" min="${sl.max_count}" max="${sl.max_count}" value="${sl.max_count}" disabled style="width:46px;" />
               </label>`
             : `<div class="des-qty-group">

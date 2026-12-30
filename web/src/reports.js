@@ -361,7 +361,7 @@ export class ReportsController {
       tg += m.germanium;
     }
     const tot = ti + tb + tg;
-    return `<span class="mono muted" style="font-size:12.5px;" title="Total annual mineral extraction across all owned colonies (including AR orbital remote mining)">Mining: <span class="iron-color">+${ti}</span>/<span class="bor-color">+${tb}</span>/<span class="germ-color">+${tg}</span> kT/yr (+${tot})</span>`;
+    return `<span class="mono muted" style="font-size:calc(12.5px * var(--fs-scale));" title="Total annual mineral extraction across all owned colonies (including AR orbital remote mining)">Mining: <span class="iron-color">+${ti}</span>/<span class="bor-color">+${tb}</span>/<span class="germ-color">+${tg}</span> kT/yr (+${tot})</span>`;
   }
 
   renderAllEmpiresPlanetsTable(gs) {
@@ -522,7 +522,7 @@ export class ReportsController {
       })
       .join("");
 
-    return `<div class="muted mobile-only" style="font-size:12px;margin-bottom:4px;">Swipe table horizontally to view all columns &rarr;</div>
+    return `<div class="muted mobile-only" style="font-size:calc(12px * var(--fs-scale));margin-bottom:4px;">Swipe table horizontally to view all columns &rarr;</div>
     <div class="report-table-wrap">
       <table class="report-table">
         <thead><tr>
@@ -685,7 +685,7 @@ export class ReportsController {
       : `<span class="fleet-name-cell"><input type="checkbox" id="rep-fleet-select-all" ${allChecked ? "checked" : ""} ${rows.length === 0 ? "disabled" : ""} aria-label="Select all visible fleets" /><span>Fleet${sortArrow(this.fleetSort, "name")}</span></span>`;
     const colSpan = isReadOnly ? 10 : 11;
 
-    return `${bulkBarHtml}<div class="muted mobile-only" style="font-size:12px;margin-bottom:4px;">Swipe table horizontally to view all columns &rarr;</div>
+    return `${bulkBarHtml}<div class="muted mobile-only" style="font-size:calc(12px * var(--fs-scale));margin-bottom:4px;">Swipe table horizontally to view all columns &rarr;</div>
     <div class="report-table-wrap">
       <table class="report-table">
         <thead><tr>
@@ -787,12 +787,12 @@ export class ReportsController {
           .filter((s) => s.count > 0)
           .map((s) => {
             const spec = compMap.get(s.component);
-            return `<div class="mono" style="font-size:12.5px;">${s.count}x ${escHtml(spec?.name || s.component)} <span class="muted">(${escHtml(componentStatsSummary(spec))})</span></div>`;
+            return `<div class="mono" style="font-size:calc(12.5px * var(--fs-scale));">${s.count}x ${escHtml(spec?.name || s.component)} <span class="muted">(${escHtml(componentStatsSummary(spec))})</span></div>`;
           })
           .join("");
         return `<div class="tech-card">
           <div class="row-between"><strong>${escHtml(d.name)}</strong><span class="badge badge-danger">Emp #${escHtml(empId)}</span></div>
-          <div class="muted" style="font-size:12.5px;">Hull: ${escHtml(d.hull)}</div>
+          <div class="muted" style="font-size:calc(12.5px * var(--fs-scale));">Hull: ${escHtml(d.hull)}</div>
           ${slots}
         </div>`;
       })
@@ -842,7 +842,7 @@ export class ReportsController {
           <button class="quick-chip ${this.surveyedFilter === "yellow" ? "active" : ""}" data-survey-filter="yellow">Yellow (Terra)</button>
           <button class="quick-chip ${this.surveyedFilter === "red" ? "active" : ""}" data-survey-filter="red">Red (Hostile)</button>
         </div>
-        <label class="row-actions muted" style="font-size:12.5px;">
+        <label class="row-actions muted" style="font-size:calc(12.5px * var(--fs-scale));">
           Min Hab %
           <input id="rep-surveyed-min-hab" type="number" min="-100" max="100" value="${this.surveyedMinHab}" style="width:68px;" />
         </label>

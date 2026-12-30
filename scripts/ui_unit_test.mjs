@@ -2413,6 +2413,71 @@ async function main() {
       `Return leg after loading unowned ore should burn more fuel (${unownedRouteSim.legs[1].legFuel} > ${emptyReturnSim.legs[1].legFuel})`
     );
 
+    // Phone map helpers: labels never collide, close fleets merge, ambiguous taps are spotted
+    const {
+      ambiguousHits,
+      clusterFleetEntries,
+      describeMapHit,
+      mapLabelBudget,
+      placeMapLabels,
+      planetLabelRank,
+      TOUCH_SLOP,
+    } = await import(pathToFileURL(path.join(ROOT, "web", "src", "map_touch.js")).href);
+    const lblBounds = { x1: 0, y1: 0, x2: 390, y2: 500 };
+    const lblReqs = Array.from({ length: 60 }, (_, i) => ({
+      text: `P${i}`,
+      x: 20 + (i % 10) * 36,
+      y: 20 + Math.floor(i / 10) * 30,
+      r: 6,
+      w: 70,
+      rank: 60 - i,
+    }));
+    const lblPlaced = placeMapLabels(lblReqs, { bounds: lblBounds, budget: 12, fontPx: 15 });
+    assert.ok(lblPlaced.length > 3 && lblPlaced.length <= 12, `Label budget respected (${lblPlaced.length})`);
+    assert.equal(lblPlaced[0].text, "P0", "Highest-ranked label is placed first");
+    for (const [i, a] of lblPlaced.entries()) {
+      for (const b of lblPlaced.slice(i + 1)) {
+        const apart = a.lx + a.w <= b.lx || b.lx + b.w <= a.lx || Math.abs(a.ly - b.ly) >= 15;
+        assert.ok(apart, `Labels ${a.text} and ${b.text} overlap`);
+      }
+    }
+    const wall = [{ x: 0, y: 0, w: 390, h: 500 }];
+    assert.equal(placeMapLabels([lblReqs[0]], { bounds: lblBounds, obstacles: wall }).length, 0, "Blocked label is left out");
+    assert.equal(
+      placeMapLabels([{ ...lblReqs[0], force: true }], { bounds: lblBounds, obstacles: wall, budget: 0 }).length,
+      1,
+      "The selected object keeps its label"
+    );
+    assert.ok(mapLabelBudget(390, 500) > mapLabelBudget(390, 220), "A smaller visible map carries fewer labels");
+    assert.ok(mapLabelBudget(390, 500, 15) > mapLabelBudget(390, 500, 20), "Larger text means fewer labels");
+    const rankOwn = planetLabelRank({ owned: { population: 50_000 } });
+    const rankEnemy = planetLabelRank({ intel: { owner: 2, estimated_pop: 900_000 } });
+    const rankEmpty = planetLabelRank({ hab: 95 });
+    assert.ok(rankEnemy > rankOwn && rankOwn > rankEmpty, "Big worlds outrank small ones, which outrank empty stars");
+
+    const mkEntry = (id, owner, sx, sy) => ({ fl: { id, owner }, isOwned: owner === 1, sx, sy, mass: 10 });
+    const merged = clusterFleetEntries(
+      [mkEntry(1, 1, 100, 100), mkEntry(2, 1, 108, 100), mkEntry(3, 2, 104, 100), mkEntry(4, 1, 200, 100)],
+      { radius: 20, isPinned: (e) => e.fl.id === 2 }
+    );
+    const mergedLeads = merged.filter((e) => e.lead);
+    assert.deepEqual(mergedLeads.map((e) => e.fl.id).sort(), [2, 3, 4], "Only same-empire fleets merge; the pinned one leads");
+    const pair = mergedLeads.find((e) => e.fl.id === 2);
+    assert.equal(pair.count, 2);
+    assert.equal(pair.mass, 20);
+    assert.deepEqual(pair.members.map((f) => f.id).sort(), [1, 2]);
+
+    assert.equal(ambiguousHits([{ dist: 2 }, { dist: 2 + TOUCH_SLOP + 1 }]).length, 1, "A clear nearest hit needs no question");
+    assert.equal(ambiguousHits([{ dist: 4 + TOUCH_SLOP }, { dist: 5 }]).length, 2, "Two hits about as close need one");
+    const hitState = { human_empire_id: 1, view: { owned_planets: [{ id: 7, population: 12_000 }] } };
+    assert.deepEqual(describeMapHit(hitState, { kind: "planet", item: { id: 7, name: "Sol" } }), {
+      title: "Sol",
+      detail: "Your planet • 12,000 people",
+      tone: "own",
+      icon: "planet",
+    });
+    assert.equal(describeMapHit(hitState, { kind: "planet", item: { id: 8, name: "X", intel: { owner: 2 } } }).tone, "enemy");
+
     console.log("UI UNIT PASS: 150+ catalog, queue, cargo, helper, vector, battle, minefield, overlay, timeline, sparkline, score-graphs, mining, Race Wizard, Designer P0-P2, Starbase parity, VCR P0-P2 & Waypoint Reorder checks verified.");
 
     // T-1 Team helpers & Ally Stargate checks

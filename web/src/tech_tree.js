@@ -207,7 +207,7 @@ export class TechTreeController {
           }
         </div>
         <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:var(--accent);"></div></div>
-        <div class="mono muted" style="font-size:12.5px;">${cost === 0 ? "Maxed (L26)" : `${rp} / ${cost} RP (${pct}%)`}</div>
+        <div class="mono muted" style="font-size:calc(12.5px * var(--fs-scale));">${cost === 0 ? "Maxed (L26)" : `${rp} / ${cost} RP (${pct}%)`}</div>
       </div>`;
     }).join("");
 
@@ -256,8 +256,8 @@ export class TechTreeController {
                     : `<button class="btn btn-sm btn-primary" data-target-field="${targetField}">Target ${targetField.slice(0, 4)}</button>`
             }
           </div>
-          <div style="font-size:12.5px;">${escHtml(it.summary)}</div>
-          <div class="mono muted" style="font-size:12.5px;">${reqMetaHtml} • R:${it.cost.resources} I:${it.cost.minerals.ironium} B:${it.cost.minerals.boranium} G:${it.cost.minerals.germanium}</div>
+          <div style="font-size:calc(12.5px * var(--fs-scale));">${escHtml(it.summary)}</div>
+          <div class="mono muted" style="font-size:calc(12.5px * var(--fs-scale));">${reqMetaHtml} • R:${it.cost.resources} I:${it.cost.minerals.ironium} B:${it.cost.minerals.boranium} G:${it.cost.minerals.germanium}</div>
         </div>`;
       })
       .join("");
@@ -274,7 +274,7 @@ export class TechTreeController {
         <div class="row-between" style="flex-wrap:wrap;gap:10px;">
           <div style="flex:1;min-width:260px;">
             <h3>How Research Tax Works in Gaseous Orbs!</h3>
-            <div class="muted" style="font-size:13.5px;">
+            <div class="muted" style="font-size:calc(13.5px * var(--fs-scale));">
               <strong>Tax %</strong> takes that share of every planet's gross resources <em>before</em> building Mines, Factories, or Ships.
               Any colony whose build queue is empty automatically sends <strong>100% of its unspent resources</strong> to Research!
             </div>
@@ -282,7 +282,7 @@ export class TechTreeController {
           <div class="stat-cell" style="min-width:210px;">
             <div class="lbl">Projected Output (${activeField})</div>
             <div class="val accent">${hasGr ? `Focus ${activeRpYr} (${grTotalRpYr} tot)` : `${rpYr}`} RP/yr • ETA ${activeEta}</div>
-            <div class="muted mono" style="font-size:12.5px;">${activeProgress} / ${activeCost} RP</div>
+            <div class="muted mono" style="font-size:calc(12.5px * var(--fs-scale));">${activeProgress} / ${activeCost} RP</div>
           </div>
         </div>
 
@@ -311,7 +311,7 @@ export class TechTreeController {
         <div class="row-between" style="margin-bottom:8px;flex-wrap:wrap;gap:8px;">
           <h3>Hulls &amp; Components Tech Tree</h3>
           <div class="row-actions" style="flex-wrap:wrap;gap:10px;">
-            <label class="row-actions" style="gap:5px;font-size:12.5px;cursor:pointer;">
+            <label class="row-actions" style="gap:5px;font-size:calc(12.5px * var(--fs-scale));cursor:pointer;">
               <input type="checkbox" id="tt-hide-gated" ${this.hideRaceGated ? "checked" : ""} />
               <span>Hide Race-Gated</span>
             </label>

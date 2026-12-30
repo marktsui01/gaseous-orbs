@@ -328,17 +328,51 @@ async function main() {
         hudH: document.querySelector(".hud-bar").getBoundingClientRect().height,
         bannerDisp,
         ovRight: ov.right,
+        tbTop: tb.top,
         tbBottom: tb.bottom,
         zgTop: zg.top,
-        menuBtnH: document.getElementById("btn-mobile-menu").getBoundingClientRect().height,
-        endBtnH: document.getElementById("btn-end-turn").getBoundingClientRect().height,
+        navTop: document.getElementById("mobile-bottom-nav").getBoundingClientRect().top,
+        endBtnTop: document.getElementById("btn-end-turn").getBoundingClientRect().top,
       };
     })()`);
     assert.equal(initMetrics.overflow, 0, `Root horizontal overflow at 390px: ${JSON.stringify(initMetrics)}`);
     assert.equal(initMetrics.bannerDisp, "none", "Plot banner must stay hidden when Plot Route is off");
     assert(initMetrics.ovRight <= 390, `View overlay select clipped off screen: ${JSON.stringify(initMetrics)}`);
-    assert(initMetrics.zgTop >= initMetrics.tbBottom, `Zoom group overlaps 2-row toolbar: ${JSON.stringify(initMetrics)}`);
-    assert(initMetrics.menuBtnH >= 36 && initMetrics.endBtnH >= 36, "Top mobile buttons must be >= 36px");
+    assert(initMetrics.zgTop >= initMetrics.tbBottom, `Zoom group overlaps toolbar: ${JSON.stringify(initMetrics)}`);
+    assert(
+      initMetrics.endBtnTop >= initMetrics.navTop,
+      `End Turn must sit in the bottom nav, within thumb reach: ${JSON.stringify(initMetrics)}`
+    );
+    assert(initMetrics.tbBottom - initMetrics.tbTop <= 48, `Map toolbar must stay on one row: ${JSON.stringify(initMetrics)}`);
+
+    // Every visible control has to be big enough for a fingertip
+    const checkTapTargets = async (label) => {
+      const small = await cdp.eval(`(() => {
+        const out = [];
+        for (const el of document.querySelectorAll("button, select, input, summary")) {
+          if (el.type === "checkbox" || el.type === "radio") continue;
+          const r = el.getBoundingClientRect();
+          if (r.width < 1 || r.height < 1 || r.bottom < 0 || r.top > innerHeight) continue;
+          const at = document.elementFromPoint(
+            Math.min(innerWidth - 1, Math.max(0, r.x + r.width / 2)),
+            Math.min(innerHeight - 1, Math.max(0, r.y + r.height / 2))
+          );
+          if (!at || !(el.contains(at) || at.contains(el))) continue;
+          if (Math.min(r.width, r.height) < 43.5) out.push((el.id || el.textContent.trim().slice(0, 20)) + " " + Math.round(r.width) + "x" + Math.round(r.height));
+        }
+        return out;
+      })()`);
+      assert.deepEqual(small, [], `${label}: controls under 44px`);
+    };
+    await checkTapTargets("390x844 map");
+    await cdp.click("#btn-map-tools", "Open map tools");
+    const toolsOk = await cdp.eval(`(() => {
+      const shown = (id) => document.getElementById(id).getBoundingClientRect().width > 0;
+      return ["btn-toggle-scanners", "btn-plot-mode", "btn-ruler-mode", "btn-map-layers"].every(shown);
+    })()`);
+    assert(toolsOk, "Tools reveals Scanners, Plot Route, Ruler and Layers");
+    await checkTapTargets("390x844 map tools");
+    await cdp.click("#btn-map-tools", "Close map tools");
 
     // Regression checks: .hud-bar zero overlaps, hidden desktop buttons, #btn-replay-start glyph, Arena tab clipping & collapsible filters
     const checkHudBarNoOverlap = async (label) => {
@@ -418,6 +452,50 @@ async function main() {
       `document.querySelector('.inspector-dock')?.getAttribute('data-sheet') === 'half'`,
       "Sheet at half"
     );
+    await checkTapTargets("390x844 Planet sheet");
+    const foldedPicker = await cdp.eval(`({
+      chips: document.querySelectorAll("[data-pick-planet]").length,
+      title: document.getElementById("mobile-sheet-title").textContent,
+      detailTop: document.querySelector("#inspector-content .panel-box").getBoundingClientRect().top,
+      bodyTop: document.getElementById("inspector-content").getBoundingClientRect().top,
+    })`);
+    assert.equal(foldedPicker.chips, 0, "Colony list starts folded into the sheet header");
+    assert(foldedPicker.detailTop - foldedPicker.bodyTop <= 16, `The planet itself must come first: ${JSON.stringify(foldedPicker)}`);
+    await cdp.click("#btn-sheet-picker", "Unfold the colony list");
+    await cdp.waitFor(`document.querySelectorAll("[data-pick-planet]").length >= 1`, "Colony list unfolded");
+    await cdp.click("[data-pick-planet]", "Pick a colony");
+    await cdp.waitFor(`document.querySelectorAll("[data-pick-planet]").length === 0`, "Picking a colony folds the list again");
+
+    await cdp.waitFor(
+      `document.querySelector(".inspector-dock").getAnimations().length === 0`,
+      "Sheet finished sliding"
+    );
+    // Tapping between the homeworld and the fleets orbiting it could mean either: the map asks
+    const orbitPt = await cdp.eval(`(() => {
+      const c = document.getElementById("starmap-canvas").getBoundingClientRect();
+      const sheetTop = document.querySelector(".inspector-dock").getBoundingClientRect().top;
+      return { x: Math.round(c.left + c.width / 2), y: Math.round((c.top + sheetTop) / 2) };
+    })()`);
+    await cdp.touchTap(orbitPt.x + 7, orbitPt.y - 7);
+    await cdp.waitFor(`!document.getElementById("map-chooser").classList.contains("hidden")`, "Ambiguous tap asks which object was meant");
+    const chooser = await cdp.eval(`(() => {
+      const box = document.getElementById("map-chooser").getBoundingClientRect();
+      const hit = document.elementFromPoint(box.x + box.width / 2, box.bottom - 30);
+      return {
+        rows: [...document.querySelectorAll("[data-choice]")].map((b) => b.textContent.replace(/\\s+/g, " ").trim()),
+        onTop: Boolean(hit?.closest("#map-chooser")),
+      };
+    })()`);
+    assert(chooser.rows.length >= 2 && chooser.onTop, `Chooser lists every candidate, above the sheet: ${JSON.stringify(chooser)}`);
+    await checkTapTargets("390x844 Which one?");
+    await cdp.eval(`document.querySelector('.map-choice .icon-fleet').closest("button").click()`);
+    await cdp.waitFor(
+      `document.getElementById("map-chooser").classList.contains("hidden") &&
+       document.querySelector('.inspector-dock').dataset.sheet === "half" &&
+       document.querySelector('[data-mobile-nav="fleet"]').classList.contains("active")`,
+      "Choosing the fleet opens it"
+    );
+    await cdp.click('[data-mobile-nav="planet"]', "Back to the Planet sheet");
     await cdp.click("#btn-sheet-expand", "Expand Planet sheet");
     await cdp.waitFor(
       `document.querySelector('.inspector-dock')?.getAttribute('data-sheet') === 'full'`,
@@ -474,6 +552,14 @@ async function main() {
     // Fleet sheet Option A Orbital Cargo sliders + Plot Route mobile banner
     await cdp.click('[data-mobile-nav="fleet"]', "Open Fleet sheet");
     await cdp.waitFor(`Boolean(document.getElementById("btn-fleet-rendezvous"))`, "Fleet controls visible");
+    const fleetTitles = [];
+    for (let i = 0; i < 2; i++) {
+      fleetTitles.push(await cdp.eval(`document.getElementById("mobile-sheet-title").textContent`));
+      await cdp.click("#btn-sheet-next", "Step to the next fleet");
+    }
+    assert.notEqual(fleetTitles[0], fleetTitles[1], "› steps to another fleet");
+    await cdp.click("#btn-sheet-picker", "Unfold the fleet list");
+    await cdp.waitFor(`document.querySelectorAll("[data-pick-fleet]").length >= 2`, "Fleet list unfolded");
     const pickedMobCol = await cdp.eval(`(() => {
       const chips = [...document.querySelectorAll('[data-pick-fleet]')];
       const target = chips.find((c) => c.textContent.includes("Mayflower II"));
@@ -538,6 +624,7 @@ async function main() {
     })()`);
     assert.equal(designerMobileOk.tabsCount, 3, `Expected 3 Designer mobile tabs, got ${JSON.stringify(designerMobileOk)}`);
     assert(designerMobileOk.overflow <= 1, `Designer horizontal overflow: ${JSON.stringify(designerMobileOk)}`);
+    await checkTapTargets("390x844 Designer");
     assert(
       designerMobileOk.panelHeights.length === 1 && designerMobileOk.panelHeights[0] >= 180,
       `Designer active tab panel crushed: ${JSON.stringify(designerMobileOk)}`
@@ -643,6 +730,13 @@ async function main() {
     await cdp.click('[data-mobile-nav="map"]', "Close 375px Fleet sheet");
 
     // 3. 844x390 Landscape check (side-docked sheet, bottom-left zoom pill, compact 2-col VCR)
+    await setMobileViewport(cdp, 932, 430);
+    const bigLand = await cdp.eval(`({
+      nav: getComputedStyle(document.getElementById("mobile-bottom-nav")).display,
+      overflow: document.documentElement.scrollWidth - window.innerWidth,
+    })`);
+    assert(bigLand.nav !== "none" && bigLand.overflow === 0, `A large phone held sideways keeps the phone layout: ${JSON.stringify(bigLand)}`);
+    await checkTapTargets("932x430 map");
     await setMobileViewport(cdp, 844, 390);
     await cdp.click('[data-mobile-nav="planet"]', "Open Planet sheet in landscape");
     await cdp.waitFor(
@@ -671,6 +765,7 @@ async function main() {
     assert(landMetrics.tbRight <= landMetrics.dockLeft + 2, `Landscape toolbar overlapped drawer: ${JSON.stringify(landMetrics)}`);
     assert.equal(landMetrics.pillDisplay, "none", `Landscape drawer pill should be hidden: ${JSON.stringify(landMetrics)}`);
     assert(landMetrics.zgBottom <= landMetrics.navTop, `Landscape zoom pill occluded by bottom nav: ${JSON.stringify(landMetrics)}`);
+    await checkTapTargets("844x390 Planet drawer");
     const landX10Disp = await cdp.eval(`getComputedStyle(document.getElementById("btn-queue-x10")).display`);
     assert.notEqual(landX10Disp, "none", "Mobile x10 toggle should also appear in landscape mobile drawer");
 

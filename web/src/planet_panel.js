@@ -268,7 +268,7 @@ function renderPlanetTab(container, ctx, selection) {
       ? `<input id="planet-quick-search" type="search" class="input-sm" value="${escHtml(ctx.planetSearchQuery || "")}" placeholder="Filter colonies..." style="width:100%;margin-bottom:6px;" aria-label="Filter owned colonies" />`
       : "";
 
-  let bodyHtml = `
+  const pickerHtml = `
     <div class="panel-box">
       <div class="row-between" style="margin-bottom:5px;gap:6px;flex-wrap:wrap;">
         <span class="lbl">Owned Colonies (${visiblePlanets.length}/${view.owned_planets.length})</span>
@@ -282,6 +282,8 @@ function renderPlanetTab(container, ctx, selection) {
       <div class="quick-list${view.owned_planets.length > 8 ? " selector-chip-scroll" : ""}">${planetChips || `<span class="muted">${planetFilter === "idle" && !planetQuery ? "No idle colonies — all planets are building!" : "No matching colonies"}</span>`}</div>
     </div>
   `;
+  // Phones fold the list into the sheet header, so what you opened comes first
+  let bodyHtml = ctx.hidePicker ? "" : pickerHtml;
 
   const pid = selection.type === "planet" ? selection.id : view.owned_planets[0]?.id;
   const owned = view.owned_planets.find((p) => p.id === pid);
@@ -571,9 +573,9 @@ function renderPlanetTab(container, ctx, selection) {
           return `<div class="queue-item">
             <div class="row-between">
               <strong>${item.count}x ${escHtml(labelFor(item.kind))} ${autoBadge}</strong>
-              <span class="mono muted" style="font-size:12.5px;white-space:nowrap;">${parsed.isAuto ? "standing/yr" : etaYr ? `~${etaYr} yr` : "paused"}</span>
+              <span class="mono muted" style="font-size:calc(12.5px * var(--fs-scale));white-space:nowrap;">${parsed.isAuto ? "standing/yr" : etaYr ? `~${etaYr} yr` : "paused"}</span>
             </div>
-            <div class="row-between" style="margin-top:4px;">
+            <div class="row-between queue-item-controls" style="margin-top:4px;">
               <div class="row-actions" style="gap:4px;">${stepBtns}</div>
               <div class="row-actions" style="gap:4px;">
                 <button class="btn-icon" data-q-up="${idx}" ${upBlocked ? "disabled" : ""} title="${upBlocked ? "Auto* items run after manual items" : "Move Up"}">↑</button>
@@ -581,7 +583,7 @@ function renderPlanetTab(container, ctx, selection) {
                 <button class="btn-icon" data-q-del="${idx}" title="Remove">✕</button>
               </div>
             </div>
-            <div class="mono muted" style="font-size:12.5px;margin:3px 0;">
+            <div class="mono muted" style="font-size:calc(12.5px * var(--fs-scale));margin:3px 0;">
               Unit: ${costString(uc)} | Paid: ${paidDetail} (${pctRes}%)
             </div>
             <div class="bar-track" style="margin-bottom:4px;"><div class="bar-fill" style="width:${pctRes}%;background:var(--accent);"></div></div>
@@ -676,7 +678,7 @@ function renderPlanetTab(container, ctx, selection) {
             <input type="checkbox" data-orbit-select="${fl.id}" ${isChecked ? "checked" : ""} aria-label="Select ${escHtml(fl.name)}" />
             <button class="orbit-fleet-btn" data-orbit-fleet="${fl.id}" title="Inspect or command in Fleet tab">
               <span class="orbit-fleet-name">${escHtml(fl.name)}</span>
-              <span class="muted mono" style="font-size:12.5px;">${escHtml(designSummary || `${fleetShipCount(fl)} ships`)}</span>
+              <span class="muted mono" style="font-size:calc(12.5px * var(--fs-scale));">${escHtml(designSummary || `${fleetShipCount(fl)} ships`)}</span>
             </button>
             <span class="badge ${statusBadgeCls}">${statusLabel}</span>
           </div>`;
@@ -687,7 +689,7 @@ function renderPlanetTab(container, ctx, selection) {
   const popDelta = estimatePlanetPopDelta(gameState, owned, report);
   const popDeltaTag =
     popDelta !== 0
-      ? `<span class="mono ${popDelta > 0 ? "accent" : ""}" style="font-size:11.5px;${popDelta < 0 ? "color:var(--danger-text);" : ""}" title="Estimated next-turn population change">${popDelta > 0 ? `+${popDelta.toLocaleString()}` : popDelta.toLocaleString()}/yr</span>`
+      ? `<span class="mono ${popDelta > 0 ? "accent" : ""}" style="font-size:calc(11.5px * var(--fs-scale));${popDelta < 0 ? "color:var(--danger-text);" : ""}" title="Estimated next-turn population change">${popDelta > 0 ? `+${popDelta.toLocaleString()}` : popDelta.toLocaleString()}/yr</span>`
       : "";
 
   bodyHtml += `
@@ -722,7 +724,7 @@ function renderPlanetTab(container, ctx, selection) {
     <div class="panel-box">
       <div class="row-between" style="margin-bottom:6px;flex-wrap:wrap;gap:6px;">
         <h3 style="margin:0;">Minerals (Surface, Rate &amp; Conc)</h3>
-        <span class="mono muted" style="font-size:12.5px;" title="${escHtml(miningSummaryTitle)}">+${mining.total} kT/yr${mining.remote.fleetCount > 0 ? ` (${mining.remote.fleetCount} remote)` : ""}</span>
+        <span class="mono muted" style="font-size:calc(12.5px * var(--fs-scale));" title="${escHtml(miningSummaryTitle)}">+${mining.total} kT/yr${mining.remote.fleetCount > 0 ? ` (${mining.remote.fleetCount} remote)` : ""}</span>
       </div>
       <div class="mineral-grid">
         ${mineralBar("Ironium", owned.surface.ironium, mining.ironium, owned.concentrations.ironium, "var(--ironium)", "iron-color", Boolean(owned.is_homeworld) && owned.concentrations.ironium <= 30)}
@@ -731,7 +733,7 @@ function renderPlanetTab(container, ctx, selection) {
       </div>
       ${
         isArOrbital && mining.remote.fleetCount === 0
-          ? `<div class="muted" style="font-size:12px;margin-top:5px;">AR orbital colonies extract minerals via orbiting Robo-Miner fleets (RemoteMine).</div>`
+          ? `<div class="muted" style="font-size:calc(12px * var(--fs-scale));margin-top:5px;">AR orbital colonies extract minerals via orbiting Robo-Miner fleets (RemoteMine).</div>`
           : ""
       }
     </div>
@@ -757,7 +759,7 @@ function renderPlanetTab(container, ctx, selection) {
           ${queue.length > 0 ? `<button id="btn-planet-clear-queue" class="btn btn-sm" title="Clear build queue">Clear</button>` : ""}
         </div>
       </div>
-      <div class="row-actions" style="flex-wrap:wrap;">
+      <div class="row-actions queue-quick" style="flex-wrap:wrap;">
         <button class="btn btn-sm" data-add-q="Mine:1" ${isArOrbital ? "disabled" : ""} title="Shift+Click for &times;10 (+10)">${x10Active ? "+10 Mines" : "+1 Mine"}</button>
         <button class="btn btn-sm" data-add-q="Mine:5" ${isArOrbital ? "disabled" : ""} title="Shift+Click for &times;10 (+50)">${x10Active ? "+50 Mines" : "+5 Mines"}</button>
         <button class="btn btn-sm" data-add-q="Factory:1" ${isArOrbital ? "disabled" : ""} title="Shift+Click for &times;10 (+10)">${x10Active ? "+10 Factories" : "+1 Factory"}</button>
@@ -769,7 +771,7 @@ function renderPlanetTab(container, ctx, selection) {
         <button class="btn btn-sm" data-add-q="Terraform:5" ${!canTerraform ? "disabled" : ""} title="${canTerraform ? "Terraform +5 steps (Shift+Click ×10)" : "Already at terraforming tech cap"}">${x10Active ? "+50 Terra" : "+5 Terra"}</button>
         <button class="btn btn-sm" data-add-q="MineralAlchemy:1" title="${escHtml(costString(catalog?.alchemy_cost || { resources: 100, minerals: { ironium: 0, boranium: 0, germanium: 0 } }))}">${x10Active ? "+10 Alchemy" : "+1 Alchemy"}</button>
       </div>
-      <div class="row-actions" style="flex-wrap:wrap;margin-top:5px;">
+      <div class="row-actions queue-quick queue-quick-pairs" style="flex-wrap:wrap;margin-top:5px;">
         <button class="btn btn-sm" data-add-q="AutoMine:10" ${isArOrbital ? "disabled" : ""} title="Standing rule: build up to quota mines/yr with leftover resources">+Auto Mine</button>
         <button class="btn btn-sm" data-add-q="AutoFactory:10" ${isArOrbital ? "disabled" : ""} title="Standing rule: build up to quota factories/yr with leftover resources">+Auto Factory</button>
         <button class="btn btn-sm" data-add-q="AutoDefense:5" ${isArOrbital ? "disabled" : ""} title="Standing rule: build up to quota defenses/yr with leftover resources">+Auto Def</button>
@@ -784,8 +786,8 @@ function renderPlanetTab(container, ctx, selection) {
       </div>
       ${
         !owned.starbase
-          ? `<div class="muted" style="font-size:12.5px;margin-top:5px;">Building a Ship requires a Starbase in orbit (upgrade discount applies once built).</div>`
-          : `<div class="muted" style="font-size:12.5px;margin-top:5px;">Same-hull Starbase refits reuse matching slots free (70–80% swap credit); changing hulls credits 50% trade-in.</div>`
+          ? `<div class="muted" style="font-size:calc(12.5px * var(--fs-scale));margin-top:5px;">Building a Ship requires a Starbase in orbit (upgrade discount applies once built).</div>`
+          : `<div class="muted" style="font-size:calc(12.5px * var(--fs-scale));margin-top:5px;">Same-hull Starbase refits reuse matching slots free (70–80% swap credit); changing hulls credits 50% trade-in.</div>`
       }
       <div style="margin-top:8px;">
         ${queueHtml}
@@ -806,16 +808,16 @@ function renderPlanetTab(container, ctx, selection) {
               <label>Launch Warp (Safe W${driverWarp})
                 <select id="packet-warp-select">${pktWarpOpts}</select>
               </label>`
-            : `<div class="muted" style="font-size:12.5px;align-self:end;">Mass Driver packets require a Starbase with a Mass Driver orbital module.</div>`
+            : `<div class="muted" style="font-size:calc(12.5px * var(--fs-scale));align-self:end;">Mass Driver packets require a Starbase with a Mass Driver orbital module.</div>`
         }
       </div>
       ${pktSafetyHtml}
       ${
         driverWarp > 0
-          ? `<div class="row-actions" style="flex-wrap:wrap;">
+          ? `<div class="row-actions queue-quick queue-quick-pairs" style="flex-wrap:wrap;">
               ${PACKET_KINDS.map((pk) => `<button class="btn btn-sm" data-add-q="${pk.kind}:1" title="${escHtml(costString(raceQueueUnitCost(pk.kind, catalog, view.empire)))}">${pk.label}</button>`).join("")}
             </div>
-            <div class="row-actions" style="flex-wrap:wrap;margin-top:5px;">
+            <div class="row-actions queue-quick queue-quick-pairs" style="flex-wrap:wrap;margin-top:5px;">
               ${AUTO_PACKET_KINDS.map((pk) => `<button class="btn btn-sm" data-add-q="${pk.kind}:5" title="Standing rule: auto-build &amp; fling up to quota/yr after manual items (${escHtml(costString(raceQueueUnitCost(pk.kind, catalog, view.empire)))}; Shift+Click ×10)">${pk.label}</button>`).join("")}
             </div>`
           : ""
@@ -1145,14 +1147,14 @@ function renderFleetTab(container, ctx, scannedFleet) {
         const seenKey = `${scannedFleet.owner}:${d.id}`;
         const hasIntel = Boolean(view.empire?.seen_designs?.[seenKey]);
         if (hasIntel) {
-          return `<button type="button" class="saved-game-row clickable" data-inspect-seen-design="${escHtml(seenKey)}" style="width:100%;padding:6px 8px;margin-top:5px;text-align:left;justify-content:space-between;" title="Click to inspect enemy design in Ship Designer"><span><strong>${cnt}x ${escHtml(d.name)}</strong> <span class="muted">(${escHtml(d.hull)})</span></span><span class="accent" style="font-size:12px;white-space:nowrap;">Inspect →</span></button>`;
+          return `<button type="button" class="saved-game-row clickable" data-inspect-seen-design="${escHtml(seenKey)}" style="width:100%;padding:6px 8px;margin-top:5px;text-align:left;justify-content:space-between;" title="Click to inspect enemy design in Ship Designer"><span><strong>${cnt}x ${escHtml(d.name)}</strong> <span class="muted">(${escHtml(d.hull)})</span></span><span class="accent" style="font-size:calc(12px * var(--fs-scale));white-space:nowrap;">Inspect →</span></button>`;
         }
         return `<div class="muted" style="margin-top:4px;">${cnt}x ${escHtml(d.name)} (${escHtml(d.hull)})</div>`;
       })
       .join("");
     const shipsSection = shipRows
       ? `<div style="margin-top:8px;"><div class="lbl" style="margin-bottom:2px;">Observed Ship Designs</div>${shipRows}</div>`
-      : `<div class="muted" style="margin-top:6px;font-size:12.5px;">Ship designs unknown (battle intel or WM scan required).</div>`;
+      : `<div class="muted" style="margin-top:6px;font-size:calc(12.5px * var(--fs-scale));">Ship designs unknown (battle intel or WM scan required).</div>`;
     const motion = formatScannedFleetMotion(scannedFleet);
     container.innerHTML = `<div class="panel-box">
       <div class="row-between" style="gap:6px;flex-wrap:wrap;margin-bottom:6px;">
@@ -1220,7 +1222,7 @@ function renderFleetTab(container, ctx, scannedFleet) {
       ? `<input id="fleet-quick-search" type="search" class="input-sm" value="${escHtml(ctx.fleetSearchQuery || "")}" placeholder="Filter fleets (#id or name)..." style="width:100%;margin-bottom:6px;" aria-label="Filter owned fleets" />`
       : "";
 
-  let html = `
+  const pickerHtml = `
     <div class="panel-box">
       <div class="row-between" style="margin-bottom:5px;gap:6px;flex-wrap:wrap;">
         <span class="lbl">Owned Fleets (${filteredFleets.length}/${view.owned_fleets.length})</span>
@@ -1236,6 +1238,7 @@ function renderFleetTab(container, ctx, scannedFleet) {
       <div class="quick-list${view.owned_fleets.length > 8 ? " selector-chip-scroll" : ""}">${fleetChips || `<span class="muted">${fleetFilter === "idle" && !fleetQuery ? "No idle fleets — all fleets have orders." : fleetFilter === "guard" && !fleetQuery ? "No fleets on Guard / Hold." : "No matching fleets"}</span>`}</div>
     </div>
   `;
+  let html = ctx.hidePicker ? "" : pickerHtml;
 
   const fid = selection.type === "fleet" ? selection.id : view.owned_fleets[0]?.id;
   const fleet = view.owned_fleets.find((f) => f.id === fid);
@@ -1410,7 +1413,7 @@ function renderFleetTab(container, ctx, scannedFleet) {
           let extraTaskHtml = "";
           if (curMode === "LayMines") {
             const pct = wp.task?.LayMines?.pct ?? 100;
-            extraTaskHtml = `<div class="row-actions" style="margin-top:4px;font-size:12.5px;">
+            extraTaskHtml = `<div class="row-actions" style="margin-top:4px;font-size:calc(12.5px * var(--fs-scale));">
               <span class="muted">Lay Rate %:</span>
               <input class="input-sm" type="number" min="1" max="100" value="${pct}" data-wp-lay-pct="${idx}" style="width:62px;" />
             </div>`;
@@ -1435,7 +1438,7 @@ function renderFleetTab(container, ctx, scannedFleet) {
               gate && gate.ok
                 ? `<span class="muted mono small-note">Max ${gate.safeMass >= 100_000 ? "∞" : `${gate.safeMass}kT`} • ${gate.safeRange >= 100_000 ? "∞" : `${gate.safeRange}ly`}</span>`
                 : "";
-            extraTaskHtml = `<div class="row-actions" style="margin-top:4px;font-size:12.5px;flex-wrap:wrap;">
+            extraTaskHtml = `<div class="row-actions" style="margin-top:4px;font-size:calc(12.5px * var(--fs-scale));flex-wrap:wrap;">
               <span class="muted">Gate Dest:</span>
               <select class="input-sm" data-wp-gate-dest="${idx}" style="flex:1;">${gateOpts}</select>
               ${gateInfoTxt}
@@ -1448,7 +1451,7 @@ function renderFleetTab(container, ctx, scannedFleet) {
                 return `<option value="${w}" ${pat.warp === w ? "selected" : ""}>W${w}${tag}</option>`;
               })
               .join("");
-            extraTaskHtml = `<div class="row-actions" style="margin-top:4px;font-size:12.5px;flex-wrap:wrap;">
+            extraTaskHtml = `<div class="row-actions" style="margin-top:4px;font-size:calc(12.5px * var(--fs-scale));flex-wrap:wrap;">
               <span class="muted">Range (ly):</span>
               <input class="input-sm" type="number" min="50" max="500" step="25" value="${pat.radius}" data-wp-patrol-rad="${idx}" style="width:66px;" />
               <span class="muted">Intercept:</span>
@@ -1456,8 +1459,8 @@ function renderFleetTab(container, ctx, scannedFleet) {
             </div>`;
           } else if (curMode === "Transport") {
             const tr = wp.task?.Transport || {};
-            extraTaskHtml = `<div style="margin-top:6px;display:flex;flex-direction:column;gap:4px;font-size:12.5px;">
-              <div class="row-actions" style="margin-bottom:2px;gap:4px;">
+            extraTaskHtml = `<div style="margin-top:6px;display:flex;flex-direction:column;gap:4px;font-size:calc(12.5px * var(--fs-scale));">
+              <div class="row-actions cargo-presets" style="margin-bottom:2px;gap:4px;">
                 <span class="muted">Presets:</span>
                 <button class="btn btn-sm" data-wp-tr-preset="${idx}:mineral" title="Load all Ironium, Boranium, and Germanium">Mineral Haul</button>
                 <button class="btn btn-sm" data-wp-tr-preset="${idx}:passenger" title="Load all Colonists">Passenger Haul</button>
@@ -1486,7 +1489,7 @@ function renderFleetTab(container, ctx, scannedFleet) {
                   .map((m) => `<option value="${m.value}" ${mode === m.value ? "selected" : ""}>${escHtml(m.label)}</option>`)
                   .join("");
                 return `<div style="display:flex;flex-direction:column;gap:3px;">
-                  <div class="row-actions" style="justify-content:space-between;">
+                  <div class="row-actions cargo-row" style="justify-content:space-between;">
                     <span class="muted">${ch.label}</span>
                     <div class="row-actions">
                       <select class="input-sm" data-wp-tr-mode="${idx}:${ch.key}">
@@ -1530,7 +1533,7 @@ function renderFleetTab(container, ctx, scannedFleet) {
             <div style="flex:1;">
               <div class="row-between">
                 <strong>#${idx + 1}: ${escHtml(destLabel)}</strong>
-                <span class="mono muted" style="font-size:12.5px;white-space:nowrap;flex-shrink:0;">${etaYr} yr • ${curMode === "Stargate" ? "0 mg (Gate)" : `${legFuel} mg`}</span>
+                <span class="mono muted" style="font-size:calc(12.5px * var(--fs-scale));white-space:nowrap;flex-shrink:0;">${etaYr} yr • ${curMode === "Stargate" ? "0 mg (Gate)" : `${legFuel} mg`}</span>
               </div>
               <div class="row-actions" style="margin-top:4px;">
                 ${targetBadgeHtml}
@@ -1630,7 +1633,7 @@ function renderFleetTab(container, ctx, scannedFleet) {
           <button id="btn-fleet-fuel-take" class="btn btn-sm" ${myFuelNeed <= 0 ? "disabled" : ""} title="Refill this fleet from selected co-located fleet">Take Fuel</button>
         </div>
       </div>`
-    : `<div class="muted" style="font-size:12.5px;margin-top:4px;">No other friendly fleets at this coordinate to merge or refuel.</div>`;
+    : `<div class="muted" style="font-size:calc(12.5px * var(--fs-scale));margin-top:4px;">No other friendly fleets at this coordinate to merge or refuel.</div>`;
 
   const initSplitShips = {};
   for (const [did, cnt] of shipEntries) {
@@ -1645,9 +1648,9 @@ function renderFleetTab(container, ctx, scannedFleet) {
     usedCargo > 0
       ? `<div class="panel-box" style="padding:8px;margin-top:2px;">
           <div class="row-between" style="margin-bottom:4px;gap:6px;">
-            <span style="font-size:12.5px;font-weight:600;">Cargo to Move</span>
+            <span style="font-size:calc(12.5px * var(--fs-scale));font-weight:600;">Cargo to Move</span>
             <div class="row-actions" style="gap:6px;">
-              <span id="split-cargo-summary" class="mono muted" style="font-size:12px;">New ${initCargoSplit.newUsed}/${initCargoSplit.newCap} kT · Stay ${initCargoSplit.remUsed}/${initCargoSplit.remCap} kT</span>
+              <span id="split-cargo-summary" class="mono muted" style="font-size:calc(12px * var(--fs-scale));">New ${initCargoSplit.newUsed}/${initCargoSplit.newCap} kT · Stay ${initCargoSplit.remUsed}/${initCargoSplit.remCap} kT</span>
               <button id="btn-split-cargo-auto" type="button" class="btn btn-sm" title="Split cargo proportionally by cargo capacity">Auto</button>
             </div>
           </div>
@@ -1662,7 +1665,7 @@ function renderFleetTab(container, ctx, scannedFleet) {
 
   const splitHtml = totalShips > 1
     ? `<details id="fleet-split-details" style="margin-top:6px;">
-        <summary class="muted" style="cursor:pointer;font-size:13.5px;">Split Fleet...</summary>
+        <summary class="muted" style="cursor:pointer;font-size:calc(13.5px * var(--fs-scale));">Split Fleet...</summary>
         <div style="margin-top:6px;display:flex;flex-direction:column;gap:4px;">
           ${shipEntries
             .map(([did, cnt]) => {
@@ -1804,7 +1807,7 @@ function renderFleetTab(container, ctx, scannedFleet) {
             <h3>Deep-Space Salvage (#${colocatedSalvage.id})</h3>
             <span class="mono muted">${freeHoldKt} kT free</span>
           </div>
-          <div class="mono" style="margin-bottom:6px;font-size:12.5px;">
+          <div class="mono" style="margin-bottom:6px;font-size:calc(12.5px * var(--fs-scale));">
             <span class="iron-color">I:${si}</span> • <span class="bor-color">B:${sb}</span> • <span class="germ-color">G:${sg}</span> kT
           </div>
           <div class="row-actions" style="flex-wrap:wrap;">
@@ -1837,7 +1840,7 @@ function renderFleetTab(container, ctx, scannedFleet) {
     <div class="panel-box">
       <div style="margin-bottom:6px;">
         <h3 style="margin:0 0 2px 0;">${escHtml(fleet.name)}</h3>
-        <div class="mono muted" style="font-size:12.5px;">${escHtml(resolveFleetLocationLabel(gameState, fleet.x, fleet.y, { prefixOrbit: true }))} • Ideal W${maxWarp}${freeWarp > 0 ? ` • Free W${freeWarp}` : ""}</div>
+        <div class="mono muted" style="font-size:calc(12.5px * var(--fs-scale));">${escHtml(resolveFleetLocationLabel(gameState, fleet.x, fleet.y, { prefixOrbit: true }))} • Ideal W${maxWarp}${freeWarp > 0 ? ` • Free W${freeWarp}` : ""}</div>
       </div>
       ${fleetStatusBadges ? `<div class="row-actions" style="margin-bottom:6px;flex-wrap:wrap;">${fleetStatusBadges}</div>` : ""}
       <div class="row-actions" style="margin-bottom:6px;flex-wrap:nowrap;gap:6px;">
@@ -1846,7 +1849,7 @@ function renderFleetTab(container, ctx, scannedFleet) {
       </div>
       ${shipsHtml}
       <div style="margin-top:6px;">
-        <div class="row-between" style="font-size:12.5px;">
+        <div class="row-between" style="font-size:calc(12.5px * var(--fs-scale));">
           <span class="muted">Fuel Tank</span>
           <span class="mono">${fuelVal} / ${fuelCap} mg (${fuelPct}%)</span>
         </div>
@@ -1876,7 +1879,7 @@ function renderFleetTab(container, ctx, scannedFleet) {
           ${routeSim.runsDryOnRepeat ? `<span class="badge badge-warn" title="Repeating route will run out of fuel on cycle #2">Repeat Cycle 2 Dry!</span>` : ""}
         </div>
         <div class="row-actions" style="flex-wrap:wrap;">
-          <label class="row-actions muted" style="font-size:12.5px;"><input id="fleet-repeat-orders" type="checkbox" ${repeatOrders ? "checked" : ""} /> Repeat</label>
+          <label class="row-actions muted" style="font-size:calc(12.5px * var(--fs-scale));"><input id="fleet-repeat-orders" type="checkbox" ${repeatOrders ? "checked" : ""} /> Repeat</label>
           <button id="btn-fleet-hold-toggle" class="btn btn-sm ${isGuarding ? "btn-primary" : ""}" ${gameState.spectator ? "disabled" : ""} title="${isGuarding ? "Release Guard order" : "Station fleet on Guard (clears idle marker &amp; alerts)"}">${isGuarding ? "Release Guard" : "Guard"}</button>
           <button id="btn-fleet-patrol-here" class="btn btn-sm" title="Patrol current location (auto-intercept enemies inside range)">Patrol Here</button>
           <button id="btn-fleet-plot" class="btn btn-sm ${ctx.plotMode ? "btn-primary" : ""}">${ctx.plotMode ? "Plotting..." : "Plot on Map"}</button>
@@ -2715,14 +2718,14 @@ function renderTechAndLogTab(container, ctx) {
         <span class="muted" title="Colony tax % plus leftover unspent resources">%</span>
       </div>
       <div class="row-actions" style="margin-bottom:6px;">
-        <span class="muted" style="font-size:12.5px;">After level:</span>
+        <span class="muted" style="font-size:calc(12.5px * var(--fs-scale));">After level:</span>
         <select id="tech-next-policy" style="flex:1;">
           <option value="SameField" ${nextResVal === "SameField" ? "selected" : ""}>Stay on Same Field</option>
           <option value="LowestField" ${nextResVal === "LowestField" ? "selected" : ""}>Lowest Tech Field</option>
           ${fields.map((f) => `<option value="Field:${f}" ${nextResVal === `Field:${f}` ? "selected" : ""}>Switch to ${f}</option>`).join("")}
         </select>
       </div>
-      <div class="muted" style="margin-bottom:8px;font-size:12.5px;">
+      <div class="muted" style="margin-bottom:8px;font-size:calc(12.5px * var(--fs-scale));">
         ${activeField}: <span class="mono accent">${rpProgress}/${nextCost} RP</span> (${invPct}%) • Est <span class="mono">+${estRpYr} RP/yr</span> (+ unspent colony spillover)
       </div>
       ${fieldRows}

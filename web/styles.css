@@ -768,7 +768,7 @@ body {
   max-width: 135px;
 }
 
-@media (min-width: 861px) and (max-width: 1360px) {
+@media (min-width: 861px) and (max-width: 1360px) and (min-height: 481px), (min-width: 961px) and (max-width: 1360px) {
   .hud-bar:has(#hud-spectator-box:not(.hidden)) {
     flex-wrap: wrap;
     height: auto;
@@ -1015,6 +1015,89 @@ body {
   background: var(--danger-text);
   height: 100%;
 }
+
+/* "Which one?" — shown when a tap could have meant several things on the phone map */
+.map-chooser {
+  display: none;
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  z-index: 13;
+  max-height: calc(100% - 16px);
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--focus-ring);
+  border-radius: 12px;
+  background: var(--overlay-bg-strong);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+}
+
+.map-chooser-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: calc(17px * var(--fs-scale));
+}
+
+.map-chooser-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.map-choice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+  min-height: 56px;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-alt);
+  color: var(--text);
+  font: inherit;
+  font-size: calc(16px * var(--fs-scale));
+  line-height: 1.25;
+  text-align: left;
+  cursor: pointer;
+}
+
+.map-choice strong {
+  display: block;
+}
+
+.map-choice-detail {
+  color: var(--muted);
+  font-size: calc(15px * var(--fs-scale));
+}
+
+.map-choice-icon {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--dot-unknown);
+}
+
+.map-choice-icon.icon-fleet {
+  border-radius: 0;
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+
+.map-choice-icon.icon-other {
+  border-radius: 0;
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+}
+
+.map-choice.tone-own .map-choice-icon { background: var(--dot-own); }
+.map-choice.tone-ally .map-choice-icon { background: var(--dot-ally); }
+.map-choice.tone-enemy .map-choice-icon { background: var(--dot-enemy); }
 
 .map-tooltip {
   position: absolute;
@@ -1804,7 +1887,7 @@ input[type="radio"] {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--fs-scale));
   color: var(--muted);
   min-width: 0;
 }
@@ -1870,18 +1953,18 @@ input[type="radio"] {
   background: rgba(212, 112, 112, 0.12);
   padding: 6px 8px;
   border-radius: 6px;
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   margin-bottom: 8px;
 }
 
 .des-slot-caps {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--fs-scale));
   margin-bottom: 6px;
 }
 
 .des-deploy-pill {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--fs-scale));
   padding: 1px 6px;
   border-radius: 999px;
   flex-shrink: 0;
@@ -1937,7 +2020,7 @@ input[type="radio"] {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
 }
 
 .des-slot-tiles {
@@ -1957,7 +2040,7 @@ input[type="radio"] {
   border-top: 2px solid var(--slot-col, var(--border));
   background: var(--surface-card);
   color: var(--text);
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--fs-scale));
   cursor: pointer;
   text-align: left;
 }
@@ -1981,7 +2064,7 @@ input[type="radio"] {
 
 .des-tile-cnt {
   font-weight: 700;
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
 }
 
 .des-tile-bar {
@@ -2064,7 +2147,7 @@ input[type="radio"] {
 .des-max-btn,
 .des-mirror-btn {
   padding: 2px 7px;
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
   min-height: 26px;
 }
 
@@ -2090,7 +2173,7 @@ input[type="radio"] {
 
 .des-delta-pill {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
   padding: 1px 6px;
   border-radius: 4px;
   border: 1px solid transparent;
@@ -2562,7 +2645,7 @@ html[data-text-scale="130"] .toast-container {
   }
 }
 
-@media (min-width: 861px) and (max-width: 1360px) {
+@media (min-width: 861px) and (max-width: 1360px) and (min-height: 481px), (min-width: 961px) and (max-width: 1360px) {
   .research-hud .lbl {
     display: none;
   }
@@ -2621,9 +2704,8 @@ html[data-text-scale="130"] .toast-container {
     flex-shrink: 0;
   }
   .des-mobile-tabs .btn-sm {
-    min-height: 34px;
     padding: 4px 6px;
-    font-size: 12px;
+    font-size: 15px;
   }
   .designer-layout {
     display: flex !important;
@@ -2663,8 +2745,21 @@ html[data-text-scale="130"] .toast-container {
   }
 }
 
-/* Dedicated Mobile UI (phones & small tablets <= 860px) */
-@media (max-width: 860px) {
+/* Dedicated Mobile UI (phones & small tablets <= 860px, or a larger phone held sideways).
+   Everything tappable is at least 44px. Keep the query in step with PHONE_QUERY in main.js. */
+@media (max-width: 860px), (max-width: 960px) and (max-height: 480px) {
+  html[data-text-scale="100"] {
+    --fs-scale: 1.12;
+  }
+
+  html[data-text-scale="115"] {
+    --fs-scale: 1.25;
+  }
+
+  html[data-text-scale="130"] {
+    --fs-scale: 1.4;
+  }
+
   .mobile-only:not(.hidden) {
     display: flex !important;
   }
@@ -2716,8 +2811,8 @@ html[data-text-scale="130"] .toast-container {
   }
 
   .hud-bar {
-    height: 50px;
-    padding: 5px 8px;
+    height: 52px;
+    padding: 4px 6px;
     flex-wrap: nowrap !important;
     gap: 6px;
   }
@@ -2738,7 +2833,6 @@ html[data-text-scale="130"] .toast-container {
   .hud-center,
   #hud-public-badge,
   #hud-sync-status,
-  .hud-alerts-wrap,
   #btn-arena,
   #btn-tech-tree,
   #btn-reports,
@@ -2756,10 +2850,9 @@ html[data-text-scale="130"] .toast-container {
     display: inline-flex;
     align-items: center;
     gap: 3px;
-    min-height: 38px;
-    padding: 5px 8px;
+    padding: 4px 8px;
     min-width: 56px;
-    max-width: 130px;
+    max-width: 150px;
     flex: 1 1 auto;
     overflow: hidden;
   }
@@ -2773,28 +2866,61 @@ html[data-text-scale="130"] .toast-container {
   }
 
   .hud-year-ctrl {
-    padding: 2px;
-    gap: 2px;
+    padding: 0;
+    gap: 0;
+  }
+
+  #btn-hud-alerts {
+    min-width: 48px;
+  }
+
+  .hud-alerts-popover {
+    position: fixed;
+    top: 56px;
+    left: 8px;
+    right: 8px;
+    width: auto;
+    max-height: calc(100dvh - 128px);
+  }
+
+  .hud-alert-row {
+    min-height: 56px;
+    padding: 8px 12px;
+    justify-content: center;
+  }
+
+  .hud-alert-row strong,
+  .hud-alert-row .small-note {
+    font-size: calc(15px * var(--fs-scale)) !important;
   }
 
   .btn-year-step {
-    min-width: 30px;
-    min-height: 36px;
+    min-width: 44px;
+    min-height: 44px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: 11px;
+    font-size: 15px;
     padding: 2px 4px;
   }
 
   .btn-timeline-toggle {
-    min-height: 36px;
+    min-height: 44px;
     align-content: center;
-    padding: 2px 5px;
+    padding: 2px 4px;
+  }
+
+  /* The year is the number; its caption would only take width */
+  #hud-branch-lbl {
+    display: none;
+  }
+
+  #hud-year {
+    font-size: 17px;
   }
 
   .orbit-fleet-btn {
-    min-height: 38px;
+    min-height: 44px;
     justify-content: center;
   }
 
@@ -2809,11 +2935,28 @@ html[data-text-scale="130"] .toast-container {
     flex-shrink: 0;
   }
 
-  #btn-mobile-menu,
-  #btn-end-turn {
-    min-height: 38px;
-    padding: 6px 10px;
-    font-size: 13px;
+  .hud-bar .btn {
+    min-height: 44px;
+    padding: 4px 10px;
+    font-size: 15px;
+  }
+
+  /* End Turn sits at the thumb, in the right-hand end of the bottom nav */
+  .hud-bar #btn-end-turn {
+    position: fixed;
+    right: 6px;
+    bottom: calc(6px + env(safe-area-inset-bottom, 0px));
+    z-index: 31;
+    width: 116px;
+    height: 46px;
+    padding: 2px 6px;
+    font-size: 16px;
+    line-height: 1.15;
+    white-space: normal;
+  }
+
+  body:has(#btn-end-turn:not(.hidden)) .mobile-bottom-nav {
+    padding-right: 130px;
   }
 
   .main-split {
@@ -2840,36 +2983,76 @@ html[data-text-scale="130"] .toast-container {
     max-width: calc(100vw - 16px);
     flex-wrap: wrap;
     overflow: visible;
-    gap: 5px;
-    padding: 5px 7px;
+    gap: 6px;
+    padding: 0;
+    border: none;
+    background: none;
+  }
+
+  .map-toolbar .btn-icon,
+  .map-toolbar select {
+    min-height: 44px;
+    padding: 4px 12px;
+    border-radius: 8px;
+    background-color: var(--overlay-bg);
+    font-size: calc(15px * var(--fs-scale));
+  }
+
+  /* One row: Find, View and Tools. The rest opens under Tools, but a mode you are in stays visible. */
+  #btn-jump-picker {
+    order: -3;
+  }
+
+  #map-overlay-mode {
+    order: -2;
+    flex: 1 1 124px;
+    max-width: none;
+  }
+
+  #btn-map-tools {
+    order: -1;
+    align-items: center;
+  }
+
+  .map-toolbar:not(.tools-open) > #btn-toggle-scanners,
+  .map-toolbar:not(.tools-open) > .layers-menu-wrap,
+  .map-toolbar:not(.tools-open) > #btn-plot-mode,
+  .map-toolbar:not(.tools-open) > #btn-ruler-mode:not(.active) {
+    display: none;
+  }
+
+  .map-toolbar.tools-open > #btn-map-tools {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .map-toolbar.tools-open > .btn-icon:not(#btn-jump-picker, #btn-map-tools) {
+    flex: 1 1 auto;
+  }
+
+  .map-toolbar.tools-open > .btn-icon:not(#btn-jump-picker, #btn-map-tools),
+  .layers-menu-wrap .btn-icon {
+    padding: 4px 8px;
   }
 
   .map-zoom-group {
     position: fixed;
     right: 8px;
-    top: 112px;
+    bottom: calc(58px + env(safe-area-inset-bottom, 0px) + var(--mob-bottom-stack-h, 0px) + 8px);
     z-index: 8;
     display: flex;
-    flex-direction: column;
-    gap: 4px;
-    background: var(--overlay-bg);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 4px;
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+    flex-direction: row;
+    gap: 6px;
   }
 
-  .map-zoom-group .btn-icon {
-    min-width: 38px;
-    min-height: 38px;
-    padding: 4px 6px;
+  .map-toolbar .map-zoom-group .btn-icon {
+    min-width: 48px;
+    padding: 4px 8px;
+    font-size: 18px;
   }
 
-  .map-toolbar > .btn-icon,
-  .map-toolbar > select,
-  .layers-menu-wrap .btn-icon {
-    flex-shrink: 0;
-    min-height: 36px;
+  .map-toolbar .map-zoom-group #btn-zoom-fit {
+    font-size: 15px;
   }
 
   .map-layers-popover {
@@ -2878,10 +3061,63 @@ html[data-text-scale="130"] .toast-container {
     max-width: calc(100vw - 32px);
   }
 
-  #map-overlay-mode {
-    flex: 1 1 124px;
-    max-width: 192px;
-    min-height: 36px !important;
+  .layer-toggle-row {
+    min-height: 44px;
+    font-size: calc(15px * var(--fs-scale));
+  }
+
+  .map-tooltip {
+    font-size: calc(15px * var(--fs-scale));
+  }
+
+  .map-chooser:not(.hidden) {
+    display: flex;
+  }
+
+  .sheet-head-row {
+    display: flex;
+    gap: 6px;
+    width: 100%;
+  }
+
+  .sheet-head-row .btn {
+    flex-shrink: 0;
+    min-height: 48px;
+  }
+
+  #btn-sheet-prev,
+  #btn-sheet-next {
+    font-size: 24px;
+    line-height: 1;
+  }
+
+  .sheet-head-row .sheet-picker {
+    flex: 1 1 0;
+    min-width: 0;
+    flex-direction: column;
+    gap: 0;
+    padding: 2px 8px;
+    line-height: 1.2;
+  }
+
+  .sheet-picker:disabled {
+    background: none;
+    border-color: transparent;
+    color: var(--text);
+  }
+
+  .mobile-sheet-sub {
+    color: var(--muted);
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  .mobile-sheet-sub:empty {
+    display: none;
+  }
+
+  .key-hint {
+    display: none;
   }
 
   .mobile-plot-banner {
@@ -2905,7 +3141,7 @@ html[data-text-scale="130"] .toast-container {
     position: fixed;
     left: 0;
     right: 0;
-    bottom: calc(56px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(58px + env(safe-area-inset-bottom, 0px));
     width: 100% !important;
     z-index: 25;
     border-left: none;
@@ -2930,7 +3166,7 @@ html[data-text-scale="130"] .toast-container {
   }
 
   .inspector-dock[data-sheet="full"] {
-    height: calc(100dvh - 50px - 56px - env(safe-area-inset-bottom, 0px));
+    height: calc(100dvh - 52px - 58px - env(safe-area-inset-bottom, 0px));
     transform: translateY(0);
     pointer-events: auto;
   }
@@ -2942,8 +3178,8 @@ html[data-text-scale="130"] .toast-container {
   .mobile-sheet-header {
     flex-direction: column;
     align-items: center;
-    gap: 6px;
-    padding: 8px 12px 8px;
+    gap: 4px;
+    padding: 6px 10px;
     background: var(--panel-alt);
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
@@ -2958,15 +3194,15 @@ html[data-text-scale="130"] .toast-container {
   }
 
   .mobile-sheet-title {
-    font-size: 14.5px;
+    font-size: calc(17px * var(--fs-scale));
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    min-width: 0;
+    max-width: 100%;
   }
 
   .inspector-body {
-    padding: 10px;
+    padding: 8px;
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
   }
@@ -2982,7 +3218,7 @@ html[data-text-scale="130"] .toast-container {
 
   .mobile-bottom-nav {
     flex-shrink: 0;
-    height: calc(56px + env(safe-area-inset-bottom, 0px));
+    height: calc(58px + env(safe-area-inset-bottom, 0px));
     padding-bottom: env(safe-area-inset-bottom, 0px);
     background: var(--panel-alt);
     border-top: 1px solid var(--border);
@@ -2996,7 +3232,7 @@ html[data-text-scale="130"] .toast-container {
     border-top: 2px solid transparent;
     background: transparent;
     color: var(--muted);
-    font-size: 13.5px;
+    font-size: 15px;
     font-weight: 700;
     display: inline-flex;
     align-items: center;
@@ -3023,35 +3259,98 @@ html[data-text-scale="130"] .toast-container {
   }
 
   .btn,
+  .btn-sm,
+  .btn-icon,
   .quick-chip {
-    min-height: 42px;
-    min-width: 40px;
+    min-height: 44px;
+    min-width: 44px;
   }
 
   .btn-sm {
-    min-height: 40px;
     padding: 5px 10px;
   }
 
   .log-entry-actions .btn,
   .toast-actions .btn {
-    min-height: 36px;
     padding: 4px 10px;
   }
 
-  .btn-icon {
-    min-width: 40px;
-    min-height: 40px;
+  /* Bigger buttons are paid for with tighter rows, so the panels do not grow longer */
+  .inspector-body .panel-box {
+    padding: 8px;
+  }
+
+  .queue-item {
+    padding: 6px;
+  }
+
+  .queue-item-controls,
+  .queue-item-controls > .row-actions {
+    flex-wrap: nowrap;
+    gap: 3px !important;
+  }
+
+  .queue-item-controls .btn-icon {
+    min-width: 44px;
+    padding: 3px 0;
+    font-size: 15px;
+  }
+
+  .queue-quick {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 5px;
+  }
+
+  .queue-quick-pairs {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .queue-quick .btn {
+    min-width: 0;
+    padding: 4px;
+  }
+
+  .waypoint-row {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 6px;
   }
 
   .wp-row-controls {
-    flex-direction: column;
-    gap: 4px;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+
+  .cargo-presets {
+    flex-wrap: nowrap;
+  }
+
+  .cargo-presets > .muted {
+    display: none;
+  }
+
+  .cargo-presets .btn {
+    flex: 1 1 0;
+    padding: 4px;
+    white-space: normal;
+  }
+
+  .cargo-row,
+  .cargo-row > .row-actions {
+    flex-wrap: nowrap;
+  }
+
+  .cargo-row > .muted {
+    flex: 0 0 26%;
+  }
+
+  .cargo-row > .row-actions,
+  .cargo-row select {
+    flex: 1 1 0;
+    min-width: 0;
   }
 
   .modal-close {
-    min-width: 42px;
-    min-height: 42px;
     font-size: 16px;
   }
 
@@ -3077,14 +3376,21 @@ html[data-text-scale="130"] .toast-container {
   }
 
   input[type="range"] {
-    min-height: 34px;
+    min-height: 44px;
   }
 
+  /* 16px is also the size below which iOS zooms the page when a field gets focus */
   select,
   input[type="text"],
+  input[type="search"],
+  input[type="password"],
   input[type="number"] {
-    min-height: 38px;
-    font-size: max(15px, calc(13.5px * var(--fs-scale)));
+    min-height: 44px;
+    font-size: max(16px, calc(13.5px * var(--fs-scale)));
+  }
+
+  .input-sm {
+    font-size: max(16px, calc(12.5px * var(--fs-scale))) !important;
   }
 
   .mineral-row {
@@ -3146,20 +3452,20 @@ html[data-text-scale="130"] .toast-container {
     align-items: center;
     flex-wrap: wrap;
     gap: 6px;
-    font-size: 11.5px;
+    font-size: 13px;
   }
 
   .des-step-btn,
   .des-max-btn,
   .des-mirror-btn {
-    min-height: 30px !important;
-    min-width: 0 !important;
-    padding: 2px 6px !important;
-    font-size: 11px !important;
+    min-height: 44px !important;
+    min-width: 44px !important;
+    padding: 2px 8px !important;
+    font-size: 15px !important;
   }
 
   #btn-mob-save-design {
-    min-height: 32px !important;
+    min-height: 44px !important;
     padding: 4px 12px !important;
     flex-shrink: 0;
   }
@@ -3169,14 +3475,19 @@ html[data-text-scale="130"] .toast-container {
   }
 
   .des-slot-tile {
-    min-width: 46px;
-    padding: 3px 5px;
+    min-width: 58px;
+    min-height: 48px;
+    padding: 4px 6px;
+    font-size: 13px;
+  }
+
+  .des-tile-cnt {
+    font-size: 14px;
   }
 
   .vcr-log-filters .btn-sm {
-    min-height: 34px;
     padding: 4px 10px;
-    font-size: 12px;
+    font-size: 14px;
   }
 
   #vcr-canvas {
@@ -3203,16 +3514,13 @@ html[data-text-scale="130"] .toast-container {
   }
 
   .vcr-controls-row .btn-sm {
+    min-width: 44px;
     padding: 4px 6px;
-    font-size: 12px;
-    min-height: 36px;
-    min-width: 36px;
+    font-size: 14px;
   }
 
   .vcr-controls-row select.input-sm {
-    min-height: 36px;
     padding: 2px 5px;
-    font-size: 12px;
   }
 
   .vcr-side-col {
@@ -3229,7 +3537,7 @@ html[data-text-scale="130"] .toast-container {
 
   .vcr-roster-chip {
     flex-shrink: 0;
-    min-height: 34px;
+    min-height: 44px;
     padding: 4px 8px;
   }
 
@@ -3263,13 +3571,12 @@ html[data-text-scale="130"] .toast-container {
   .reports-tabs-strip .quick-chip {
     flex-shrink: 0;
     white-space: nowrap;
-    min-height: 36px;
     padding: 5px 10px;
   }
 
   .toast-container {
     top: auto !important;
-    bottom: calc(64px + env(safe-area-inset-bottom, 0px)) !important;
+    bottom: calc(118px + env(safe-area-inset-bottom, 0px)) !important;
     left: 10px !important;
     right: 10px !important;
   }
@@ -3278,8 +3585,14 @@ html[data-text-scale="130"] .toast-container {
   body.mobile-plot-active .toast-container,
   body.mobile-spectating .toast-container,
   body.mobile-replay-active .toast-container {
-    top: calc(50px + var(--map-toolbar-h, 88px) + 14px) !important;
+    top: 60px !important;
     bottom: auto !important;
+  }
+
+  body.mobile-plot-active .toast-container,
+  body.mobile-spectating .toast-container,
+  body.mobile-replay-active .toast-container {
+    top: calc(52px + var(--map-toolbar-h, 44px) + 14px) !important;
   }
 
   .toast {
@@ -3329,18 +3642,16 @@ html[data-text-scale="130"] .toast-container {
   .replay-bar .btn-icon {
     order: 1;
     flex-shrink: 0;
-    min-width: 32px;
-    min-height: 36px;
+    min-width: 44px;
     padding: 3px 5px;
-    font-size: 11.5px;
+    font-size: 13px;
   }
   .replay-scrubber {
     order: 10;
     flex: 1 1 calc(100% - 125px);
     min-width: 0;
     width: auto;
-    min-height: 30px;
-    margin-top: 2px;
+    min-height: 44px;
   }
   #replay-status {
     order: 11;
@@ -3360,44 +3671,32 @@ html[data-text-scale="130"] .toast-container {
   .hud-bar {
     padding: 5px 6px;
   }
-  #hud-branch-lbl {
-    display: none;
-  }
   #btn-games-modal {
     min-width: 48px;
     padding: 5px 6px;
   }
-  .btn-year-step {
-    min-width: 28px;
-  }
-  #btn-mobile-menu,
-  #btn-end-turn,
+  .hud-bar #btn-mobile-menu,
   #btn-spectator-scores,
   #btn-spectator-exit {
     padding: 5px 8px;
-    font-size: 12.5px;
-  }
-  .toast-container {
-    bottom: calc(118px + env(safe-area-inset-bottom, 0px)) !important;
   }
   .tech-fields-grid {
     grid-template-columns: 1fr;
   }
-  .map-zoom-group {
-    top: auto;
-    bottom: calc(56px + env(safe-area-inset-bottom, 0px) + var(--mob-bottom-stack-h, 0px) + 8px);
-    right: 8px;
-    flex-direction: row;
-  }
-  body.mobile-sheet-open .map-zoom-group {
-    bottom: calc(50dvh + 62px + env(safe-area-inset-bottom, 0px));
+}
+
+/* With the sheet up, what is left of the map is shown whole: no toolbar or zoom buttons over it */
+@media (max-width: 860px) and (min-height: 481px) {
+  body.mobile-sheet-open .map-toolbar {
+    display: none;
   }
 }
 
 /* Short phone landscape optimization: side-docked inspector + compact 2-col VCR */
-@media (max-width: 900px) and (max-height: 480px) and (orientation: landscape) {
+@media (max-width: 960px) and (max-height: 480px) and (orientation: landscape) {
   .hud-bar {
-    height: 44px;
+    height: 48px;
+    padding-block: 2px;
   }
 
   #hud-stat-planets,
@@ -3411,19 +3710,31 @@ html[data-text-scale="130"] .toast-container {
   }
 
   .mobile-bottom-nav {
-    height: calc(46px + env(safe-area-inset-bottom, 0px));
+    height: calc(48px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .hud-bar #btn-end-turn {
+    bottom: calc(2px + env(safe-area-inset-bottom, 0px));
+    height: 44px;
+  }
+
+  /* The map is short here: keep the toolbar to the left instead of right across it */
+  .map-toolbar {
+    right: auto;
+  }
+
+  #map-overlay-mode {
+    flex: 0 1 170px;
   }
 
   .map-zoom-group {
-    top: auto;
     bottom: calc(54px + env(safe-area-inset-bottom, 0px));
     left: 8px;
     right: auto;
-    flex-direction: row;
   }
 
   .mobile-plot-banner {
-    left: 162px;
+    left: 176px;
     bottom: 8px;
   }
 
@@ -3443,8 +3754,8 @@ html[data-text-scale="130"] .toast-container {
   }
 
   .inspector-dock {
-    top: 44px;
-    bottom: calc(46px + env(safe-area-inset-bottom, 0px));
+    top: 48px;
+    bottom: calc(48px + env(safe-area-inset-bottom, 0px));
     left: auto;
     right: 0;
     width: 48vw !important;
@@ -3483,11 +3794,6 @@ html[data-text-scale="130"] .toast-container {
     padding: 6px 12px;
   }
 
-  .modal-close {
-    min-width: 38px;
-    min-height: 38px;
-  }
-
   .modal-body {
     padding: 8px 12px;
     gap: 8px;
@@ -3503,27 +3809,26 @@ html[data-text-scale="130"] .toast-container {
     gap: 5px;
   }
 
-  .des-mobile-tabs .btn-sm {
-    min-height: 28px;
-    padding: 2px 6px;
-    font-size: 11px;
-  }
-
   .des-mobile-footer {
     padding: 4px 8px;
   }
 
+  /* No title bar: its height goes to the board and full-size playback controls */
+  #modal-vcr .modal-card {
+    position: relative;
+  }
+
   #modal-vcr .modal-header {
-    padding: 4px 10px;
+    position: absolute;
+    top: 4px;
+    right: 8px;
+    z-index: 2;
+    padding: 0;
+    border: none;
   }
 
   #modal-vcr .modal-header h2 {
-    font-size: 14px;
-  }
-
-  #modal-vcr .modal-close {
-    min-width: 30px;
-    min-height: 30px;
+    display: none;
   }
 
   #modal-vcr .modal-body {
@@ -3535,6 +3840,7 @@ html[data-text-scale="130"] .toast-container {
     flex-wrap: wrap;
     gap: 4px;
     padding-bottom: 2px;
+    padding-right: 52px;
   }
 
   .vcr-meta-strip {
@@ -3549,7 +3855,7 @@ html[data-text-scale="130"] .toast-container {
   }
 
   .vcr-layout {
-    grid-template-columns: 316px 1fr !important;
+    grid-template-columns: 366px 1fr !important;
     gap: 8px;
     align-items: start;
   }
@@ -3619,16 +3925,14 @@ html[data-text-scale="130"] .toast-container {
   }
 
   #modal-vcr .btn-sm {
-    min-height: 26px;
-    min-width: 0;
     padding: 2px 4px;
-    font-size: 10.5px;
+    font-size: 13px;
   }
 
-  #modal-vcr select.input-sm {
-    min-height: 26px;
-    padding: 2px 4px !important;
-    font-size: 11px;
+  #modal-vcr .vcr-controls-row .btn-sm,
+  #modal-vcr .vcr-controls-row select {
+    flex: 1 1 44px;
+    padding: 2px !important;
   }
 
   .toast-container,
@@ -3850,7 +4154,7 @@ html[data-text-scale="130"] .toast-container {
   margin-bottom: 8px;
 }
 
-@media (max-width: 860px) {
+@media (max-width: 860px), (max-width: 960px) and (max-height: 480px) {
   .rw-card-grid,
   .rw-econ-grid,
   .rw-tech-grid,
@@ -4082,7 +4386,7 @@ html[data-text-scale="130"] .toast-container {
   flex: 1 1 auto;
 }
 
-@media (max-width: 860px) {
+@media (max-width: 860px), (max-width: 960px) and (max-height: 480px) {
   #btn-account {
     max-width: 112px;
   }
@@ -4399,7 +4703,7 @@ html[data-text-scale="130"] .toast-container {
   flex-wrap: wrap;
 }
 
-@media (max-width: 860px) {
+@media (max-width: 860px), (max-width: 960px) and (max-height: 480px) {
   .spectator-hud {
     display: none;
   }
@@ -4417,7 +4721,7 @@ html[data-text-scale="130"] .toast-container {
   }
   #btn-spectator-scores,
   #btn-spectator-exit {
-    min-height: 36px;
+    min-height: 44px;
     padding: 5px 8px;
     font-size: 12.5px;
   }
@@ -4754,7 +5058,7 @@ html[data-text-scale="130"] .toast-container {
   margin-bottom: 6px;
 }
 
-@media (max-width: 860px) {
+@media (max-width: 860px), (max-width: 960px) and (max-height: 480px) {
   .arena-top-bar .games-modal-tabs {
     width: 100%;
   }
