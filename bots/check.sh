@@ -5,7 +5,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 bot="${1:?usage: check.sh <bot> [pairs]}"
 pairs="${2:-8}"
 case "$bot" in
-  warcaster) prt=Wm ;; verdant) prt=Ca ;; magpie) prt=Ss ;;
+  warcaster) prt=Wm ;; verdant) prt=Ca ;; magpie|wraith) prt=Ss ;;
   gatecrasher) prt=It ;; locust) prt=He ;; tripwire) prt=Sd ;;
   *) echo "unknown bot '$bot'" >&2; exit 1 ;;
 esac

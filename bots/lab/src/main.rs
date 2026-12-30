@@ -9,14 +9,16 @@ use arena_core::{
 };
 use bot_kit::{PlanFn, Turn};
 use sim_core::galaxy::UniverseSize;
-use sim_core::rules::compute_empire_turn_stats;
-use sim_core::state::{AiDifficulty, EmpireId, EmpireOrders, EmpireTurnStats, Prt};
+use sim_core::rules::{compute_design_stats_for_race, compute_empire_turn_stats};
+use sim_core::state::{
+    AiDifficulty, EmpireId, EmpireOrders, EmpireTurnStats, Prt, ShipDesign, UniverseState,
+};
 use sim_core::turn::resolve_turn;
-use sim_core::visibility::build_player_view;
-use std::collections::BTreeMap;
+use sim_core::visibility::{build_player_view, visible_fleet_ids_for_empire};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 mod legacy;
@@ -26,6 +28,8 @@ const TUNING_SEEDS: u64 = 1_000_000;
 const FINAL_SEEDS: u64 = 9_000_000;
 const MAX_TURNS: u32 = 500;
 const CHECKPOINTS: [u32; 4] = [30, 60, 100, 150];
+/// Set by `--eyes`. It costs time, so it is off by default.
+static WATCH: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy)]
 struct Bot {
@@ -41,7 +45,7 @@ enum Brain {
     Frozen(&'static Frozen),
 }
 
-const BOTS: [Bot; 6] = [
+const BOTS: [Bot; 7] = [
     Bot {
         name: "warcaster",
         prt: Prt::Wm,
@@ -71,6 +75,11 @@ const BOTS: [Bot; 6] = [
         name: "tripwire",
         prt: Prt::Sd,
         brain: Brain::Native(tripwire::plan),
+    },
+    Bot {
+        name: "wraith",
+        prt: Prt::Ss,
+        brain: Brain::Native(wraith::plan),
     },
 ];
 
@@ -234,6 +243,38 @@ fn print_tally() {
     }
 }
 
+/// Our armed ships in deep space, by bot: ship-years the opponent saw, and all ship-years.
+static EYES: Mutex<BTreeMap<&'static str, (u64, u64)>> = Mutex::new(BTreeMap::new());
+
+fn count_seen(name: &'static str, u: &UniverseState, me: EmpireId, them: EmpireId) {
+    let visible = visible_fleet_ids_for_empire(u, them);
+    let emp = &u.empires[&me];
+    let armed = |d: &&ShipDesign| compute_design_stats_for_race(d, &emp.tech, &emp.race).is_armed();
+    let armed: BTreeSet<_> = emp.designs.iter().filter(armed).map(|d| d.id).collect();
+    let mut count = (0, 0);
+    for f in u.fleets.values().filter(|f| f.owner == me) {
+        // An orbited planet always sees the fleet, so only deep space says anything about cloaks.
+        if u.planets.iter().any(|p| (p.x - f.x).hypot(p.y - f.y) < 0.5) {
+            continue;
+        }
+        let ours = f.ships.iter().filter(|(d, _)| armed.contains(d));
+        let ships: u64 = ours.map(|(_, n)| u64::from(*n)).sum();
+        count.0 += if visible.contains(&f.id) { ships } else { 0 };
+        count.1 += ships;
+    }
+    let mut eyes = EYES.lock().unwrap();
+    let total = eyes.entry(name).or_default();
+    total.0 += count.0;
+    total.1 += count.1;
+}
+
+fn print_eyes() {
+    for (name, (seen, all)) in EYES.lock().unwrap().iter() {
+        let pct = 100.0 * *seen as f64 / (*all).max(1) as f64;
+        println!("EYES {name}: the opponent saw {pct:.0}% of its warships in deep space");
+    }
+}
+
 fn play(bot: Bot, p: &Pairing, seat: usize) -> Game {
     let me: EmpireId = if seat == 0 { 1 } else { 2 };
     let them: EmpireId = 3 - me;
@@ -309,6 +350,9 @@ fn play(bot: Bot, p: &Pairing, seat: usize) -> Game {
             all.insert(them, orders);
         }
         resolve_turn(&mut u, &all);
+        if WATCH.load(Ordering::Relaxed) {
+            count_seen(bot.name, &u, me, them);
+        }
         curve.push(ArenaScorePoint {
             year: u.year,
             stats: compute_empire_turn_stats(&u),
@@ -558,11 +602,12 @@ fn find_bot(name: &str) -> Result<Bot, String> {
 
 const USAGE: &str = "Usage:
   lab score <bot> [--suite platinum|gold|all] [--reps N]   bot and plain Expert on the same maps
-  lab duel <bot> <bot> [--reps N]                          small and medium map per rep
+  lab duel <bot> <bot> [--reps N] [--against <bot>]        small and medium map per rep; --against
+                                                           plays another bot on the same maps
   lab league [--reps N]                                    every bot against every other
 A <bot> can also be a house Expert of any race: expert:wm for today's, or a frozen one from
 legacy/manifest.json, such as expert-2026-12:wm.
-Options: --final (seeds kept for the final check), --threads N, --no-expert";
+Options: --final (seeds kept for the final check), --threads N, --no-expert,\n--eyes (how much of its war fleet the opponent sees)";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -578,6 +623,7 @@ fn main() {
     };
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     let threads = num("--threads", cores);
+    WATCH.store(has("--eyes"), Ordering::Relaxed);
     let base = if has("--final") {
         FINAL_SEEDS
     } else {
@@ -610,7 +656,12 @@ fn main() {
         Some("duel") => {
             let (a, b) = (bot(1), bot(2));
             let pairings = bot_pairings(&[b], num("--reps", 10) as u64, base);
-            report(&[a.name], &pairings, &play_all(&[a], &pairings, threads));
+            let mut who = vec![a];
+            if let Some(name) = flag("--against") {
+                who.push(find_bot(name).expect("--against <bot>"));
+            }
+            let names: Vec<&str> = who.iter().map(|b| b.name).collect();
+            report(&names, &pairings, &play_all(&who, &pairings, threads));
         }
         Some("league") => {
             let reps = num("--reps", 4) as u64;
@@ -659,5 +710,6 @@ fn main() {
         }
     }
     print_tally();
+    print_eyes();
     eprintln!("({:.0}s)", start.elapsed().as_secs_f64());
 }

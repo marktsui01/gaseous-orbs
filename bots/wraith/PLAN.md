@@ -1,6 +1,6 @@
 # Wraith: plan for a Super-Stealth bot
 
-Status: planned, not built. The numbers come from a throwaway prototype, on tuning seeds.
+Status: step 1 is done. The numbers below come from a throwaway prototype, on tuning seeds.
 
 **Idea:** the enemy never sees it coming. Wraith keeps its own shipyards fed, robs the enemy's stockpiles
 with cloaked freighters, and lands troops from cloaked ships that carry their own guns. Later, a cloaked
@@ -106,7 +106,10 @@ WASM sandbox.
 **Heist**
 
 - **Fleet:** one Rogue with a Robber Baron, two Ultra-Stealth Cloaks and cargo pods, plus four Large
-  Freighters with two Transport Cloaks each. It holds over 5,000 kT at about 93% cloak. Start with one fleet.
+  Freighters with two Ultra-Stealth Cloaks each. It holds over 5,000 kT at 98% cloak. Start with one fleet.
+- **Do not save money on cloaks.** Transport Cloaks reach only 93%, so a 500 ly scanner sees the fleet at
+  35 ly instead of 10. Ultra-Stealth needs no tech beyond the Robber Baron's and costs about 44 more
+  resources a freighter.
 - **No guns anywhere in it,** or bases open fire.
 - **Target:** the most Ironium and Germanium per year of travel, on a world with no armed ship seen in orbit.
   Never send two fleets to one world. After a loss, avoid that world for 25 years.

@@ -1,0 +1,11 @@
+[package]
+name = "wraith"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+bot_kit = { workspace = true }
+magpie = { path = "../magpie" }
+serde = { workspace = true }
