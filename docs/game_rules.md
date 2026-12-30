@@ -116,6 +116,11 @@ score = res_pts + planet_pts + tech_pts + ship_pts
 - **Planetary Defenses & Ground Invasion:**
   - Defense coverage `cov = clamp(1 - (1 - step)^min(defenses, 100), 0, 0.98)` where `step` scales with Energy tech (`0.0099` at E<5 or `Wm`, `0.0199` at E5, `0.0239` at E10, `0.0299` at E16, `0.0379` at E23).
   - Ground combat: `atk_power = troops * 1.1 * (1.65 if Wm else 1.0)` vs `def_power = defenders * (1 + 1.5 * cov) * (2.0 if Is else 1.0)`. `Ar` cannot ground-invade (`ArSurfaceTroopsPerished`), and `Ar` orbital colonies cannot be ground-invaded or bombed (destroy their Starbase instead).
+- **Cloaking & Detection (`visibility.rs`):**
+  - A fleet's cloak is the mass-weighted average of its ships' cloak points (cargo counts as uncloaked mass, except for `Ss`). Scanners see it at `range * (1 - cloak)`. Mineral packets are never cloaked.
+  - `TransportCloak` does nothing on a design that mounts weapons.
+  - A fleet scans with its best scanning design, and detects with the design that mounts the most Tachyon Detectors (`n`). Extra ships of a kind add nothing. Detectors multiply enemy cloak by `max(0.95^sqrt(n), 0.81)`.
+  - An `Sd` minefield sees each fleet inside it (not in orbit) with a yearly chance of `100% - cloak`.
 - **Minefields (`radius = sqrt(mines)`):**
 
   | Mine Type | Safe Warp | Hit Chance / ly / warp over | Damage / ship (Normal / Ramscoop) | Min Fleet Damage (Normal / Ramscoop) |

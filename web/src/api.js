@@ -1632,20 +1632,17 @@ export function fleetScannerCombinedRanges(gameState, fleet) {
   const emp = gameState?.view?.empire;
   const isNas = Array.isArray(emp?.race?.lrts) && emp.race.lrts.includes("Nas");
   const statsMap = gameState?.design_stats || {};
-  let norm4 = 0;
-  let pen4 = 0;
+  let normal = 0;
+  let pen = 0;
+  // A fleet scans as well as its best scanning design. More ships of a kind add nothing.
   for (const [did, count] of Object.entries(fleet?.ships || {})) {
     if (count > 0 && statsMap[did]) {
       const st = statsMap[did];
-      const fNorm = isNas ? (st.scanner_range || 0) * 2 : (st.scanner_range || 0);
-      if (fNorm > 0) norm4 += Math.pow(fNorm, 4) * count;
-      if (st.pen_scanner_range > 0) pen4 += Math.pow(st.pen_scanner_range, 4) * count;
+      normal = Math.max(normal, (st.scanner_range || 0) * (isNas ? 2 : 1));
+      pen = Math.max(pen, st.pen_scanner_range || 0);
     }
   }
-  return {
-    normal: norm4 > 0 ? Math.pow(norm4, 0.25) : 0,
-    pen: pen4 > 0 ? Math.pow(pen4, 0.25) : 0,
-  };
+  return { normal, pen };
 }
 
 export function defenseCoveragePct(defenses, race = null, tech = null) {
@@ -1806,8 +1803,8 @@ export function componentStatsSummary(comp) {
   if (k.Jammer) return `Jam -${Math.round(k.Jammer.jammer_pct * 100)}%`;
   if (k.Thruster) return `Battle Spd +${(k.Thruster.speed_quarters_bonus * 0.25).toFixed(2)}`;
   if (k.Scanner) return `Scan ${k.Scanner.normal_range ?? 0} / Pen ${k.Scanner.pen_range ?? 0} ly`;
-  if (k.Cloak) return `Cloak +${k.Cloak.cloak_pts ?? 0} pts`;
-  if (k === "TachyonDetector") return "Anti-Cloak Detector (-5% opp cloak/unit)";
+  if (k.Cloak) return `Cloak +${k.Cloak.cloak_pts ?? 0} pts${k.Cloak.unarmed_only ? " (unarmed ships only)" : ""}`;
+  if (k === "TachyonDetector") return "Anti-Cloak Detector (enemy cloaks -5%, up to -19% with more on one ship)";
   if (k.MineLayer) return `${k.MineLayer.mine_type} Mines ${k.MineLayer.mines_per_year ?? 0}/yr`;
   if (k.FuelTank) return `Fuel +${k.FuelTank.capacity} mg`;
   if (k.FuelGenerator) {

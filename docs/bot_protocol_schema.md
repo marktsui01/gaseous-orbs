@@ -147,7 +147,7 @@ See [examples/bot_turn_response.json](examples/bot_turn_response.json) for a sin
 | `"UnloadAll"` | Unload all minerals (and colonists onto own planet or hostile ground invasion in Step 5). |
 | `"Route"` | Chain automatically to the orbited planet's `route_target`. |
 | `"RemoteMine"` | Stationary remote mining in Step 4b (requires Robo-Miner components; unowned worlds, or own worlds for `Ar`). |
-| `"StealCargo"` | **`Ss` only:** steal minerals from an enemy planet in orbit (requires `PickPocketScanner` or `RobberBaronScanner`). |
+| `"StealCargo"` | **`Ss` only:** steal minerals from enemy fleets at the same spot, in orbit or deep space (set `target_fleet_id` to chase one; needs `PickPocketScanner` or `RobberBaronScanner`), and from the enemy planet it orbits (`RobberBaronScanner` only). Fills the hold with Ironium first, then Boranium, then Germanium. Then moves on to the next waypoint, if there is one. |
 | `"Wormhole"` | Jump through a wormhole endpoint at this waypoint (when `enable_wormholes` is true). |
 | `{"LayMines": {"pct": 100}}` | Lay mines (`pct` clamped `1..=100`; stationary for most PRTs, moving allowed for `Sd`). |
 | `{"LoadMinerals": {"ironium": 100, "boranium": 50, "germanium": 25}}` | Load up to specified kT of minerals from orbited own/unowned planet or co-located salvage. |

@@ -19,5 +19,6 @@ magpie = { path = "../magpie" }
 gatecrasher = { path = "../gatecrasher" }
 locust = { path = "../locust" }
 tripwire = { path = "../tripwire" }
+wraith = { path = "../wraith" }
 # Same version as arena_worker, whose sandbox takes its modules.
 wasmtime = { version = "52", default-features = false }

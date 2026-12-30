@@ -3,7 +3,7 @@ import { api, escHtml, formatGravTick, formatRadTick, formatTempTick } from "./a
 export const PRT_META = [
   { id: "Joat", name: "Jack of All Trades", desc: "All Tech 3 start, +20% max pop, intrinsic Scout/Frigate/DD scanners." },
   { id: "He", name: "Hyper-Expansionist", desc: "2x pop growth, 0.5x max pop, Mini-Colony & Meta Morph, no Stargates." },
-  { id: "Ss", name: "Super-Stealth", desc: "75% free cloak & safe-packet cloak, cargo-free cloak, 50% empire spying." },
+  { id: "Ss", name: "Super-Stealth", desc: "75% free cloak on ships & starbases, cargo-free cloak, 50% empire spying." },
   { id: "Wm", name: "War Monger", desc: "-25% weapon cost, +0.5 battle speed, 1.65x ground atk, no mines, SDI lock." },
   { id: "Ca", name: "Claim Adjuster", desc: "Instant free auto-terraforming, Bio 6 start, Orbital Adjuster." },
   { id: "Is", name: "Inner Strength", desc: "2x ground def, -40% def cost, +25% weapon cost, 50% freighter growth." },

@@ -161,6 +161,7 @@ export function mountBattleViewer(host, options) {
       .join("");
     state.scene.onFreeChange = (on) => $("btn-camera").classList.toggle("hidden", !on);
     bindControls();
+    viewer.classList.toggle("lean", quality === "low");
     setView(VIEWS.includes(options.view) ? options.view : "balanced");
     await loadBattle(clamp(options.index || 0, 0, state.battles.length - 1));
     if (!closed) requestAnimationFrame(frame);
@@ -322,6 +323,7 @@ export function mountBattleViewer(host, options) {
   /** 0 at normal speed, 1 in full slow motion. */
   const slowness = () => (reducedMotion ? 0 : (1 - rateAt(state.tl, state.t)) / 0.72);
 
+  let frames = 0;
   function draw() {
     const { tl, scene, t } = state;
     if (!tl) return;
@@ -333,9 +335,11 @@ export function mountBattleViewer(host, options) {
     drawLabels(slow);
     drawChips();
     drawCaption();
-    drawGraph();
+    // Slow devices redraw the map and graph only a few times a second while playing.
+    const panels = !viewer.classList.contains("lean") || !state.playing || ++frames % 6 === 0;
+    if (panels) drawGraph();
     const ctx = { $, tl, scene, t, colorOf, empireName, comps: state.comps, selected: state.selected };
-    if (state.map && state.scene.view !== "cinematic") drawMap(ctx);
+    if (panels && state.map && state.scene.view !== "cinematic") drawMap(ctx);
     drawDetails(ctx);
     drawLog($, state.log, t, state.seen);
     const rd = [...tl.rounds].reverse().find((r) => r.t <= t);

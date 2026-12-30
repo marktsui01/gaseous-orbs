@@ -1,12 +1,13 @@
 # Arena bots
 
-Six WASM arena bots, each with its own way of playing. `RESULTS.md` has their scores and known weak
-spots. `PROPOSALS.md` has the original plan and the bar they were measured against.
+Seven WASM arena bots, each with its own way of playing. `RESULTS.md` has their scores and known weak
+spots. `PROPOSALS.md` has the original plan for the first six and the bar they were measured against.
+`wraith/PLAN.md` has the plan for the seventh, and what each part of it gained.
 
 | Folder | What it is |
 | :--- | :--- |
-| `warcaster`, `verdant`, `magpie`, `gatecrasher`, `locust`, `tripwire` | The bots. All the logic is in `src/lib.rs` (`plan`) and its modules. |
-| `kit` | Shared code: the turn loop, saved memory, plain Expert orders, enemy sightings, knobs. |
+| `warcaster`, `verdant`, `magpie`, `gatecrasher`, `locust`, `tripwire`, `wraith` | The bots. All the logic is in `src/lib.rs` (`plan`) and its modules. |
+| `kit` | Shared code: the turn loop, saved memory, plain Expert orders, enemy sightings, battle forecasts, knobs. |
 | `house_expert`, `legacy` | The house Expert as a bot for any race, and the list of frozen versions of it. |
 | `lab` | Plays bots natively, many games at once, and compares them with plain Expert. |
 
@@ -25,7 +26,9 @@ Platinum is 8 map pairs; 3 reps take about 30 seconds on 4 cores.
 
 - `--suite gold` or `--suite all` changes the opponents.
 - `--final` uses seeds that are kept for the last check. Do not tune against them.
-- `duel <bot> <bot>` and `league` play the bots against each other.
+- `duel <bot> <bot>` and `league` play the bots against each other. Add `--against <bot>` to a duel to
+  compare two bots with the same opponent on the same maps.
+- `--eyes` prints the share of a bot's warships in deep space that the opponent saw.
 - `KNOB_NAME=0.7 cargo run ...` overrides a `bot_kit::knob("NAME", ...)` without a rebuild.
 
 Only one lab run happens at a time on a machine. Others wait their turn.

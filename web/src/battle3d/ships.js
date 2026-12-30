@@ -118,10 +118,13 @@ export function makeHullMaterial() {
         diffuseColor.rgb *= (1.0 + ((tone - 0.5) * 0.3 + (grain - 0.5) * 0.1 - (grime - 0.5) * 0.22) * plated) * (1.0 - 0.45 * groove);
         // Battle damage: scorching that spreads with lost armour, embers at its edge.
         float dmg = max(vState.y, vState.x >= 0.0 ? 1.0 : 0.0);
-        float burn = n3(vLocal * 4.6 + vState.w * 31.0) * 0.65 + n3(vLocal * 14.0 + vState.w * 17.0) * 0.35;
-        float reach = 0.16 + dmg * (vState.x >= 0.0 ? 0.52 : 0.3);
-        float scorch = smoothstep(burn - 0.02, burn + 0.2, reach) * smoothstep(0.0, 0.15, dmg);
-        float ember = smoothstep(0.016, 0.0, abs(burn - reach + 0.02)) * smoothstep(0.1, 0.5, dmg) * smoothstep(0.35, 0.7, n3(vLocal * 6.0 + 9.0));
+        float burn = 1.0, scorch = 0.0, ember = 0.0;
+        if (dmg > 0.0) {
+          burn = n3(vLocal * 4.6 + vState.w * 31.0) * 0.65 + n3(vLocal * 14.0 + vState.w * 17.0) * 0.35;
+          float reach = 0.16 + dmg * (vState.x >= 0.0 ? 0.52 : 0.3);
+          scorch = smoothstep(burn - 0.02, burn + 0.2, reach) * smoothstep(0.0, 0.15, dmg);
+          if (dmg > 0.1) ember = smoothstep(0.016, 0.0, abs(burn - reach + 0.02)) * smoothstep(0.1, 0.5, dmg) * smoothstep(0.35, 0.7, n3(vLocal * 6.0 + 9.0));
+        }
         diffuseColor.rgb *= mix(1.0, 0.22, scorch);
         if (vState.x > 2.0) {
           float gone = (vState.x - 2.0) / 4.5;
@@ -139,7 +142,8 @@ export function makeHullMaterial() {
         // Clusters of portholes along the flanks.
         vec2 wc = puv * vec2(44.0, 68.0);
         vec2 wf = fract(wc) - 0.5;
-        float lit = smoothstep(0.3, 0.1, abs(wf.x)) * smoothstep(0.24, 0.08, abs(wf.y)) * step(0.6, n2(puv * 4.5)) * step(0.8, h2(floor(wc)));
+        float lit = smoothstep(0.3, 0.1, abs(wf.x)) * smoothstep(0.24, 0.08, abs(wf.y));
+        if (lit > 0.0) lit *= step(0.6, n2(puv * 4.5)) * step(0.8, h2(floor(wc)));
         lit *= (1.0 - smoothstep(0.38, 0.62, an.y)) * plated * smoothstep(0.03, 0.006, px);
         totalEmissiveRadiance += vec3(1.0, 0.82, 0.5) * lit * 1.6 * power * (1.0 - scorch);
         totalEmissiveRadiance += vec3(1.0, 0.33, 0.06) * ember * (vState.x >= 0.0 ? 3.5 * exp(-vState.x * 0.45) : 1.3);

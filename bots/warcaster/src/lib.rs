@@ -2,11 +2,10 @@
 //! the real combat code to design warships and to call off attacks that would be bad trades.
 
 mod designs;
-mod fleets;
-mod forecast;
 
+use bot_kit::forecast::Forecaster;
 use bot_kit::sim_core::state::EmpireOrders;
-use bot_kit::{rhythm, Turn};
+use bot_kit::{caution, rhythm, Turn};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -21,9 +20,9 @@ struct Memory {
 pub fn plan(turn: &Turn, state: Option<&str>) -> (EmpireOrders, Option<String>) {
     let mut memory: Memory = bot_kit::load(state);
     let mut orders = bot_kit::expert_orders(turn);
-    let forecaster = forecast::Forecaster::new(&turn.view.empire, FORECAST_BUDGET);
+    let forecaster = Forecaster::new(&turn.view.empire, FORECAST_BUDGET);
     designs::improve(&turn.view, &mut orders, &mut memory.workshop, &forecaster);
-    fleets::review(&turn.view, &mut orders, &forecaster);
+    caution::review(&turn.view, &mut orders, &forecaster);
     let orders = rhythm::pace(turn, orders, &BTreeMap::new());
     (orders, bot_kit::save(&memory))
 }

@@ -1,5 +1,51 @@
 # Results
 
+**Wraith** (`Ss`), the seventh bot, is the strongest: it wins most of its games against each of the others.
+Its results come first. The rest of this file is about the first six.
+
+## Wraith
+
+All at a human pace, on held-out seeds, with no faults. "Magpie" played the same maps.
+
+| Opponent | Pairs | Magpie | First version | Wraith now |
+| :--- | ---: | ---: | ---: | ---: |
+| Verdant | 48 | 27.1% | 91.1% | 95.8% ± 2.0 |
+| Gatecrasher | 48 | 25.0% | 63.5% | 69.8% ± 4.6 |
+| Platinum house AIs | 48 | 83.9% | 97.9% | 96.4% ± 2.1 |
+| Magpie | 24 | | 83.3% | 84.4% ± 4.7 |
+| Tripwire | 24 | | 66.7% | 68.8% ± 8.4 |
+| Locust | 24 | | 97.9% | 94.8% ± 3.0 |
+| Warcaster | 24 | | 100.0% | 100.0% |
+
+The first version had three convoys and did not hide its attacks. No single change between the two versions
+is clearly outside the error. Tuning never used these seeds, but both versions were checked on them.
+
+How often the enemy could see a fleet the year before it reached one of their worlds, over 36 pairs against
+Verdant, Gatecrasher and Tripwire:
+
+| Fleet | First version | Wraith now |
+| :--- | ---: | ---: |
+| War fleet | 66% | 19% |
+| Colony raiders | 25% | 8% |
+| Mineral convoys | 10% | 14% |
+
+A fleet moving on from one enemy world to the next is always seen, and is left out. That is about a quarter
+of the war fleet's attacks. Counting them, 39% are seen, down from 75%.
+
+- **Mineral raids:** thefts bring in about 142,000 kT a game in those matches, up from 89,000.
+- **Weakest house AI:** `Ar`, at 71% over 6 pairs. The first version scored 92% there, on too few pairs to
+  call it a drop.
+- **In the real sandbox:** 16 of 16 games won, no faults, peak fuel 16.8%, WASM file 1.9 MB.
+- **Pace:** 25.8 actions a year on average, median 15, never over 90.
+- **What it does:** armed, cloaked raiders take colonies, which is worth the most (37 ± 6 points when switched
+  off in the first version). Barges keep the five busiest shipyards supplied. Cloaked convoys steal
+  minerals. The war fleet is cloaked, attacks out of the dark, and skips fights that the battle forecast
+  says it would lose. `wraith/PLAN.md` has what each part gained and what failed.
+- **Newer rules:** these games use the corrected cloaking and stealing rules. The six-bot tables below are
+  older and were not rerun.
+
+## The first six
+
 All six bots beat plain Expert for their race by the required 10 points. Only **Verdant** and
 **Tripwire** also win at least a quarter of their pairs against every other bot, which was the last
 check in `PROPOSALS.md`.
