@@ -2880,21 +2880,35 @@ function renderSpectatorEmpChipBar(gs, focusEid, includeAll = false) {
   return `<div class="quick-list">${allBtn}${chips}</div>`;
 }
 
+const spectatorListTest = (empFilter, query) => {
+  const q = String(query || "").trim().toLowerCase();
+  return (it) => (empFilter === "all" || it.owner === Number(empFilter)) && it.name.toLowerCase().includes(q);
+};
+
+const shipCount = (fleet) => Object.values(fleet.ships || {}).reduce((sum, n) => sum + Number(n || 0), 0);
+
+/** Every empire's colonies as a spectator lists them, largest first. */
+export function spectatorColonies(gs, empFilter = "all", query = "") {
+  return (gs.omniscient?.planets || [])
+    .filter((p) => p.owner != null)
+    .filter(spectatorListTest(empFilter, query))
+    .sort((a, b) => (b.population || 0) - (a.population || 0) || a.id - b.id);
+}
+
+/** Every empire's fleets as a spectator lists them, most ships first. */
+export function spectatorFleets(gs, empFilter = "all", query = "") {
+  return (gs.omniscient?.fleets || [])
+    .filter(spectatorListTest(empFilter, query))
+    .sort((a, b) => shipCount(b) - shipCount(a) || a.id - b.id);
+}
+
 function renderOmniscientPlanetTab(container, ctx, selection) {
   const { gameState } = ctx;
   const omni = gameState.omniscient || {};
   const allPlanets = omni.planets || [];
   const colonized = allPlanets.filter((p) => p.owner != null);
   const empFilter = ctx.spectatorListFilter ?? "all";
-  const query = String(ctx.planetSearchQuery || "").trim().toLowerCase();
-
-  const filtered = colonized
-    .filter((p) => {
-      if (empFilter !== "all" && p.owner !== Number(empFilter)) return false;
-      if (query && !p.name.toLowerCase().includes(query)) return false;
-      return true;
-    })
-    .sort((a, b) => (b.population || 0) - (a.population || 0) || a.id - b.id);
+  const filtered = spectatorColonies(gameState, empFilter, ctx.planetSearchQuery);
 
   const planetChips = filtered
     .map((p) => {
@@ -2906,7 +2920,7 @@ function renderOmniscientPlanetTab(container, ctx, selection) {
     })
     .join("");
 
-  let html = `
+  let html = ctx.hidePicker ? "" : `
     <div class="panel-box">
       <div class="row-between" style="gap:6px;flex-wrap:wrap;margin-bottom:6px;">
         <span class="lbl">Colonies (${filtered.length}/${colonized.length})</span>
@@ -2986,7 +3000,7 @@ function renderOmniscientPlanetTab(container, ctx, selection) {
   html += `
     <div class="panel-box">
       <div class="row-between" style="gap:8px;flex-wrap:wrap;">
-        <h3 style="margin:0;">${escHtml(planet.name)}</h3>
+        <h3 class="sheet-repeats" style="margin:0;">${escHtml(planet.name)}</h3>
         <span class="mono muted">(${Math.round(planet.x)}, ${Math.round(planet.y)})</span>
       </div>
       <div style="margin:6px 0 8px;">
@@ -3034,7 +3048,7 @@ function wireOmniscientPlanetEvents(container, ctx) {
     })
   );
   container.querySelector("#planet-quick-search")?.addEventListener("input", (e) => {
-    ctx.onPlanetSearch?.(e.target.value);
+    ctx.onSetPlanetSearch?.(e.target.value);
   });
   container.querySelectorAll("[data-pick-planet]").forEach((btn) =>
     btn.addEventListener("click", () => ctx.onSelectPlanet(Number(btn.dataset.pickPlanet)))
@@ -3051,19 +3065,7 @@ function renderOmniscientFleetTab(container, ctx, scannedFleet) {
   const omni = gameState.omniscient || {};
   const allFleets = omni.fleets || [];
   const empFilter = ctx.spectatorListFilter ?? "all";
-  const query = String(ctx.fleetSearchQuery || "").trim().toLowerCase();
-
-  const filtered = allFleets
-    .filter((f) => {
-      if (empFilter !== "all" && f.owner !== Number(empFilter)) return false;
-      if (query && !f.name.toLowerCase().includes(query)) return false;
-      return true;
-    })
-    .sort((a, b) => {
-      const sa = Object.values(a.ships || {}).reduce((x, y) => x + Number(y || 0), 0);
-      const sb = Object.values(b.ships || {}).reduce((x, y) => x + Number(y || 0), 0);
-      return sb - sa || a.id - b.id;
-    });
+  const filtered = spectatorFleets(gameState, empFilter, ctx.fleetSearchQuery);
 
   const fleetChips = filtered
     .slice(0, 60)
@@ -3072,14 +3074,14 @@ function renderOmniscientFleetTab(container, ctx, scannedFleet) {
         scannedFleet?.id ?? (selection.type === "fleet" ? selection.id : null);
       const act = activeId === f.id ? "active" : "";
       const col = empireColor(f.owner);
-      const cnt = Object.values(f.ships || {}).reduce((x, y) => x + Number(y || 0), 0);
+      const cnt = shipCount(f);
       return `<button type="button" class="quick-chip ${act}" data-pick-fleet="${f.id}">
         <span class="victory-emp-dot" style="background:${col};display:inline-block;margin-right:4px;"></span>${escHtml(f.name)} (${cnt})
       </button>`;
     })
     .join("");
 
-  let html = `
+  let html = ctx.hidePicker ? "" : `
     <div class="panel-box">
       <div class="row-between" style="gap:6px;flex-wrap:wrap;margin-bottom:6px;">
         <span class="lbl">Fleets (${filtered.length}/${allFleets.length})</span>
@@ -3185,7 +3187,7 @@ function wireOmniscientFleetEvents(container, ctx) {
     })
   );
   container.querySelector("#fleet-quick-search")?.addEventListener("input", (e) => {
-    ctx.onFleetSearch?.(e.target.value);
+    ctx.onSetFleetSearch?.(e.target.value);
   });
   container.querySelectorAll("[data-pick-fleet]").forEach((btn) =>
     btn.addEventListener("click", () => ctx.onSelectFleet(Number(btn.dataset.pickFleet)))
