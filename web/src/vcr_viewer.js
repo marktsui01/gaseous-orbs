@@ -1,4 +1,4 @@
-import { componentStatsSummary, escHtml } from "./api.js";
+import { componentStatsSummary, escHtml, isPhoneLayout } from "./api.js";
 import { openBattle3d } from "./battle3d/launch.js";
 import { CANVAS_THEMES, empireColor, getActiveTheme } from "./starmap.js";
 
@@ -1017,7 +1017,10 @@ export class VcrViewerController {
     const rectW = Math.round(canvas.getBoundingClientRect().width || 0);
     const cssSize = rectW >= 150 ? rectW : 452;
     const isMini = cssSize < 240;
-    const compactBoard = cssSize < 340;
+    // A phone's board is small but gets the lettering of a big one, a little larger still
+    const phone = isPhoneLayout();
+    const compactBoard = cssSize < 340 && !phone;
+    const px = phone ? 1.1 : 1;
     const targetW = Math.round(cssSize * dpr);
     const targetH = Math.round(cssSize * dpr);
     if (canvas.width !== targetW || canvas.height !== targetH) {
@@ -1059,7 +1062,7 @@ export class VcrViewerController {
     }
 
     ctx.fillStyle = tc.labelOther;
-    ctx.font = isMini ? "8px monospace" : compactBoard ? "9px monospace" : "11px monospace";
+    ctx.font = isMini ? "8px monospace" : compactBoard ? "9px monospace" : `${11 * px}px monospace`;
     for (let i = 0; i < 10; i++) {
       ctx.fillText(String(i), i * cell + 2, isMini ? 8 : compactBoard ? 9.5 : 11.5);
       if (i > 0) ctx.fillText(String(i), 2, i * cell + (isMini ? 8.5 : compactBoard ? 10 : 12.5));
@@ -1106,7 +1109,7 @@ export class VcrViewerController {
 
         if (!compactBoard) {
           const rTag = `R${maxRange} ${torpPrimary ? "Torp" : "Beam"}`;
-          ctx.font = "bold 10.5px monospace";
+          ctx.font = `bold ${10.5 * px}px monospace`;
           const tw = ctx.measureText(rTag).width + 8;
           const tagY = ry < 18 ? Math.max(18, ry + rh - 17) : ry + 2;
           const tagX = Math.max(2, Math.min(size - tw - 2, rx + rw - tw - 2));
@@ -1196,10 +1199,10 @@ export class VcrViewerController {
       byTile.get(key).push(st);
     }
 
-    const baseTokenR = Math.min(9.5, Math.max(4.4, cell * 0.21));
+    const baseTokenR = Math.min(9.5, Math.max(4.4, cell * (phone ? 0.27 : 0.21)));
     const baseBarW = Math.min(26, Math.max(12, Math.round(cell * 0.58)));
     const barH = isMini ? 2.2 : compactBoard ? 3 : 4.5;
-    const tagFont = isMini ? "bold 8px monospace" : compactBoard ? "bold 9px monospace" : "bold 11.5px monospace";
+    const tagFont = isMini ? "bold 8px monospace" : compactBoard ? "bold 9px monospace" : `bold ${11.5 * px}px monospace`;
     const stackScreenPts = [];
 
     for (const group of byTile.values()) {
@@ -1361,7 +1364,7 @@ export class VcrViewerController {
       }
 
       // Callout pill: try above/below midpoint and target offsets to minimize overlap with ships & coord row
-      ctx.font = isMini ? "bold 9px monospace" : compactBoard ? "bold 10px monospace" : "bold 12px monospace";
+      ctx.font = isMini ? "bold 9px monospace" : compactBoard ? "bold 10px monospace" : `bold ${12 * px}px monospace`;
       const tw = ctx.measureText(a.label).width + (compactBoard ? 8 : 12);
       const th = isMini ? 15 : compactBoard ? 17 : 20;
       const midX = (sx1 + sx2) / 2;
@@ -1421,7 +1424,7 @@ export class VcrViewerController {
       ctx.stroke();
       ctx.setLineDash([]);
       if (!isMini) {
-        ctx.font = compactBoard ? "bold 9.5px monospace" : "bold 11px monospace";
+        ctx.font = compactBoard ? "bold 9.5px monospace" : `bold ${11 * px}px monospace`;
         const tw = ctx.measureText(a.label).width + 10;
         const bx = Math.max(4, Math.min(size - tw - 4, wx - tw / 2));
         const by = Math.max(15, wy - (compactBoard ? 20 : 28));

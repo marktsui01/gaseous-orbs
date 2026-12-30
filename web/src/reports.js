@@ -190,9 +190,6 @@ export class ReportsController {
     this.shownTab = this.activeTab;
     this.bodyEl.innerHTML = tabsHtml + bodyHtml;
     this.bodyEl.querySelector(".report-table-wrap")?.scrollTo(left, top);
-    const strip = this.bodyEl.querySelector(".reports-tabs-strip");
-    const tab = strip?.querySelector(".active");
-    if (tab) strip.scrollLeft = tab.offsetLeft - strip.offsetLeft - (strip.clientWidth - tab.offsetWidth) / 2;
 
     this.bodyEl.querySelectorAll("[data-spec-rep-emp]").forEach((btn) =>
       btn.addEventListener("click", () => {
@@ -543,8 +540,7 @@ export class ReportsController {
       })
       .join("");
 
-    return `<div class="muted mobile-only swipe-hint" style="font-size:calc(12px * var(--fs-scale));margin-bottom:4px;">Swipe table horizontally to view all columns &rarr;</div>
-    <div class="report-table-wrap">
+    return `<div class="report-table-wrap">
       <table class="report-table">
         <thead><tr>
           <th data-psort="name">Planet${sortArrow(this.planetSort, "name")}</th>
@@ -706,8 +702,7 @@ export class ReportsController {
       : `<span class="fleet-name-cell"><input type="checkbox" id="rep-fleet-select-all" ${allChecked ? "checked" : ""} ${rows.length === 0 ? "disabled" : ""} aria-label="Select all visible fleets" /><span>Fleet${sortArrow(this.fleetSort, "name")}</span></span>`;
     const colSpan = isReadOnly ? 10 : 11;
 
-    return `${bulkBarHtml}<div class="muted mobile-only swipe-hint" style="font-size:calc(12px * var(--fs-scale));margin-bottom:4px;">Swipe table horizontally to view all columns &rarr;</div>
-    <div class="report-table-wrap">
+    return `${bulkBarHtml}<div class="report-table-wrap">
       <table class="report-table">
         <thead><tr>
           <th data-fsort="name">${fleetThContent}</th>

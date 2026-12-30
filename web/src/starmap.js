@@ -793,16 +793,40 @@ export class StarmapView {
     const area = this.clearArea(rect);
     this.camX = wx - ((area.x1 + area.x2) / 2 - rect.width / 2) / this.scale;
     this.camY = wy - ((area.y1 + area.y2) / 2 - rect.height / 2) / this.scale;
+    this.centered = { x: this.camX, y: this.camY, scale: this.scale };
     this.render();
   }
 
-  /** Pans only if the point is covered by a panel or too near the edge. */
-  ensureVisible(wx, wy, margin = 40) {
+  /** Pans only if the point is covered by a panel or too near the edge, and then no further than needed. */
+  ensureVisible(wx, wy, margin = 56) {
     const p = this.worldToScreen(wx, wy);
+    const rect = this.canvas.getBoundingClientRect();
+    if (p.x < 0 || p.y < 0 || p.x > rect.width || p.y > rect.height) {
+      this.centerOn(wx, wy);
+      return;
+    }
+    const { x1, y1, x2, y2 } = this.clearArea(rect);
+    const push = (at, from, to) => (to - from < margin * 2 ? (from + to) / 2 : Math.max(from + margin, Math.min(to - margin, at))) - at;
+    const [dx, dy] = [push(p.x, x1, x2), push(p.y, y1, y2)];
+    if (!dx && !dy) return;
+    this.camX -= dx / this.scale;
+    this.camY -= dy / this.scale;
+    this.centered = { x: this.camX, y: this.camY, scale: this.scale };
+    this.render();
+  }
+
+  /** Whether the whole galaxy is on show, as after Fit. */
+  isFitted() {
     const area = this.clearArea();
-    const hidden =
-      p.x < area.x1 + margin || p.x > area.x2 - margin || p.y < area.y1 + margin || p.y > area.y2 - margin;
-    if (hidden) this.centerOn(wx, wy);
+    const p = this.worldToScreen((this.gameState?.view?.width || 400) / 2, (this.gameState?.view?.height || 400) / 2);
+    const off = Math.hypot(p.x - (area.x1 + area.x2) / 2, p.y - (area.y1 + area.y2) / 2);
+    return off < 2 && Math.abs(this.scale / this.fitScale() - 1) < 0.01;
+  }
+
+  /** Whether the map is still where the game last put it, not moved by hand since. */
+  isWhereCentered() {
+    const c = this.centered;
+    return Boolean(c) && Math.hypot(c.x - this.camX, c.y - this.camY) * this.scale < 1 && c.scale === this.scale;
   }
 
   fitGalaxy() {
@@ -830,8 +854,24 @@ export class StarmapView {
     this.render();
   }
 
+  /** For bars that come and go: the canvas changes size, but no star moves on the screen. */
+  resizeInPlace() {
+    const old = this.pageCenter;
+    const rect = this.canvas.getBoundingClientRect();
+    const dx = old ? (rect.left + rect.width / 2 - old.x) / this.scale : 0;
+    const dy = old ? (rect.top + rect.height / 2 - old.y) / this.scale : 0;
+    if (this.centered) {
+      this.centered.x += dx;
+      this.centered.y += dy;
+    }
+    this.camX += dx;
+    this.camY += dy;
+    this.resize();
+  }
+
   resize() {
     const rect = this.canvas.getBoundingClientRect();
+    this.pageCenter = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
     const dpr = window.devicePixelRatio || 1;
     this.canvas.width = Math.max(1, Math.floor(rect.width * dpr));
     this.canvas.height = Math.max(1, Math.floor(rect.height * dpr));

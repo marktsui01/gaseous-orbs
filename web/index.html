@@ -228,6 +228,7 @@
             </button>
             <button id="btn-sheet-next" class="btn" type="button" aria-label="Next">›</button>
             <button id="btn-sheet-expand" class="btn" type="button" aria-label="Expand panel">▲</button>
+            <button id="btn-sheet-close" class="btn" type="button" aria-label="Back to the map">✕</button>
           </div>
         </div>
         <nav class="dock-tabs" role="tablist" aria-label="Inspector Tabs">
@@ -235,7 +236,7 @@
           <button class="dock-tab" role="tab" aria-selected="false" data-tab="fleet">Fleet</button>
           <button class="dock-tab" role="tab" aria-selected="false" data-tab="tech">Tech &amp; Log <span id="tech-log-warn-badge" class="badge badge-warn hidden" style="margin-left:4px;">0</span></button>
         </nav>
-        <div id="inspector-content" class="inspector-body"></div>
+        <div id="inspector-scroll" class="inspector-body"><div id="inspector-content" class="inspector-cols"></div></div>
       </aside>
     </main>
 
@@ -255,6 +256,23 @@
         <button class="btn-icon modal-close" data-close="modal-mobile-menu" aria-label="Close">✕</button>
       </div>
       <div class="modal-body">
+        <div class="panel-box">
+          <h3>Screens &amp; Settings</h3>
+          <div class="mob-tools-grid">
+            <button id="btn-mob-tech-tree" class="btn" type="button">Tech Tree</button>
+            <button id="btn-mob-reports" class="btn" type="button">Reports</button>
+            <button id="btn-mob-scores" class="btn" type="button">Scores &amp; Graphs</button>
+            <button id="btn-mob-designer" class="btn" type="button">Designer</button>
+            <button id="btn-mob-vcr" class="btn" type="button">Battles <span id="mob-vcr-badge" class="count-pill hidden">0</span></button>
+            <button id="btn-mob-games" class="btn" type="button">Sectors &amp; Saves</button>
+            <button id="btn-mob-arena" class="btn" type="button">AI Arena</button>
+            <button id="btn-mob-text-scale" class="btn" type="button">Text: 100%</button>
+            <button id="btn-mob-theme" class="btn" type="button">Theme: Soft</button>
+            <button class="btn" type="button" data-map-size-cycle="text">Map text: Normal</button>
+            <button class="btn" type="button" data-map-size-cycle="icons">Map icons: Normal</button>
+            <button id="btn-mob-account" class="btn" type="button">Account</button>
+          </div>
+        </div>
         <div class="panel-box">
           <div class="row-between" style="margin-bottom:6px;">
             <div class="row-actions" style="gap:6px;">
@@ -304,23 +322,6 @@
               <span id="mob-research-pct-val" class="mono" style="min-width:42px;text-align:right;">25%</span>
             </div>
             <div id="mob-research-progress" class="mono muted" style="font-size:13px;">0 / 90</div>
-          </div>
-        </div>
-        <div class="panel-box">
-          <h3>Screens &amp; Settings</h3>
-          <div class="mob-tools-grid">
-            <button id="btn-mob-tech-tree" class="btn" type="button">Tech Tree</button>
-            <button id="btn-mob-reports" class="btn" type="button">Reports</button>
-            <button id="btn-mob-scores" class="btn" type="button">Scores &amp; Graphs</button>
-            <button id="btn-mob-designer" class="btn" type="button">Designer</button>
-            <button id="btn-mob-vcr" class="btn" type="button">Battles <span id="mob-vcr-badge" class="count-pill hidden">0</span></button>
-            <button id="btn-mob-games" class="btn" type="button">Sectors &amp; Saves</button>
-            <button id="btn-mob-arena" class="btn" type="button">AI Arena</button>
-            <button id="btn-mob-text-scale" class="btn" type="button">Text: 100%</button>
-            <button id="btn-mob-theme" class="btn" type="button">Theme: Soft</button>
-            <button class="btn" type="button" data-map-size-cycle="text">Map text: Normal</button>
-            <button class="btn" type="button" data-map-size-cycle="icons">Map icons: Normal</button>
-            <button id="btn-mob-account" class="btn" type="button">Account</button>
           </div>
         </div>
         <div class="panel-box" style="font-size:13px;">

@@ -288,6 +288,7 @@ const els = {
   mobilePlotBanner: document.getElementById("mobile-plot-banner"),
   mobilePlotLabel: document.getElementById("mobile-plot-label"),
   inspectorContent: document.getElementById("inspector-content"),
+  inspectorScroll: document.getElementById("inspector-scroll"),
   btnEndTurn: document.getElementById("btn-end-turn"),
   btnPlotMode: document.getElementById("btn-plot-mode"),
   btnToggleScanners: document.getElementById("btn-toggle-scanners"),
@@ -394,6 +395,8 @@ function placeMapToolbar() {
   const toolbar = document.getElementById("map-toolbar");
   const shown = (side) => [...document.querySelectorAll(`.${side} > :not(#btn-end-turn)`)].filter((el) => el.offsetWidth > 0);
   const sideways = window.matchMedia(PHONE_LANDSCAPE_QUERY).matches;
+  // The bar and the toolbar are both away while a panel is open sideways
+  if (sideways && document.body.classList.contains("mobile-sheet-open")) return;
   const from = sideways ? Math.max(0, ...shown("hud-left").map((el) => el.getBoundingClientRect().right)) + 8 : 0;
   const to = sideways ? Math.min(window.innerWidth, ...shown("hud-right").map((el) => el.getBoundingClientRect().left)) - 8 : 0;
   const fits = to - from >= 150;
@@ -444,9 +447,32 @@ function syncMapLayout() {
 
 function setMobileSheet(mode) {
   const valid = mode === "half" || mode === "full" ? mode : "closed";
+  const [opens, closes] = [state.mobileSheet === "closed" && valid !== "closed", state.mobileSheet !== "closed" && valid === "closed"];
+  const fitted = starmap.isFitted();
+  const centered = starmap.isWhereCentered();
+  if (opens) {
+    state.mapBeforeSheet = { x: starmap.camX, y: starmap.camY, scale: starmap.scale, fitted };
+    starmap.centered = null;
+  }
   state.mobileSheet = valid;
   applyMobileSheetState();
+  if (closes && isPhoneLayout()) restoreMapAfterSheet(fitted, centered);
   closeMapChooser();
+}
+
+/** A panel pushes the map aside to show its subject. Undo that, unless the player has moved the map since. */
+function restoreMapAfterSheet(fitted, centered) {
+  const before = state.mapBeforeSheet;
+  if (!before || (!fitted && !centered)) return;
+  if (fitted || before.fitted) {
+    starmap.fitGalaxy();
+    return;
+  }
+  starmap.camX = before.x;
+  starmap.camY = before.y;
+  starmap.scale = before.scale;
+  starmap.render();
+  revealSheetSubject();
 }
 
 function applyMobileSheetState() {
@@ -457,8 +483,8 @@ function applyMobileSheetState() {
   const showPlot = isPhoneLayout() && Boolean(starmap?.plotMode) && state.selection.type === "fleet";
   document.body.classList.toggle("mobile-sheet-open", sheet !== "closed");
   document.body.classList.toggle("mobile-plot-active", showPlot);
-  // The bars come back while something is open, which changes the map's height
-  if (document.body.classList.contains("map-full")) starmap.resize();
+  // Bars come and go with the panel, which changes the map's size
+  if (isPhoneLayout()) starmap.resizeInPlace();
   syncMapLayout();
   if (els.btnSheetExpand) {
     els.btnSheetExpand.textContent = sheet === "full" ? "▼" : "▲";
@@ -529,6 +555,8 @@ function stepSheet(step) {
   if (!picker?.items.length) return;
   const at = picker.items.findIndex((it) => it.id === picker.currentId);
   const next = at < 0 ? (step > 0 ? 0 : picker.items.length - 1) : (at + step + picker.items.length) % picker.items.length;
+  // Stepping keeps your place, to compare the same thing across colonies
+  state.inspectorSubject = inspectorSubject(picker.items[next].id);
   picker.select(picker.items[next].id);
 }
 
@@ -3187,10 +3215,14 @@ function renderHud() {
   placeMapToolbar();
 }
 
+function inspectorSubject(id) {
+  return `${state.activeTab}:${id ?? ""}`;
+}
+
 function captureInspectorUiState() {
   const root = els.inspectorContent;
   if (!root) return {};
-  const scrollTop = root.scrollTop;
+  const scrollTop = els.inspectorScroll.scrollTop;
   const splitEl = root.querySelector("#fleet-split-details");
   if (splitEl) state.splitDetailsOpen = splitEl.open;
   const designSel = root.querySelector("#planet-design-select");
@@ -3242,7 +3274,12 @@ function restoreInspectorUiState(snap) {
       designQty.value = saved.qty;
     }
   }
-  root.scrollTop = snap.scrollTop || 0;
+  // On phones a panel fills the screen: another subject starts at its top
+  const { type, id } = state.selection;
+  const subject = inspectorSubject(state.activeTab === "fleet" && state.scannedFleet ? state.scannedFleet.id : type === state.activeTab ? id : null);
+  const sameSubject = !isPhoneLayout() || subject === state.inspectorSubject;
+  state.inspectorSubject = subject;
+  els.inspectorScroll.scrollTop = sameSubject ? snap.scrollTop || 0 : 0;
   if (snap.focusInfo?.selector) {
     const target = root.querySelector(snap.focusInfo.selector);
     if (target && typeof target.focus === "function") {
@@ -3480,7 +3517,7 @@ function renderCurrentInspector() {
       if (fid) state.selection = { type: "fleet", id: fid };
       starmap.setSelection(state.selection);
       starmap.setPlotMode(flag);
-      if (flag && isPhoneLayout()) state.mobileSheet = "closed";
+      if (flag && isPhoneLayout()) setMobileSheet("closed");
       syncMapModeButtons();
       renderCurrentInspector();
     },
@@ -5330,7 +5367,7 @@ function wireStaticControls() {
     const nextPlot = !starmap.plotMode;
     starmap.setPlotMode(nextPlot);
     setMapToolsOpen(false);
-    if (nextPlot && isPhoneLayout()) state.mobileSheet = "closed";
+    if (nextPlot && isPhoneLayout()) setMobileSheet("closed");
     syncMapModeButtons();
     renderCurrentInspector();
   });
@@ -5359,13 +5396,14 @@ function wireStaticControls() {
     setMobileSheet(state.mobileSheet === "full" ? "half" : "full");
   });
 
+  document.getElementById("btn-sheet-close")?.addEventListener("click", () => setMobileSheet("closed"));
   document.getElementById("btn-sheet-prev")?.addEventListener("click", () => stepSheet(-1));
   document.getElementById("btn-sheet-next")?.addEventListener("click", () => stepSheet(1));
   document.getElementById("btn-sheet-picker")?.addEventListener("click", () => {
     state.pickerOpen = !state.pickerOpen;
     if (state.pickerOpen && state.activeTab === "fleet") setScannedFleet(null);
     renderCurrentInspector();
-    els.inspectorContent.scrollTop = 0;
+    els.inspectorScroll.scrollTop = 0;
   });
 
   const sheetHeaderEl = document.querySelector(".mobile-sheet-header");
@@ -5398,6 +5436,7 @@ function wireStaticControls() {
     clearPlotMode();
     if (isPhoneLayout()) setMobileSheet("half");
     renderCurrentInspector();
+    revealSheetSubject();
   });
 
   document.getElementById("btn-mobile-menu")?.addEventListener("click", () => {
@@ -5709,6 +5748,7 @@ function wireStaticControls() {
         id: f.id,
         name: f.name,
         meta: "Fleet",
+        detail: describeMapHit(state.gameState, { kind: "owned_fleet", item: f }).detail,
         x: f.x,
         y: f.y,
         rank: 0,
@@ -5741,7 +5781,7 @@ function wireStaticControls() {
       ? items
           .map(
             (it, idx) => `<button type="button" class="jump-row ${idx === jumpActiveIdx ? "active" : ""}" data-jump-pick="${idx}">
-              <span><strong>${escHtml(it.name)}</strong> <span class="muted small-note">(${escHtml(it.meta)})</span></span>
+              <span><strong>${escHtml(it.name)}</strong> <span class="muted small-note ${it.detail ? "no-phone" : ""}">(${escHtml(it.meta)})</span>${it.detail ? `<span class="phone-text jump-detail">${escHtml(it.detail)}</span>` : ""}</span>
               <span class="mono muted small-note jump-coords">(${Math.round(it.x)}, ${Math.round(it.y)})</span>
             </button>`
           )
@@ -7058,6 +7098,7 @@ async function boot() {
   // Turning the phone changes the map's shape too much to keep the old view
   phoneSideways.addEventListener("change", () => {
     if (!isPhoneLayout()) return;
+    if (state.mapBeforeSheet) state.mapBeforeSheet.fitted = true;
     syncMapLayout();
     starmap.resize();
     starmap.fitGalaxy();

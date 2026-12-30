@@ -253,7 +253,7 @@ export class TechTreeController {
                   ? `<span class="badge">Race Gated</span>`
                   : it.isMysteryTrader
                     ? `<span class="badge">MT Trade Only</span>`
-                    : `<button class="btn btn-sm btn-primary" data-target-field="${targetField}">Target ${targetField.slice(0, 4)}<span class="phone-text">${targetField.slice(4)}</span></button>`
+                    : `<button class="btn btn-sm btn-primary tech-target" data-target-field="${targetField}">Target ${targetField.slice(0, 4)}<span class="phone-text">${targetField.slice(4)}</span></button>`
             }
           </div>
           <div style="font-size:calc(12.5px * var(--fs-scale));">${escHtml(it.summary)}</div>

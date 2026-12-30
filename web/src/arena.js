@@ -557,13 +557,14 @@ export class ArenaModalController {
               <td>
                 <div class="arena-bot-name-cell">
                   <button type="button" class="arena-bot-link" data-arena-bot="${b.id}">${escHtml(b.name)}</button>
+                  <span class="phone-text mono">${Math.round(b.rating_1v1)}</span>
                   <span class="muted small-note mono">v${b.version}</span>
                   ${kindPill}
                   ${provPill}
                   ${livePill}
                 </div>
               </td>
-              <td>${escHtml(b.owner_username)}</td>
+              <td class="no-phone">${escHtml(b.owner_username)}</td>
               <td class="mono">${escHtml(b.prt)}</td>
               <td>${escHtml(fmtCategory(b.category))}</td>
               ${isLeague ? "" : `<td><span class="arena-tier-badge arena-tier-${escHtml(String(b.current_tier || "silver").toLowerCase())}">${escHtml(fmtTier(b.current_tier))}</span></td>`}
@@ -584,7 +585,7 @@ export class ArenaModalController {
               <tr>
                 <th>#</th>
                 <th>Bot</th>
-                <th>Author</th>
+                <th class="no-phone">Author</th>
                 <th>PRT</th>
                 <th>Type</th>
                 ${isLeague ? "" : "<th>Tier</th>"}
@@ -641,7 +642,6 @@ export class ArenaModalController {
         </div>
       </div>
       <div class="panel-box">
-        ${this.leaderboardBots.length ? `<div class="muted small-note arena-swipe-hint">Swipe table horizontally to view rating &amp; actions →</div>` : ""}
         ${content}
       </div>
     `;

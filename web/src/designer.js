@@ -1101,9 +1101,10 @@ export class DesignerController {
   updateMobileFooter() {
     const footer = this.bodyEl.querySelector("#des-mobile-footer");
     if (!footer) return;
-    const hideOnPreview = this.mobileTab === "preview";
-    footer.classList.toggle("hidden", hideOnPreview);
-    if (hideOnPreview) return;
+    // Saving belongs to the blueprint being configured
+    const hide = this.mobileTab !== "editor";
+    footer.classList.toggle("hidden", hide);
+    if (hide) return;
 
     const st = this.preview?.stats;
     const capErr = this.isDraftCapBlocked();
@@ -1604,7 +1605,7 @@ export class DesignerController {
           <button id="btn-des-tab-own" class="btn btn-sm ${this.designTab === "own" ? "btn-primary" : ""}">Mine (${emp.designs.length}/26)</button>
           <button id="btn-des-tab-seen" class="btn btn-sm ${this.designTab === "seen" ? "btn-primary" : ""}">Enemy (${seenEntries.length})</button>
         </div>
-        <div style="display:flex;flex-direction:column;gap:6px;">${designsListHtml}</div>
+        <div class="des-list">${designsListHtml}</div>
       </div>
 
       ${middleColHtml}

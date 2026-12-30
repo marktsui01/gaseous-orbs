@@ -1220,6 +1220,10 @@ html[data-text-scale="130"] .inspector-dock {
   gap: 10px;
 }
 
+.inspector-cols {
+  display: contents;
+}
+
 .panel-box {
   background: var(--panel-alt);
   border: 1px solid var(--border);
@@ -1311,6 +1315,7 @@ html[data-text-scale="130"] .inspector-dock {
 
 select,
 input[type="text"],
+input[type="search"],
 input[type="number"] {
   background: var(--input-bg);
   border: 1px solid var(--input-border);
@@ -1997,6 +2002,12 @@ input[type="radio"] {
 .designer-layout > .panel-box {
   max-height: 70vh;
   overflow-y: auto;
+}
+
+.des-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .des-mobile-tabs,
@@ -2830,6 +2841,10 @@ html[data-text-scale="130"] .toast-container {
     display: flex !important;
   }
 
+  .no-phone {
+    display: none !important;
+  }
+
   .phone-text {
     display: inline !important;
   }
@@ -3132,15 +3147,54 @@ html[data-text-scale="130"] .toast-container {
 
   .map-layers-popover {
     right: 0;
-    left: auto;
-    max-width: calc(100vw - 32px);
+    left: 0;
     max-height: calc(100dvh - 290px);
     overflow-y: auto;
+  }
+
+  .map-layers-popover:not(.hidden) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 6px 10px;
+  }
+
+  .map-layers-popover > :is(.layers-pop-title, .layer-toggles, .layers-pop-legend) {
+    grid-column: 1 / -1;
+  }
+
+  .layer-toggles {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0 10px;
+  }
+
+  .map-size-row .quick-chip {
+    min-width: 0;
+    padding-inline: 4px;
   }
 
   /* Two fingers zoom, so the buttons for it wait under Tools */
   .map-toolbar:not(.tools-open) :is(#btn-zoom-in, #btn-zoom-out) {
     display: none;
+  }
+
+  /* Beside the Fit and full-screen buttons, not over them */
+  .past-turn-banner {
+    right: 122px;
+    bottom: 8px;
+    left: 8px;
+    max-width: none;
+    transform: none;
+    padding: 4px 4px 4px 10px;
+    white-space: normal;
+  }
+
+  .past-turn-banner > span {
+    flex: 1;
+  }
+
+  .past-turn-banner > .btn {
+    flex-shrink: 0;
   }
 
   #btn-map-full {
@@ -3168,15 +3222,34 @@ html[data-text-scale="130"] .toast-container {
     display: none;
   }
 
-  /* What the fleet is and does comes before what it is called */
-  .fleet-identity {
-    display: flex;
-    flex-direction: column;
+  #btn-sheet-close {
+    display: none;
   }
 
-  .fleet-rename-row {
-    order: 1;
-    margin: 8px 0 0 !important;
+  /* One figure to a line, instead of a box round each */
+  .inspector-cols .stat-grid {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+
+  .inspector-cols .stat-cell {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 3px 0;
+    border-width: 0 0 1px;
+    border-radius: 0;
+    background: none;
+  }
+
+  .inspector-cols .stat-cell .lbl {
+    text-transform: none;
+    letter-spacing: 0;
+  }
+
+  .inspector-cols .stat-cell .val {
+    text-align: right;
   }
 
   /* Buttons for ticked fleets, only when there are any, and below the table so that it stays put */
@@ -3330,7 +3403,8 @@ html[data-text-scale="130"] .toast-container {
   }
 
   .inspector-body {
-    padding: 8px;
+    gap: 6px;
+    padding: 0;
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
   }
@@ -3405,7 +3479,18 @@ html[data-text-scale="130"] .toast-container {
 
   /* Bigger buttons are paid for with tighter rows, so the panels do not grow longer */
   .inspector-body .panel-box {
-    padding: 8px;
+    padding: 8px 10px;
+  }
+
+  /* Edge to edge: the panels have no side borders of their own */
+  .inspector-cols > .panel-box {
+    border-width: 1px 0;
+    border-radius: 0;
+  }
+
+  /* Only what can be built now */
+  .queue-quick .btn:disabled {
+    display: none;
   }
 
   .queue-item {
@@ -3439,14 +3524,28 @@ html[data-text-scale="130"] .toast-container {
     padding: 4px;
   }
 
+  /* Name, then its settings with the buttons beside them, then what the task needs */
   .waypoint-row {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) auto;
     padding: 6px;
   }
 
+  .waypoint-row > div:first-child {
+    display: contents;
+  }
+
+  .waypoint-row > div:first-child > * {
+    grid-column: 1 / -1;
+  }
+
+  .waypoint-row > div:first-child > .row-actions:nth-child(2) {
+    grid-area: 2 / 1;
+    margin-top: 0 !important;
+  }
+
   .wp-row-controls {
-    justify-content: flex-end;
-    gap: 6px;
+    grid-area: 2 / 2;
+    align-self: end;
   }
 
   .cargo-presets {
@@ -3536,6 +3635,12 @@ html[data-text-scale="130"] .toast-container {
     font-size: calc(14.5px * var(--fs-scale));
   }
 
+  .jump-row .jump-detail {
+    display: block !important;
+    color: var(--muted);
+    font-size: max(var(--fs-min), calc(12.5px * var(--fs-scale)));
+  }
+
   .jump-row .jump-coords {
     display: none;
   }
@@ -3616,7 +3721,7 @@ html[data-text-scale="130"] .toast-container {
   }
 
   .tech-row {
-    grid-template-columns: 96px 1fr 104px;
+    grid-template-columns: calc(106px * var(--fs-scale)) 1fr 104px;
   }
 
   .tech-fields-grid {
@@ -3639,13 +3744,27 @@ html[data-text-scale="130"] .toast-container {
   .modal-card {
     width: 100vw !important;
     max-width: 100vw !important;
-    max-height: 92dvh;
-    border-radius: 14px 14px 0 0;
+    max-height: 100dvh;
+    border-radius: 0;
     border-bottom: none;
   }
 
+  .modal-header {
+    padding: 3px 6px 3px 12px;
+  }
+
   .modal-body {
-    padding: 12px;
+    padding: 8px;
+  }
+
+  #modal-reports .modal-card,
+  #modal-designer .modal-card {
+    height: 100dvh;
+    max-height: 100dvh;
+  }
+
+  .tech-target {
+    gap: 0;
   }
 
   .saved-game-row {
@@ -3698,7 +3817,7 @@ html[data-text-scale="130"] .toast-container {
   }
 
   #vcr-canvas {
-    width: min(100%, 280px);
+    width: min(100%, 58dvh);
     height: auto;
     aspect-ratio: 1;
     margin: 0 auto;
@@ -3710,6 +3829,16 @@ html[data-text-scale="130"] .toast-container {
     padding-bottom: 5px;
   }
 
+  .vcr-top-bar > .row-actions {
+    flex: 1 1 100%;
+    flex-wrap: nowrap;
+  }
+
+  .vcr-top-bar > .row-actions select {
+    flex: 1;
+    min-width: 0;
+  }
+
   .vcr-meta-strip {
     font-size: 11.5px;
     gap: 5px;
@@ -3717,17 +3846,23 @@ html[data-text-scale="130"] .toast-container {
 
   .vcr-controls-row {
     flex-wrap: wrap;
-    gap: 4px;
+    gap: 2px;
+  }
+
+  .vcr-controls-row .btn-sm,
+  .vcr-controls-row select.input-sm {
+    flex: 1 1 44px;
+    min-width: 44px;
   }
 
   .vcr-controls-row .btn-sm {
-    min-width: 44px;
-    padding: 4px 6px;
+    padding: 4px 2px;
     font-size: 14px;
   }
 
   .vcr-controls-row select.input-sm {
-    padding: 2px 5px;
+    flex-basis: 50px;
+    padding: 2px 0;
   }
 
   .vcr-side-col {
@@ -3770,19 +3905,42 @@ html[data-text-scale="130"] .toast-container {
     display: none;
   }
 
+  /* One line of controls (which report, then its filters) and the rest is table */
   .reports-tabs-strip {
-    flex: 1 1 60%;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    max-width: 100%;
-    padding-bottom: 2px;
+    display: none;
   }
 
-  .reports-tabs-strip .quick-chip {
-    flex-shrink: 0;
+  .reports-tab-select {
+    display: block;
+    flex: 1;
+  }
+
+  #reports-modal-body {
+    flex: 1;
+    min-height: 0;
+    gap: 6px;
+  }
+
+  #reports-modal-body > .report-table-wrap {
+    flex: 1 1 0;
+    min-height: 0;
+    max-height: none;
+  }
+
+  /* The chart is what you came for. Rank and scores are on the scoreboard, the timeline under the year. */
+  .victory-hero-live,
+  #victory-modal-body > .row-between > .muted {
+    display: none;
+  }
+
+  #victory-modal-body .quick-list {
+    flex-wrap: nowrap;
+    overflow-x: auto;
     white-space: nowrap;
-    padding: 5px 10px;
+  }
+
+  #victory-modal-body .quick-chip {
+    flex-shrink: 0;
   }
 
   .toast-container {
@@ -3928,6 +4086,7 @@ html[data-text-scale="130"] .toast-container {
   .map-toolbar.in-hud {
     position: fixed;
     top: 2px;
+    left: 84px;
     right: 8px;
     pointer-events: none;
   }
@@ -3937,7 +4096,7 @@ html[data-text-scale="130"] .toast-container {
   }
 
   .map-toolbar.in-hud #btn-jump-picker {
-    margin-left: calc(var(--hud-gap-left) - 8px);
+    margin-left: calc(var(--hud-gap-left) - 84px);
   }
 
   .map-toolbar.in-hud #btn-map-tools {
@@ -3969,34 +4128,79 @@ html[data-text-scale="130"] .toast-container {
   .map-layers-popover:not(.hidden) {
     position: fixed;
     top: 52px;
+    left: auto;
     right: 8px;
-    max-height: calc(100dvh - 104px);
-    display: grid;
+    max-height: calc(100dvh - 60px);
     grid-template-columns: auto auto;
-    gap: 6px 16px;
   }
 
-  .map-layers-popover > :is(.layers-pop-title, .layer-toggles, .layers-pop-legend) {
-    grid-column: 1 / -1;
-  }
-
-  .layer-toggles {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 0 16px;
+  .map-size-row .quick-chip {
+    padding-inline: 8px;
   }
 
   .map-layers-popover .ship-legend {
     grid-template-columns: repeat(3, auto);
   }
 
+  /* Height is scarce and width is not: the bottom bar stands on the left, End Turn at its foot */
   .mobile-bottom-nav {
-    height: calc(48px + env(safe-area-inset-bottom, 0px));
+    position: fixed;
+    top: 48px;
+    bottom: 0;
+    left: 0;
+    flex-direction: column;
+    width: 76px;
+    height: auto;
+    padding: 0;
+    border-top: none;
+    border-right: 1px solid var(--border);
+  }
+
+  body:has(#btn-end-turn:not(.hidden)) .mobile-bottom-nav {
+    padding: 0 0 50px;
+  }
+
+  .mob-nav-btn {
+    border-top: none;
+    border-left: 3px solid transparent;
+  }
+
+  .mob-nav-btn.active {
+    border-left-color: var(--accent);
   }
 
   .hud-bar #btn-end-turn {
-    bottom: calc(2px + env(safe-area-inset-bottom, 0px));
+    right: auto;
+    bottom: 3px;
+    left: 3px;
+    width: 70px;
     height: 44px;
+    padding: 2px;
+    font-size: 15px;
+  }
+
+  .main-split {
+    margin-left: 76px;
+  }
+
+  body.map-full:not(.mobile-sheet-open) .main-split {
+    margin-left: 0;
+  }
+
+  /* The top bar steps aside for an open panel. Map, in the left bar, brings it back. */
+  body.mobile-sheet-open .hud-bar {
+    height: 0;
+    min-height: 0;
+    padding: 0;
+    border: none;
+  }
+
+  body.mobile-sheet-open .hud-bar > * > :not(#btn-end-turn) {
+    display: none !important;
+  }
+
+  body.mobile-sheet-open .mobile-bottom-nav {
+    top: 0;
   }
 
   /* The map is short here: keep the toolbar to the left instead of right across it */
@@ -4009,14 +4213,37 @@ html[data-text-scale="130"] .toast-container {
   }
 
   .map-zoom-group {
-    bottom: calc(54px + env(safe-area-inset-bottom, 0px));
-    left: 8px;
+    bottom: calc(8px + var(--mob-bottom-stack-h, 0px));
+    left: 84px;
     right: auto;
   }
 
+  body.map-full:not(.mobile-sheet-open) .map-zoom-group {
+    left: 8px;
+  }
+
+  .past-turn-banner {
+    right: auto;
+    left: 122px;
+  }
+
+  .replay-bar {
+    right: 8px;
+    left: 8px;
+    max-width: none;
+  }
+
+  .replay-bar .replay-step5 {
+    display: none;
+  }
+
   .mobile-plot-banner {
-    left: 176px;
-    bottom: 8px;
+    top: 8px;
+    right: 8px;
+    bottom: auto;
+    left: auto;
+    max-width: 52vw;
+    padding: 4px 4px 4px 12px;
   }
 
   .sheet-pill {
@@ -4036,9 +4263,6 @@ html[data-text-scale="130"] .toast-container {
     font-size: calc(15px * var(--fs-scale));
   }
 
-  .inspector-body {
-    padding: 4px 6px;
-  }
 
   .mobile-queue-x10 {
     display: inline-flex;
@@ -4048,7 +4272,7 @@ html[data-text-scale="130"] .toast-container {
 
   .inspector-dock {
     top: 0;
-    bottom: calc(48px + env(safe-area-inset-bottom, 0px));
+    bottom: 0;
     left: auto;
     right: 0;
     width: 48vw !important;
@@ -4056,7 +4280,7 @@ html[data-text-scale="130"] .toast-container {
     height: auto !important;
     border-top: none;
     border-left: 1px solid var(--border);
-    border-radius: 12px 0 0 0;
+    border-radius: 0;
   }
 
   .inspector-dock[data-sheet="closed"] {
@@ -4069,21 +4293,63 @@ html[data-text-scale="130"] .toast-container {
     transform: translateX(0);
   }
 
+  /* Expanded, a panel has the whole screen, bars included, and two columns */
   .inspector-dock[data-sheet="full"] {
     left: 0;
+    z-index: 32;
     width: 100vw !important;
     max-width: 100vw !important;
     height: auto !important;
     border-left: none;
-    border-radius: 0;
     transform: translateX(0);
+  }
+
+  .inspector-dock[data-sheet="full"] #btn-sheet-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .inspector-dock[data-sheet="full"] .inspector-body {
+    display: block;
+    padding: 6px;
+  }
+
+  .inspector-dock[data-sheet="full"] .inspector-cols {
+    display: block;
+    columns: 2;
+    column-gap: 6px;
+  }
+
+  .inspector-dock[data-sheet="full"] .inspector-cols > .panel-box {
+    break-inside: avoid;
+    margin-bottom: 6px;
+    border-width: 1px;
+    border-radius: 6px;
+  }
+
+  /* The box that is worked with has the right-hand column to itself; the last row takes up its extra length */
+  .inspector-dock[data-sheet="full"] .inspector-cols:has(> .second-col) {
+    display: grid;
+    grid-template: repeat(11, auto) 1fr / minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .inspector-dock[data-sheet="full"] .inspector-cols > .second-col {
+    grid-area: 1 / 2 / -1;
+    align-self: start;
+  }
+
+  .inspector-dock[data-sheet="full"] .queue-item-controls {
+    flex-wrap: wrap;
+  }
+
+  .inspector-dock[data-sheet="full"] .turn-log-panel .log-list {
+    max-height: calc(100dvh - 116px);
   }
 
   /* Width is plentiful and height is not: no title bar, only a slim column for the close button */
   .modal-card {
     flex-direction: row-reverse;
-    max-height: 100dvh;
-    border-radius: 0;
   }
 
   .modal-header {
@@ -4103,7 +4369,24 @@ html[data-text-scale="130"] .toast-container {
     gap: 6px;
   }
 
-  /* One line of controls (which report, then its filters) and the rest is table */
+  /* Where the top row stays put, the close button floats at the end of it */
+  :is(#modal-reports, #modal-designer) .modal-card {
+    position: relative;
+  }
+
+  :is(#modal-reports, #modal-designer) .modal-header {
+    position: absolute;
+    top: 0;
+    right: 0;
+    z-index: 5;
+  }
+
+  .des-mobile-tabs,
+  :is(#modal-reports, #modal-designer) .spectator-emp-bar {
+    width: auto;
+    margin-right: 48px;
+  }
+
   #reports-modal-body {
     display: grid;
     grid-template: auto minmax(0, 1fr) auto / auto minmax(0, 1fr);
@@ -4119,13 +4402,11 @@ html[data-text-scale="130"] .toast-container {
     display: contents;
   }
 
-  .reports-tabs-strip,
   .reports-scores-btn {
     display: none;
   }
 
   .reports-tab-select {
-    display: block;
     max-width: 210px;
   }
 
@@ -4139,7 +4420,7 @@ html[data-text-scale="130"] .toast-container {
     grid-column: 2;
     display: flex;
     flex-wrap: nowrap !important;
-    margin: 0 !important;
+    margin: 0 48px 0 0 !important;
     overflow-x: auto;
     white-space: nowrap;
   }
@@ -4148,10 +4429,6 @@ html[data-text-scale="130"] .toast-container {
   .reports-filter > .quick-list {
     flex-shrink: 0;
     flex-wrap: nowrap;
-  }
-
-  #reports-modal-body > .report-table-wrap {
-    max-height: none;
   }
 
   .report-table th {
@@ -4163,13 +4440,6 @@ html[data-text-scale="130"] .toast-container {
     height: 44px;
   }
 
-  /* The chart is what you came for. Rank and scores are on the scoreboard, the timeline under the year. */
-  .victory-hero-live,
-  #victory-modal-body > .row-between > .muted,
-  #arena-modal-body .arena-swipe-hint {
-    display: none;
-  }
-
   #arena-modal-body .arena-top-bar {
     flex-flow: row nowrap;
   }
@@ -4177,16 +4447,6 @@ html[data-text-scale="130"] .toast-container {
   #arena-modal-body .arena-top-bar .row-actions {
     flex: none;
     width: auto;
-  }
-
-  #victory-modal-body .quick-list {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    white-space: nowrap;
-  }
-
-  #victory-modal-body .quick-chip {
-    flex-shrink: 0;
   }
 
   /* Filters and the search box share a line, and the list takes the rest */
@@ -4213,13 +4473,9 @@ html[data-text-scale="130"] .toast-container {
     overflow: visible;
   }
 
-  .swipe-hint.mobile-only:not(.hidden) {
-    display: none !important;
-  }
-
-  #modal-designer .modal-card {
-    height: 100dvh;
-    max-height: 100dvh;
+  .des-list {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
   }
 
   #modal-designer .modal-body {
@@ -4231,86 +4487,74 @@ html[data-text-scale="130"] .toast-container {
     padding: 4px 8px;
   }
 
-  /* No title bar: its height goes to the board and full-size playback controls */
+  /* The board takes the full height, and everything else goes beside it */
   #modal-vcr .modal-card {
     position: relative;
   }
 
   #modal-vcr .modal-header {
     position: absolute;
-    top: 4px;
-    right: 8px;
+    top: 0;
+    right: 0;
     z-index: 2;
-    padding: 0;
-    border: none;
-  }
-
-  #modal-vcr .modal-header h2 {
-    display: none;
   }
 
   #modal-vcr .modal-body {
-    padding: 5px 10px;
-    gap: 5px;
+    display: grid;
+    grid-template: auto auto auto minmax(0, 1fr) / min(100dvh - 12px, 100vw - 390px) minmax(0, 1fr);
+    align-items: start;
+    gap: 4px 8px;
+    height: 100dvh;
+    padding: 6px 8px;
+    overflow: hidden;
+  }
+
+  .vcr-layout,
+  .vcr-board-col {
+    display: contents !important;
+  }
+
+  #vcr-canvas {
+    grid-area: 1 / 1 / -1;
+    width: 100%;
   }
 
   .vcr-top-bar {
     flex-wrap: wrap;
     gap: 4px;
+    padding-right: 48px;
     padding-bottom: 2px;
-    padding-right: 52px;
   }
 
   .vcr-meta-strip {
-    font-size: 11px;
-    gap: 5px;
     flex-wrap: wrap;
     white-space: normal;
+    font-size: 12px;
   }
 
   .vcr-force-tally {
     flex-wrap: wrap;
   }
 
-  .vcr-layout {
-    grid-template-columns: 366px 1fr !important;
-    gap: 8px;
-    align-items: start;
-  }
-
-  .vcr-board-col {
-    gap: 4px;
-  }
-
-  #vcr-canvas {
-    width: 184px !important;
-    height: 184px !important;
-    max-width: none !important;
-    margin: 0 auto !important;
-  }
-
   .vcr-controls-row {
+    flex-wrap: nowrap;
     gap: 2px;
   }
 
   .vcr-scrubber-row {
     gap: 6px;
+    width: 100%;
   }
 
   #vcr-step-label {
     min-width: 72px;
-    font-size: 11px;
+    font-size: 12px;
   }
 
   .vcr-side-col {
-    max-height: calc(100dvh - 112px);
+    height: 100%;
     overflow-y: auto;
     gap: 6px;
-    padding-right: 2px;
-  }
-
-  #vcr-play {
-    flex: 1.35 0 auto;
   }
 
   .vcr-roster {
@@ -4349,7 +4593,8 @@ html[data-text-scale="130"] .toast-container {
 
   #modal-vcr .vcr-controls-row .btn-sm,
   #modal-vcr .vcr-controls-row select {
-    flex: 1 1 44px;
+    flex: 1 1 0;
+    min-width: 44px;
     padding: 2px !important;
   }
 
@@ -4357,10 +4602,17 @@ html[data-text-scale="130"] .toast-container {
   body.mobile-sheet-open .toast-container,
   body.mobile-plot-active .toast-container {
     top: auto !important;
-    bottom: calc(54px + env(safe-area-inset-bottom, 0px)) !important;
-    left: 162px !important;
+    bottom: 8px !important;
+    left: auto !important;
+    right: 8px !important;
+    width: min(340px, 48vw);
+  }
+
+  /* Over the map, not over the open panel */
+  body.mobile-sheet-open .toast-container {
+    left: 84px !important;
     right: auto !important;
-    max-width: calc(52vw - 172px);
+    width: min(340px, 52vw - 92px);
   }
 }
 
@@ -5195,10 +5447,6 @@ html[data-text-scale="130"] .toast-container {
   display: none;
 }
 
-.arena-swipe-hint {
-  display: none;
-}
-
 .arena-filter-row {
   display: flex;
   align-items: center;
@@ -5490,10 +5738,6 @@ html[data-text-scale="130"] .toast-container {
   .arena-filters-secondary.open {
     display: flex;
   }
-  .arena-swipe-hint {
-    display: block;
-    margin-bottom: 6px;
-  }
   .arena-bot-form,
   .arena-wasm-form {
     grid-template-columns: 1fr;
@@ -5515,6 +5759,6 @@ html[data-text-scale="130"] .toast-container {
   }
   .arena-bot-name-cell {
     flex-wrap: wrap;
-    width: 190px;
+    width: 180px;
   }
 }
