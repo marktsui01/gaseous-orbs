@@ -487,8 +487,12 @@ async function main() {
       };
     })()`);
     assert(chooser.rows.length >= 2 && chooser.onTop, `Chooser lists every candidate, above the sheet: ${JSON.stringify(chooser)}`);
+    assert(
+      chooser.rows.some((row) => /(Colony ship|Scout|Warship|Freighter) • \d+ ship/.test(row)),
+      `Fleets in the list say what kind of ship they are: ${JSON.stringify(chooser)}`
+    );
     await checkTapTargets("390x844 Which one?");
-    await cdp.eval(`document.querySelector('.map-choice .icon-fleet').closest("button").click()`);
+    await cdp.eval(`document.querySelector('.map-choice .map-choice-ship').closest("button").click()`);
     await cdp.waitFor(
       `document.getElementById("map-chooser").classList.contains("hidden") &&
        document.querySelector('.inspector-dock').dataset.sheet === "half" &&
@@ -800,7 +804,89 @@ async function main() {
         await cdp.eval(`document.querySelector('[data-close="${id}"]').click()`);
       }
     }
+
+    // Sideways, a report is mostly its table, and ticking a fleet does not move the rows
     await setMobileViewport(cdp, 844, 390);
+    await cdp.eval(`document.getElementById("btn-mob-reports").click()`);
+    await cdp.eval(`(() => { const s = document.querySelector(".reports-tab-select"); s.value = "fleets"; s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    const fleetRows = `(() => {
+      const wrap = document.querySelector("#modal-reports .report-table-wrap").getBoundingClientRect();
+      const row = document.querySelector("#modal-reports tbody tr").getBoundingClientRect();
+      const bar = document.querySelector(".fleet-report-bulk-bar").getBoundingClientRect();
+      return { share: (Math.min(wrap.bottom, innerHeight) - row.top) / innerHeight, rowTop: row.top, bar: bar.height, barBottom: bar.bottom };
+    })()`;
+    const untickedRows = await cdp.eval(fleetRows);
+    assert(untickedRows.share > 0.65 && untickedRows.bar === 0, `Fleet rows get most of a sideways screen: ${JSON.stringify(untickedRows)}`);
+    await cdp.eval(`document.querySelector("[data-rep-fleet-select]").click()`);
+    const tickedRows = await cdp.eval(fleetRows);
+    assert(
+      tickedRows.rowTop === untickedRows.rowTop && tickedRows.bar >= 44 && tickedRows.barBottom <= 390,
+      `Buttons for ticked fleets appear below the table: ${JSON.stringify(tickedRows)}`
+    );
+    await cdp.eval(`document.getElementById("rep-fleets-clear-sel").click()`);
+    await cdp.eval(`document.querySelector('[data-close="modal-reports"]').click()`);
+
+    // Sideways, the map's own buttons sit in the gap of the top bar
+    for (const [w, h] of [[844, 390], [667, 375]]) {
+      await setMobileViewport(cdp, w, h);
+      await new Promise((res) => setTimeout(res, 200));
+      const gap = await cdp.eval(`(() => {
+        const box = (id) => document.getElementById(id).getBoundingClientRect().toJSON();
+        const hud = document.querySelector(".hud-bar").getBoundingClientRect();
+        const left = Math.max(...[...document.querySelectorAll(".hud-left > *")].map((e) => e.getBoundingClientRect().right));
+        const right = Math.min(...[...document.querySelectorAll(".hud-right > :not(#btn-end-turn)")].map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0).map((r) => r.left));
+        return { left, right, hud: hud.bottom, find: box("btn-jump-picker"), tools: box("btn-map-tools") };
+      })()`);
+      assert(
+        gap.find.left >= gap.left && gap.tools.right <= gap.right && gap.tools.bottom <= gap.hud,
+        `Find and Tools fit between the year and the alerts at ${w}x${h}: ${JSON.stringify(gap)}`
+      );
+      await checkTapTargets(`${w}x${h} map`);
+    }
+
+    // Map text and icon sizes, and the panel that holds them, on every shape of phone
+    const canvasPixels = `document.getElementById("starmap-canvas").toDataURL()`;
+    for (const [w, h] of [[360, 640], [390, 844], [667, 375], [844, 390]]) {
+      await setMobileViewport(cdp, w, h);
+      await new Promise((res) => setTimeout(res, 200));
+      await cdp.click("#btn-map-tools", "Open map tools for sizes");
+      await cdp.click("#btn-map-layers", "Open Layers for sizes");
+      const panel = await cdp.eval(`(() => {
+        const r = document.getElementById("map-layers-popover").getBoundingClientRect();
+        const nav = document.getElementById("mobile-bottom-nav").getBoundingClientRect();
+        return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= nav.top;
+      })()`);
+      assert(panel, `Layers panel fits the screen at ${w}x${h}`);
+      await checkTapTargets(`${w}x${h} Layers panel`);
+      await cdp.click("#btn-map-tools", "Close map tools after sizes");
+    }
+    const normalSizes = await cdp.eval(canvasPixels);
+    for (const kind of ["text", "icons"]) {
+      await cdp.eval(`document.querySelector('[data-map-size-group="${kind}"] [data-size="small"]').click()`);
+    }
+    assert.deepEqual(
+      await cdp.eval(`[localStorage.getItem("stars_map_text_size"), localStorage.getItem("stars_map_icon_size"), document.querySelector('[data-map-size-cycle="icons"]').textContent]`),
+      ["small", "small", "Map icons: Small"],
+      "Map sizes are remembered and shown in the menu"
+    );
+    assert((await cdp.eval(canvasPixels)) !== normalSizes, "Small text and icons change the map");
+    for (const kind of ["text", "icons"]) {
+      await cdp.eval(`document.querySelector('[data-map-size-group="${kind}"] [data-size="normal"]').click()`);
+    }
+
+    // Full-screen map: all of the screen, bars back while a sheet is open, and out again
+    await cdp.click("#btn-map-full", "Full-screen map");
+    const mapHeight = `Math.round(document.getElementById("starmap-canvas").getBoundingClientRect().height)`;
+    assert.equal(await cdp.eval(mapHeight), 390, "Full-screen map fills the phone");
+    await cdp.eval(`document.querySelector('[data-mobile-nav="planet"]').click()`);
+    assert(
+      await cdp.eval(`document.getElementById("mobile-bottom-nav").getBoundingClientRect().height > 0 && document.getElementById("btn-end-turn").getBoundingClientRect().height > 0`),
+      "The bars are there while a sheet is open"
+    );
+    await cdp.click('[data-mobile-nav="map"]', "Back to the full-screen map");
+    assert.equal(await cdp.eval(mapHeight), 390, "Closing the sheet returns to the full-screen map");
+    await cdp.click("#btn-map-full", "Leave the full-screen map");
+    assert((await cdp.eval(mapHeight)) < 390, "The bars return");
     await cdp.click('[data-mobile-nav="planet"]', "Open Planet sheet in landscape");
     await cdp.waitFor(
       `document.querySelector('.inspector-dock')?.getAttribute('data-sheet') === 'half'`,
@@ -1043,7 +1129,7 @@ async function main() {
     if (cdp) cdp.close();
     await stopProc(chromeChild);
     await stopProc(serverChild);
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 

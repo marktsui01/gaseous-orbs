@@ -1057,6 +1057,7 @@ async function main() {
       enemyFleets: true,
       patrolZones: true,
       idleFleets: true,
+      shipTypes: true,
     });
     {
       const planetA = { id: 101, name: "Kestrel", x: 100, y: 200 };
@@ -2501,6 +2502,63 @@ async function main() {
       icon: "planet",
     });
     assert.equal(describeMapHit(hitState, { kind: "planet", item: { id: 8, name: "X", intel: { owner: 2 } } }).tone, "enemy");
+
+    // Ship type icons: parts decide, then the hull; unidentified enemies stay unidentified
+    const { fleetShipType, SHIP_TYPES, shipTypeLookup, shipTypeOfDesign } = await import(
+      pathToFileURL(path.join(ROOT, "web", "src", "ship_icons.js")).href
+    );
+    const shipLookup = shipTypeLookup({
+      hulls: [
+        { id: "Scout" },
+        { id: "Destroyer" },
+        { id: "SuperMineLayer" },
+        { id: "Freighter", cargo_capacity: 70 },
+        { id: "Tanker", fuel_gen_per_year: 200 },
+      ],
+      components: [
+        { id: "Laser", kind: { Beam: {} } },
+        { id: "Torp", kind: { Torpedo: {} } },
+        { id: "Cherry", kind: { Bomb: {} } },
+        { id: "Pod", kind: "ColonyPod" },
+        { id: "Drill", kind: { Miner: {} } },
+        { id: "Layer", kind: { MineLayer: {} } },
+      ],
+    });
+    const shipDesign = (id, hull, ...parts) => ({ id, hull, slots: parts.map((component) => ({ component, count: 1 })) });
+    for (const [hull, parts, type] of [
+      ["Scout", [], "scout"],
+      ["Freighter", [], "freighter"],
+      ["Freighter", ["Pod"], "colony"],
+      ["Freighter", ["Laser"], "warship"],
+      ["Tanker", [], "tanker"],
+      ["Destroyer", ["Torp"], "warship"],
+      ["Destroyer", ["Laser", "Cherry"], "bomber"],
+      ["Destroyer", ["Laser", "Layer"], "warship"],
+      ["SuperMineLayer", ["Laser", "Layer"], "minelayer"],
+      ["Scout", ["Drill"], "miner"],
+      ["NoSuchHull", [], "unknown"],
+    ]) {
+      assert.equal(shipTypeOfDesign(shipDesign(1, hull, ...parts), shipLookup), type, `${hull} with ${parts} is a ${type}`);
+    }
+    const emptySlot = { id: 1, hull: "Scout", slots: [{ component: "Laser", count: 0 }] };
+    assert.equal(shipTypeOfDesign(emptySlot, shipLookup), "scout", "A slot with nothing in it does not arm a ship");
+    const typeState = {
+      view: { empire: { id: 1, designs: [shipDesign(1, "Scout"), shipDesign(2, "Destroyer", "Laser"), shipDesign(3, "Freighter")] } },
+    };
+    assert.equal(fleetShipType(typeState, { owner: 1, ships: { 1: 5, 2: 1, 3: 0 } }, shipLookup), "warship");
+    assert.equal(fleetShipType(typeState, { owner: 1, ships: { 1: 5, 2: 0 } }, shipLookup), "scout");
+    assert.equal(
+      fleetShipType(typeState, { owner: 2, name: "Scout #1", ships_by_design: [] }, shipLookup),
+      "unknown",
+      "An enemy you have not identified must not be given away"
+    );
+    assert.equal(
+      fleetShipType(typeState, { owner: 2, ships_by_design: [[shipDesign(1, "Destroyer", "Cherry"), 2]] }, shipLookup),
+      "bomber"
+    );
+    for (const [type, { points }] of Object.entries(SHIP_TYPES)) {
+      assert(points.every(([x, y]) => Math.hypot(x, y) <= 1.5), `${type} icon stays within its marker`);
+    }
 
     console.log("UI UNIT PASS: 150+ catalog, queue, cargo, helper, vector, battle, minefield, overlay, timeline, sparkline, score-graphs, mining, Race Wizard, Designer P0-P2, Starbase parity, VCR P0-P2 & Waypoint Reorder checks verified.");
 

@@ -37,6 +37,7 @@ import {
 import { ArenaModalController } from "./arena.js";
 import { DesignerController } from "./designer.js";
 import { describeMapHit } from "./map_touch.js";
+import { shipIconSvg, shipLegendHtml, SHIP_TYPES } from "./ship_icons.js";
 import { renderInspector } from "./planet_panel.js";
 import { ReportsController } from "./reports.js";
 import { DEFAULT_MAP_LAYERS, formatCompactMass, formatCompactPop, StarmapView } from "./starmap.js";
@@ -53,7 +54,12 @@ function fmtCompactHud(n) {
   return String(v);
 }
 
-const TEXT_SCALES = [100, 115, 130];
+const TEXT_SCALES = [85, 100, 115, 130];
+const MAP_SIZE_LABELS = { small: "Small", normal: "Normal", large: "Large" };
+const MAP_SIZES = {
+  text: { label: "Map text", scale: { small: 0.78, normal: 1, large: 1.22 } },
+  icons: { label: "Map icons", scale: { small: 0.68, normal: 1, large: 1.3 } },
+};
 const THEMES = ["soft", "warm", "classic"];
 const THEME_LABELS = { soft: "Soft", warm: "Warm", classic: "Classic" };
 const SCANNER_MODES = ["coverage", "selected", "off"];
@@ -71,12 +77,7 @@ function loadSavedMapLayers() {
     const raw = localStorage.getItem("stars_map_layers_v1");
     if (!raw) return { ...DEFAULT_MAP_LAYERS };
     const parsed = JSON.parse(raw);
-    return {
-      minefields: parsed.minefields !== false,
-      friendlyFleets: parsed.friendlyFleets !== false,
-      enemyFleets: parsed.enemyFleets !== false,
-      patrolZones: parsed.patrolZones !== false,
-    };
+    return Object.fromEntries(Object.keys(DEFAULT_MAP_LAYERS).map((key) => [key, parsed[key] !== false]));
   } catch {
     return { ...DEFAULT_MAP_LAYERS };
   }
@@ -112,6 +113,10 @@ const state = {
   theme: localStorage.getItem("stars_theme") || "soft",
   scannerMode: localStorage.getItem("stars_scanner_mode") || "coverage",
   mapLayers: loadSavedMapLayers(),
+  mapSizes: {
+    text: localStorage.getItem("stars_map_text_size"),
+    icons: localStorage.getItem("stars_map_icon_size"),
+  },
   historyNodes: [],
   historyGameId: null,
   historyPov: null,
@@ -295,6 +300,7 @@ const els = {
   layerEnemyFleets: document.getElementById("layer-enemy-fleets"),
   layerPatrolZones: document.getElementById("layer-patrol-zones"),
   layerIdleFleets: document.getElementById("layer-idle-fleets"),
+  layerShipTypes: document.getElementById("layer-ship-types"),
   btnTextScale: document.getElementById("btn-text-scale"),
   btnTheme: document.getElementById("btn-theme"),
   savedGamesList: document.getElementById("saved-games-list"),
@@ -381,13 +387,40 @@ const els = {
 // A phone held sideways: larger models are wider than 860px there but still under 480px tall.
 // Keep in step with the @media queries in styles.css, like isPhoneLayout.
 const PHONE_LANDSCAPE_QUERY = "(max-width: 960px) and (max-height: 480px) and (orientation: landscape)";
-const PHONE_TEXT_SCALES = { 100: 1, 115: 1.12, 130: 1.25 };
+const PHONE_TEXT_SCALES = { 85: 1, 100: 1, 115: 1.12, 130: 1.25 };
+
+/** Sideways, height is scarce and the top bar has a gap: Find, View and Tools go there if they fit. */
+function placeMapToolbar() {
+  const toolbar = document.getElementById("map-toolbar");
+  const shown = (side) => [...document.querySelectorAll(`.${side} > :not(#btn-end-turn)`)].filter((el) => el.offsetWidth > 0);
+  const sideways = window.matchMedia(PHONE_LANDSCAPE_QUERY).matches;
+  const from = sideways ? Math.max(0, ...shown("hud-left").map((el) => el.getBoundingClientRect().right)) + 8 : 0;
+  const to = sideways ? Math.min(window.innerWidth, ...shown("hud-right").map((el) => el.getBoundingClientRect().left)) - 8 : 0;
+  const fits = to - from >= 150;
+  toolbar.classList.toggle("in-hud", fits);
+  toolbar.classList.toggle("in-hud-tight", fits && to - from < 290);
+  toolbar.style.setProperty("--hud-gap-left", `${from}px`);
+  toolbar.style.setProperty("--hud-gap-right", `${window.innerWidth - to}px`);
+}
+
+/** Phones: nothing but the map, until something on it is opened. */
+function setMapFull(full) {
+  document.body.classList.toggle("map-full", full);
+  const btn = document.getElementById("btn-map-full");
+  btn?.classList.toggle("active", full);
+  btn?.setAttribute("aria-pressed", String(full));
+  setMapToolsOpen(false);
+  syncMapLayout();
+  starmap.resize();
+  starmap.fitGalaxy();
+}
 
 /** Tells the map how to draw itself and which part of it panels leave visible. */
 function syncMapLayout() {
   if (!starmap) return;
   const phone = isPhoneLayout();
   starmap.setCompact(phone, PHONE_TEXT_SCALES[state.textScale] || 1);
+  placeMapToolbar();
   const canvas = document.getElementById("starmap-canvas")?.getBoundingClientRect();
   if (!phone || !canvas) {
     starmap.setInsets();
@@ -405,7 +438,7 @@ function syncMapLayout() {
     starmap.setInsets({ bottom: Math.max(0, canvas.bottom - canvas.top - Math.max(120, sheetTop - canvas.top)) });
   } else {
     const toolbarH = document.getElementById("map-toolbar")?.offsetHeight || 0;
-    starmap.setInsets({ top: toolbarH + 8, bottom: 60 });
+    starmap.setInsets({ top: document.body.classList.contains("map-full") ? 0 : toolbarH + 8, bottom: 60 });
   }
 }
 
@@ -424,6 +457,8 @@ function applyMobileSheetState() {
   const showPlot = isPhoneLayout() && Boolean(starmap?.plotMode) && state.selection.type === "fleet";
   document.body.classList.toggle("mobile-sheet-open", sheet !== "closed");
   document.body.classList.toggle("mobile-plot-active", showPlot);
+  // The bars come back while something is open, which changes the map's height
+  if (document.body.classList.contains("map-full")) starmap.resize();
   syncMapLayout();
   if (els.btnSheetExpand) {
     els.btnSheetExpand.textContent = sheet === "full" ? "▼" : "▲";
@@ -528,9 +563,15 @@ function openMapChooser(hits, onPick, { forPlot = false } = {}) {
   list.innerHTML = hits
     .map((hit, idx) => {
       const d = describeMapHit(state.gameState, hit);
+      const type = d.icon === "fleet" ? starmap.shipTypeOf([hit.item]) : "unknown";
+      const icon =
+        d.icon === "fleet"
+          ? `<i class="map-choice-ship" aria-hidden="true">${shipIconSvg(type)}</i>`
+          : `<i class="map-choice-icon icon-${d.icon}" aria-hidden="true"></i>`;
+      const detail = type === "unknown" ? d.detail : `${SHIP_TYPES[type].label} • ${d.detail}`;
       return `<button type="button" class="map-choice tone-${d.tone}" data-choice="${idx}">
-        <i class="map-choice-icon icon-${d.icon}" aria-hidden="true"></i>
-        <span><strong>${escHtml(d.title)}</strong><span class="map-choice-detail">${escHtml(d.detail)}</span></span>
+        ${icon}
+        <span><strong>${escHtml(d.title)}</strong><span class="map-choice-detail">${escHtml(detail)}</span></span>
       </button>`;
     })
     .join("");
@@ -672,6 +713,48 @@ function applyTextScale(scale) {
   syncToastBottom();
 }
 
+/** Size of the names or the markers on the map, apart from the size of all other text. */
+function applyMapSize(kind, size) {
+  const valid = size in MAP_SIZE_LABELS ? size : "normal";
+  state.mapSizes[kind] = valid;
+  localStorage.setItem(kind === "text" ? "stars_map_text_size" : "stars_map_icon_size", valid);
+  starmap.setMapSizes({
+    text: MAP_SIZES.text.scale[state.mapSizes.text],
+    icons: MAP_SIZES.icons.scale[state.mapSizes.icons],
+  });
+  document.querySelectorAll(`[data-map-size-group="${kind}"] [data-size]`).forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.size === valid);
+    btn.setAttribute("aria-pressed", String(btn.dataset.size === valid));
+  });
+  document.querySelectorAll(`[data-map-size-cycle="${kind}"]`).forEach((btn) => {
+    btn.textContent = `${MAP_SIZES[kind].label}: ${MAP_SIZE_LABELS[valid]}`;
+  });
+}
+
+function wireMapSizes() {
+  document.querySelectorAll("[data-map-size-group]").forEach((group) => {
+    group.innerHTML = Object.entries(MAP_SIZE_LABELS)
+      .map(([size, label]) => `<button type="button" class="quick-chip" data-size="${size}">${label}</button>`)
+      .join("");
+    group.addEventListener("click", (e) => {
+      const size = e.target.closest("[data-size]")?.dataset.size;
+      if (size) applyMapSize(group.dataset.mapSizeGroup, size);
+    });
+  });
+  document.querySelectorAll("[data-map-size-cycle]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const kind = btn.dataset.mapSizeCycle;
+      const sizes = Object.keys(MAP_SIZE_LABELS);
+      applyMapSize(kind, sizes[(sizes.indexOf(state.mapSizes[kind]) + 1) % sizes.length]);
+    })
+  );
+  document.querySelectorAll("[data-ship-legend]").forEach((el) => {
+    el.innerHTML = shipLegendHtml();
+  });
+  applyMapSize("text", state.mapSizes.text);
+  applyMapSize("icons", state.mapSizes.icons);
+}
+
 function applyTheme(theme) {
   const valid = THEMES.includes(theme) ? theme : "soft";
   state.theme = valid;
@@ -722,6 +805,7 @@ function applyMapLayers(nextLayers = {}) {
   if (els.layerEnemyFleets) els.layerEnemyFleets.checked = state.mapLayers.enemyFleets !== false;
   if (els.layerPatrolZones) els.layerPatrolZones.checked = state.mapLayers.patrolZones !== false;
   if (els.layerIdleFleets) els.layerIdleFleets.checked = state.mapLayers.idleFleets !== false;
+  if (els.layerShipTypes) els.layerShipTypes.checked = state.mapLayers.shipTypes !== false;
   if (els.btnMapLayers) {
     const keys = Object.keys(DEFAULT_MAP_LAYERS);
     const activeCount = keys.filter((k) => state.mapLayers[k] !== false).length;
@@ -3100,6 +3184,7 @@ function renderHud() {
     renderAlertsContainers();
   }
   applyMobileSheetState();
+  placeMapToolbar();
 }
 
 function captureInspectorUiState() {
@@ -5162,6 +5247,9 @@ function wireStaticControls() {
   document.getElementById("btn-zoom-in")?.addEventListener("click", () => starmap.zoomBy(1.2));
   document.getElementById("btn-zoom-out")?.addEventListener("click", () => starmap.zoomBy(0.83));
   document.getElementById("btn-zoom-fit")?.addEventListener("click", () => starmap.fitGalaxy());
+  document.getElementById("btn-map-full")?.addEventListener("click", () =>
+    setMapFull(!document.body.classList.contains("map-full"))
+  );
 
   els.btnToggleScanners?.addEventListener("click", cycleScannerMode);
 
@@ -5200,6 +5288,8 @@ function wireStaticControls() {
   wireLayerCheckbox(els.layerEnemyFleets, "enemyFleets");
   wireLayerCheckbox(els.layerPatrolZones, "patrolZones");
   wireLayerCheckbox(els.layerIdleFleets, "idleFleets");
+  wireLayerCheckbox(els.layerShipTypes, "shipTypes");
+  wireMapSizes();
 
   els.btnHudAlerts?.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -5683,7 +5773,8 @@ function wireStaticControls() {
     }
     renderJumpResults("", true);
     openModal("modal-jump");
-    setTimeout(() => inp?.focus(), 0);
+    // Sideways, the on-screen keyboard would cover the whole list
+    if (!window.matchMedia(PHONE_LANDSCAPE_QUERY).matches) setTimeout(() => inp?.focus(), 0);
   }
 
   els.hudVictoryBadge?.addEventListener("click", () => {
@@ -5832,7 +5923,7 @@ function wireStaticControls() {
       );
       const inp = document.getElementById("jump-search-input");
       renderJumpResults(inp?.value || "", true);
-      inp?.focus();
+      if (!window.matchMedia(PHONE_LANDSCAPE_QUERY).matches) inp?.focus();
     })
   );
   document.getElementById("jump-search-input")?.addEventListener("input", (e) => {
@@ -6982,6 +7073,7 @@ async function boot() {
   applyLoadedGame(null, false, { clearLastGame: false, keepSpectateUrl: true });
   try {
     state.catalog = await api.catalog();
+    starmap.setCatalog(state.catalog);
     raceWizard.setCatalog(state.catalog);
     await bootAuth();
   } catch (err) {

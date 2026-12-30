@@ -695,7 +695,7 @@ function renderPlanetTab(container, ctx, selection) {
   bodyHtml += `
     <div class="panel-box">
       <div class="row-between" style="margin-bottom:6px;flex-wrap:wrap;gap:6px;">
-        <h3 style="min-width:0;">${escHtml(owned.name)} <span class="muted mono">(${Math.round(owned.x)}, ${Math.round(owned.y)})</span>${isArOrbital ? ` <span class="badge badge-info">AR Orbital</span>` : ""}</h3>
+        <h3 style="min-width:0;"><span class="sheet-repeats">${escHtml(owned.name)} </span><span class="muted mono">(${Math.round(owned.x)}, ${Math.round(owned.y)})</span>${isArOrbital ? ` <span class="badge badge-info">AR Orbital</span>` : ""}</h3>
         ${sbDesign ? `<span class="badge badge-ok" title="${escHtml(sbDesign.name + sbDockNote)}">SB: ${escHtml(sbDesign.name)}${escHtml(sbDockNote)}</span>` : `<span class="badge badge-warn">No Starbase</span>`}
       </div>
       <div class="stat-grid">
@@ -1837,13 +1837,13 @@ function renderFleetTab(container, ctx, scannedFleet) {
     .filter(Boolean)
     .join("");
   html += `
-    <div class="panel-box">
+    <div class="panel-box fleet-identity">
       <div style="margin-bottom:6px;">
-        <h3 style="margin:0 0 2px 0;">${escHtml(fleet.name)}</h3>
+        <h3 class="sheet-repeats" style="margin:0 0 2px 0;">${escHtml(fleet.name)}</h3>
         <div class="mono muted" style="font-size:calc(12.5px * var(--fs-scale));">${escHtml(resolveFleetLocationLabel(gameState, fleet.x, fleet.y, { prefixOrbit: true }))} • Ideal W${maxWarp}${freeWarp > 0 ? ` • Free W${freeWarp}` : ""}</div>
       </div>
       ${fleetStatusBadges ? `<div class="row-actions" style="margin-bottom:6px;flex-wrap:wrap;">${fleetStatusBadges}</div>` : ""}
-      <div class="row-actions" style="margin-bottom:6px;flex-wrap:nowrap;gap:6px;">
+      <div class="row-actions fleet-rename-row" style="margin-bottom:6px;flex-wrap:nowrap;gap:6px;">
         <input id="fleet-rename-input" type="text" value="${escHtml(fleet.name)}" style="flex:1;min-width:0;" />
         <button id="btn-fleet-rename" class="btn btn-sm" style="flex-shrink:0;">Rename</button>
       </div>

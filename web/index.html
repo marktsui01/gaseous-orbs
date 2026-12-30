@@ -105,6 +105,9 @@
             <button id="btn-zoom-in" class="btn-icon" title="Zoom In">+</button>
             <button id="btn-zoom-out" class="btn-icon" title="Zoom Out">−</button>
             <button id="btn-zoom-fit" class="btn-icon" title="Fit Galaxy">Fit</button>
+            <button id="btn-map-full" class="btn-icon mobile-only" type="button" aria-pressed="false" aria-label="Full-screen map">
+              <svg class="full-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6" /></svg>
+            </button>
           </div>
           <button id="btn-map-tools" class="btn-icon mobile-only" type="button" aria-expanded="false" aria-controls="map-toolbar" title="Show map tools">Tools</button>
           <button id="btn-toggle-scanners" class="btn-icon active" title="Cycle Scanners: Coverage / Selected / Off (R)">Scanners</button>
@@ -122,15 +125,30 @@
           <div class="layers-menu-wrap">
             <button id="btn-map-layers" class="btn-icon" type="button" aria-expanded="false" aria-haspopup="true" title="Toggle visible starmap layers">Layers</button>
             <div id="map-layers-popover" class="map-layers-popover hidden" role="menu" aria-label="Starmap Layers">
+              <div>
+                <div class="layers-pop-title">Map Text Size</div>
+                <div class="map-size-row" role="group" aria-label="Map text size" data-map-size-group="text"></div>
+              </div>
+              <div>
+                <div class="layers-pop-title">Map Icon Size</div>
+                <div class="map-size-row" role="group" aria-label="Map icon size" data-map-size-group="icons"></div>
+              </div>
               <div class="layers-pop-title">Starmap Layers</div>
-              <label class="layer-toggle-row"><input type="checkbox" id="layer-minefields" checked /><span>Minefields</span></label>
-              <label class="layer-toggle-row"><input type="checkbox" id="layer-friendly-fleets" checked /><span>Friendly Fleets</span></label>
-              <label class="layer-toggle-row"><input type="checkbox" id="layer-enemy-fleets" checked /><span>Enemy Fleets</span></label>
-              <label class="layer-toggle-row"><input type="checkbox" id="layer-patrol-zones" checked /><span>Patrol Zones</span></label>
-              <label class="layer-toggle-row"><input type="checkbox" id="layer-idle-fleets" checked /><span>Idle Fleet Markers</span></label>
+              <div class="layer-toggles">
+                <label class="layer-toggle-row"><input type="checkbox" id="layer-minefields" checked /><span>Minefields</span></label>
+                <label class="layer-toggle-row"><input type="checkbox" id="layer-friendly-fleets" checked /><span>Friendly Fleets</span></label>
+                <label class="layer-toggle-row"><input type="checkbox" id="layer-enemy-fleets" checked /><span>Enemy Fleets</span></label>
+                <label class="layer-toggle-row"><input type="checkbox" id="layer-patrol-zones" checked /><span>Patrol Zones</span></label>
+                <label class="layer-toggle-row"><input type="checkbox" id="layer-idle-fleets" checked /><span>Idle Fleet Markers</span></label>
+                <label class="layer-toggle-row"><input type="checkbox" id="layer-ship-types" checked /><span>Ship Type Icons</span></label>
+              </div>
+              <div class="layers-pop-legend">
+                <div class="layers-pop-title">Ship Icons</div>
+                <div class="ship-legend" data-ship-legend></div>
+              </div>
             </div>
           </div>
-          <button id="btn-text-scale" class="btn-icon" title="Cycle UI text size (100% / 115% / 130%)">Text: 100%</button>
+          <button id="btn-text-scale" class="btn-icon" title="Cycle UI text size (85% / 100% / 115% / 130%)">Text: 100%</button>
           <button id="btn-theme" class="btn-icon" title="Cycle color theme (Soft Slate / Warm Dusk / Classic)">Theme: Soft</button>
           <button id="btn-account" class="btn-icon" type="button" title="Account &amp; Saved Login Tokens">Account</button>
           <span id="map-cursor-coords" class="mono muted">(0, 0)</span>
@@ -300,6 +318,8 @@
             <button id="btn-mob-arena" class="btn" type="button">AI Arena</button>
             <button id="btn-mob-text-scale" class="btn" type="button">Text: 100%</button>
             <button id="btn-mob-theme" class="btn" type="button">Theme: Soft</button>
+            <button class="btn" type="button" data-map-size-cycle="text">Map text: Normal</button>
+            <button class="btn" type="button" data-map-size-cycle="icons">Map icons: Normal</button>
             <button id="btn-mob-account" class="btn" type="button">Account</button>
           </div>
         </div>
@@ -312,6 +332,7 @@
             <span><i class="dot dot-unowned"></i> Size = Habitability %</span>
             <span><i class="dot dot-unknown"></i> Unsurveyed</span>
           </div>
+          <div class="ship-legend" style="margin-top:8px;" data-ship-legend></div>
           <div class="muted" style="margin-top:6px;">Drag with 1 finger to pan, pinch with 2 fingers to zoom, tap any star or fleet to inspect.</div>
         </div>
       </div>

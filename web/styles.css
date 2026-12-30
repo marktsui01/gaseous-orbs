@@ -608,6 +608,53 @@ body {
   margin-bottom: 2px;
 }
 
+.layer-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.map-size-row {
+  display: flex;
+  gap: 4px;
+}
+
+.map-size-row .quick-chip {
+  flex: 1 1 auto;
+}
+
+.ship-legend {
+  display: grid;
+  grid-template-columns: repeat(2, auto);
+  gap: 5px 12px;
+  white-space: nowrap;
+  font-size: max(var(--fs-min), calc(12.5px * var(--fs-scale)));
+}
+
+.ship-icon {
+  width: 18px;
+  height: 18px;
+  vertical-align: -4px;
+  fill: currentColor;
+}
+
+.ship-legend .ship-icon {
+  color: var(--dot-own);
+}
+
+.full-icon {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+}
+
+/* Sideways phones pick the report from a list; everywhere else it is a row of buttons */
+.reports-tab-select {
+  display: none;
+}
+
 .layer-toggle-row {
   display: flex;
   align-items: center;
@@ -1086,9 +1133,14 @@ body {
   background: var(--dot-unknown);
 }
 
-.map-choice-icon.icon-fleet {
-  border-radius: 0;
-  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+.map-choice-ship {
+  flex-shrink: 0;
+  display: flex;
+}
+
+.map-choice-ship .ship-icon {
+  width: 24px;
+  height: 24px;
 }
 
 .map-choice-icon.icon-other {
@@ -1099,6 +1151,9 @@ body {
 .map-choice.tone-own .map-choice-icon { background: var(--dot-own); }
 .map-choice.tone-ally .map-choice-icon { background: var(--dot-ally); }
 .map-choice.tone-enemy .map-choice-icon { background: var(--dot-enemy); }
+.map-choice.tone-own .map-choice-ship { color: var(--dot-own); }
+.map-choice.tone-ally .map-choice-ship { color: var(--dot-ally); }
+.map-choice.tone-enemy .map-choice-ship { color: var(--dot-enemy); }
 
 .map-tooltip {
   position: absolute;
@@ -2754,6 +2809,11 @@ html[data-text-scale="130"] .toast-container {
     --fs-min: 13px;
   }
 
+  html[data-text-scale="85"] {
+    --fs-min: 12px;
+    --fs-scale: 1;
+  }
+
   html[data-text-scale="100"] {
     --fs-scale: 1.12;
   }
@@ -3065,10 +3125,68 @@ html[data-text-scale="130"] .toast-container {
     font-size: 15px;
   }
 
+  /* The panel hangs from the toolbar, wherever in it the button has wrapped to */
+  .layers-menu-wrap {
+    position: static;
+  }
+
   .map-layers-popover {
     right: 0;
     left: auto;
     max-width: calc(100vw - 32px);
+    max-height: calc(100dvh - 290px);
+    overflow-y: auto;
+  }
+
+  /* Two fingers zoom, so the buttons for it wait under Tools */
+  .map-toolbar:not(.tools-open) :is(#btn-zoom-in, #btn-zoom-out) {
+    display: none;
+  }
+
+  #btn-map-full {
+    align-items: center;
+    justify-content: center;
+  }
+
+  #btn-map-full.active {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  /* Full-screen map: the bars and tools return while something is open */
+  body.map-full:not(.mobile-sheet-open) :is(.hud-bar, .mobile-bottom-nav),
+  body.map-full .map-toolbar > :not(.map-zoom-group) {
+    display: none !important;
+  }
+
+  body.map-full .map-zoom-group {
+    bottom: calc(8px + env(safe-area-inset-bottom, 0px) + var(--mob-bottom-stack-h, 0px));
+  }
+
+  /* The header of the sheet already says it */
+  .sheet-repeats {
+    display: none;
+  }
+
+  /* What the fleet is and does comes before what it is called */
+  .fleet-identity {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .fleet-rename-row {
+    order: 1;
+    margin: 8px 0 0 !important;
+  }
+
+  /* Buttons for ticked fleets, only when there are any, and below the table so that it stays put */
+  .fleet-report-bulk-bar.none-selected {
+    display: none;
+  }
+
+  .fleet-report-bulk-bar {
+    order: 1;
+    margin: 0;
   }
 
   .layer-toggle-row {
@@ -3374,8 +3492,8 @@ html[data-text-scale="130"] .toast-container {
 
   /* Whole rows are links, so they are as tall as any other button */
   .report-table td {
-    height: 44px;
-    padding: 6px 8px 6px 4px;
+    height: 45px;
+    padding: 0 8px 0 4px;
   }
 
   .report-table input[type="checkbox"] {
@@ -3644,12 +3762,16 @@ html[data-text-scale="130"] .toast-container {
     max-height: 200px;
   }
 
-  .reports-tabs-bar {
-    flex-direction: column;
-    align-items: stretch;
+  .reports-scores-btn {
+    min-width: 44px;
+  }
+
+  .reports-scores-btn > span {
+    display: none;
   }
 
   .reports-tabs-strip {
+    flex: 1 1 60%;
     flex-wrap: nowrap;
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
@@ -3779,6 +3901,11 @@ html[data-text-scale="130"] .toast-container {
   body.mobile-sheet-open .map-toolbar {
     display: none;
   }
+
+  /* Clear of the route plotting banner */
+  body.mobile-plot-active .map-zoom-group {
+    transform: translateY(-76px);
+  }
 }
 
 /* Short phone landscape optimization: side-docked inspector + compact 2-col VCR */
@@ -3794,8 +3921,73 @@ html[data-text-scale="130"] .toast-container {
   }
 
   body.mobile-sheet-open .map-toolbar {
-    right: auto;
-    max-width: calc(52vw - 16px);
+    display: none;
+  }
+
+  /* In the gap between the year and the alerts, leaving the map free */
+  .map-toolbar.in-hud {
+    position: fixed;
+    top: 2px;
+    right: 8px;
+    pointer-events: none;
+  }
+
+  .map-toolbar.in-hud > * {
+    pointer-events: auto;
+  }
+
+  .map-toolbar.in-hud #btn-jump-picker {
+    margin-left: calc(var(--hud-gap-left) - 8px);
+  }
+
+  .map-toolbar.in-hud #btn-map-tools {
+    margin-right: calc(var(--hud-gap-right) - 8px);
+  }
+
+  .map-toolbar.in-hud #map-overlay-mode {
+    flex: 1 1 96px;
+  }
+
+  .map-toolbar.in-hud-tight #map-overlay-mode {
+    order: 0;
+  }
+
+  .map-toolbar.in-hud-tight:not(.tools-open) #map-overlay-mode {
+    display: none;
+  }
+
+  /* What Tools opens starts on a line of its own, over the map */
+  .map-toolbar.in-hud.tools-open::before {
+    content: "";
+    flex-basis: 100%;
+  }
+
+  .map-toolbar.in-hud.tools-open > .btn-icon:not(#btn-jump-picker, #btn-map-tools) {
+    flex: 0 1 auto;
+  }
+
+  .map-layers-popover:not(.hidden) {
+    position: fixed;
+    top: 52px;
+    right: 8px;
+    max-height: calc(100dvh - 104px);
+    display: grid;
+    grid-template-columns: auto auto;
+    gap: 6px 16px;
+  }
+
+  .map-layers-popover > :is(.layers-pop-title, .layer-toggles, .layers-pop-legend) {
+    grid-column: 1 / -1;
+  }
+
+  .layer-toggles {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0 16px;
+  }
+
+  .map-layers-popover .ship-legend {
+    grid-template-columns: repeat(3, auto);
   }
 
   .mobile-bottom-nav {
@@ -3832,8 +4024,20 @@ html[data-text-scale="130"] .toast-container {
   }
 
   .mobile-sheet-header {
-    padding: 5px 10px;
+    padding: 2px 6px;
     gap: 4px;
+  }
+
+  .sheet-head-row .btn {
+    min-height: 44px;
+  }
+
+  .mobile-sheet-title {
+    font-size: calc(15px * var(--fs-scale));
+  }
+
+  .inspector-body {
+    padding: 4px 6px;
   }
 
   .mobile-queue-x10 {
@@ -3843,7 +4047,7 @@ html[data-text-scale="130"] .toast-container {
   }
 
   .inspector-dock {
-    top: 48px;
+    top: 0;
     bottom: calc(48px + env(safe-area-inset-bottom, 0px));
     left: auto;
     right: 0;
@@ -3875,26 +4079,138 @@ html[data-text-scale="130"] .toast-container {
     transform: translateX(0);
   }
 
+  /* Width is plentiful and height is not: no title bar, only a slim column for the close button */
   .modal-card {
-    max-height: 98dvh;
+    flex-direction: row-reverse;
+    max-height: 100dvh;
+    border-radius: 0;
   }
 
   .modal-header {
-    padding: 6px 12px;
+    align-items: flex-start;
+    padding: 4px 6px 4px 0;
+    border-bottom: none;
+  }
+
+  .modal-header h2 {
+    display: none;
   }
 
   .modal-body {
-    padding: 8px 12px;
-    gap: 8px;
+    flex: 1;
+    min-width: 0;
+    padding: 4px 8px;
+    gap: 6px;
   }
 
-  /* Two rows of controls on one, so the table keeps most of the height */
+  /* One line of controls (which report, then its filters) and the rest is table */
+  #reports-modal-body {
+    display: grid;
+    grid-template: auto minmax(0, 1fr) auto / auto minmax(0, 1fr);
+    height: 100dvh;
+    padding-bottom: 0;
+  }
+
+  #reports-modal-body:has(> .spectator-emp-bar) {
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+  }
+
   .reports-tabs-bar {
-    flex-flow: row wrap;
+    display: contents;
   }
 
-  .reports-tabs-strip {
-    flex: 1 1 60%;
+  .reports-tabs-strip,
+  .reports-scores-btn {
+    display: none;
+  }
+
+  .reports-tab-select {
+    display: block;
+    max-width: 210px;
+  }
+
+  #reports-modal-body > *,
+  .reports-tabs-bar > .reports-filter {
+    grid-column: 1 / -1;
+  }
+
+  #reports-modal-body > .reports-filter,
+  .reports-tabs-bar > .reports-filter {
+    grid-column: 2;
+    display: flex;
+    flex-wrap: nowrap !important;
+    margin: 0 !important;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+
+  .reports-filter > *,
+  .reports-filter > .quick-list {
+    flex-shrink: 0;
+    flex-wrap: nowrap;
+  }
+
+  #reports-modal-body > .report-table-wrap {
+    max-height: none;
+  }
+
+  .report-table th {
+    height: 34px;
+    padding-block: 0;
+  }
+
+  .report-table th:has(input) {
+    height: 44px;
+  }
+
+  /* The chart is what you came for. Rank and scores are on the scoreboard, the timeline under the year. */
+  .victory-hero-live,
+  #victory-modal-body > .row-between > .muted,
+  #arena-modal-body .arena-swipe-hint {
+    display: none;
+  }
+
+  #arena-modal-body .arena-top-bar {
+    flex-flow: row nowrap;
+  }
+
+  #arena-modal-body .arena-top-bar .row-actions {
+    flex: none;
+    width: auto;
+  }
+
+  #victory-modal-body .quick-list {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+
+  #victory-modal-body .quick-chip {
+    flex-shrink: 0;
+  }
+
+  /* Filters and the search box share a line, and the list takes the rest */
+  #modal-jump .modal-body {
+    flex-flow: row wrap;
+    align-content: flex-start;
+  }
+
+  #modal-jump .modal-card {
+    height: 100dvh;
+  }
+
+  .jump-filters {
+    margin: 0;
+  }
+
+  #jump-search-input {
+    flex: 1 1 140px;
+  }
+
+  .jump-results-list {
+    flex: 1 1 100%;
+    margin: 0;
+    overflow: visible;
   }
 
   .swipe-hint.mobile-only:not(.hidden) {
@@ -3902,12 +4218,12 @@ html[data-text-scale="130"] .toast-container {
   }
 
   #modal-designer .modal-card {
-    height: 98dvh;
-    max-height: 98dvh;
+    height: 100dvh;
+    max-height: 100dvh;
   }
 
   #modal-designer .modal-body {
-    padding: 6px 10px;
+    padding: 4px 8px;
     gap: 5px;
   }
 

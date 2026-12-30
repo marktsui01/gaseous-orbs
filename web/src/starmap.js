@@ -18,6 +18,7 @@ import {
 import {
   ambiguousHits,
   clusterFleetEntries,
+  FLEET_CLUSTER_RADIUS,
   mapLabelBudget,
   minefieldCaption,
   placeMapLabels,
@@ -25,6 +26,7 @@ import {
   rimLabelBox,
   TOUCH_RADIUS,
 } from "./map_touch.js";
+import { fleetShipType, leadShipType, SHIP_TYPES, shipTypeLookup, traceShipIcon } from "./ship_icons.js";
 
 const SOFT_EMPIRE_COLORS = {
   1: "#72b4d6",
@@ -350,6 +352,7 @@ export const DEFAULT_MAP_LAYERS = {
   enemyFleets: true,
   patrolZones: true,
   idleFleets: true,
+  shipTypes: true,
 };
 
 export function computeNormalizedBubbleRadius(value, maxValue, { minR = 6, maxR = 28 } = {}) {
@@ -443,6 +446,10 @@ export class StarmapView {
     // Phone rendering: larger marks and type, ranked labels, merged fleets (see setCompact)
     this.compact = false;
     this.compactTextScale = 1;
+    // The player's own map sizes (see setMapSizes), 1 = as designed
+    this.textSize = 1;
+    this.iconSize = 1;
+    this.shipTypes = null;
     // Screen px of the canvas covered by toolbars or the open sheet
     this.insets = { top: 0, right: 0, bottom: 0, left: 0 };
 
@@ -457,13 +464,32 @@ export class StarmapView {
     this.render();
   }
 
+  /** How large names and markers are drawn. What a finger can hit stays the same. */
+  setMapSizes({ text = 1, icons = 1 }) {
+    this.textSize = text;
+    this.iconSize = icons;
+    this.render();
+  }
+
+  /** Parts and hulls, which tell what kind of ship a design is. */
+  setCatalog(catalog) {
+    this.shipTypes = shipTypeLookup(catalog);
+    this.render();
+  }
+
+  /** What a fleet marker is drawn as; several fleets under one marker show the most important. */
+  shipTypeOf(fleets) {
+    if (!this.shipTypes || this.layers?.shipTypes === false) return "unknown";
+    return leadShipType(fleets.map((f) => fleetShipType(this.gameState, f, this.shipTypes)));
+  }
+
   setInsets(next = {}) {
     this.insets = { top: 0, right: 0, bottom: 0, left: 0, ...next };
   }
 
-  /** Canvas text size: as given on desktop, never below 14px on phones. */
+  /** Canvas text size: as given on desktop, at least 14px on phones unless the player picked small map text. */
   fontPx(px) {
-    return this.compact ? Math.max(14, Math.round(px * 1.15)) * this.compactTextScale : px;
+    return (this.compact ? Math.max(14, Math.round(px * 1.15)) * this.compactTextScale : px) * this.textSize;
   }
 
   /** The part of the canvas nothing covers, in screen px. */
@@ -863,6 +889,7 @@ export class StarmapView {
       pushCompact(visibleEnemy, false);
       pushCompact(visibleOwned, true);
       return clusterFleetEntries(entries, {
+        radius: FLEET_CLUSTER_RADIUS * Math.min(1, this.iconSize),
         isPinned: (e) =>
           e.isOwned
             ? this.selection.type === "fleet" && this.selection.id === e.fl.id
@@ -1513,7 +1540,8 @@ export class StarmapView {
           : isTeammate(this.gameState, fl.owner)
             ? `Ally (#${fl.owner})`
             : `Empire #${fl.owner}`;
-      html = `<strong>${escHtml(fl.name)}</strong><div>${flOwnerTxt} • ${count} ship(s)</div>`;
+      const type = this.shipTypeOf([fl]);
+      html = `<strong>${escHtml(fl.name)}</strong><div>${flOwnerTxt} • ${count} ship(s)${type === "unknown" ? "" : ` • ${SHIP_TYPES[type].label}`}</div>`;
       if (hit.kind === "owned_fleet") {
         const st = describeFleetMapStatus(this.gameState, fl);
         const stStyle =
@@ -2154,7 +2182,7 @@ export class StarmapView {
     // Phones: collected while drawing, then placed together once every marker is known
     const labelRequests = [];
     const labelObstacles = [];
-    const markScale = this.compact ? (this.scale < 0.8 ? 1.25 : 1.5) : 1;
+    const markScale = (this.compact ? (this.scale < 0.8 ? 1.25 : 1.5) : 1) * this.iconSize;
     const isMassOverlay = this.overlayMode === "fleet_mass";
     const isPopOverlay = this.overlayMode === "pop";
     let maxPop = 50_000;
@@ -2316,7 +2344,7 @@ export class StarmapView {
         }
       } else if (showPlanetLabel) {
         const labelTxt = isAllyPlanet ? `${pr.name} [Ally]` : pr.name;
-        ctx.font = owned || isAllyPlanet ? "600 13px sans-serif" : "12.5px sans-serif";
+        ctx.font = owned || isAllyPlanet ? `600 ${this.fontPx(13)}px sans-serif` : `${this.fontPx(12.5)}px sans-serif`;
         const labelW = ctx.measureText(labelTxt).width;
         const labelH = 14;
         const clampX = (rawX) => Math.max(8, Math.min(Math.max(8, rect.width - labelW - 8), rawX));
@@ -2595,11 +2623,7 @@ export class StarmapView {
         !this.gameState?.spectator_omniscient &&
         this.layers?.idleFleets !== false &&
         members.some((m) => isFleetIdle(this.gameState, m));
-      ctx.beginPath();
-      ctx.moveTo(ox, oy - 6 * markScale);
-      ctx.lineTo(ox + 5 * markScale, oy + 4 * markScale);
-      ctx.lineTo(ox - 5 * markScale, oy + 4 * markScale);
-      ctx.closePath();
+      traceShipIcon(ctx, this.shipTypeOf(members), ox, oy, 6 * markScale);
       if (showIdleMarker) {
         ctx.fillStyle = tc.spaceBg;
         ctx.fill();
@@ -2625,16 +2649,16 @@ export class StarmapView {
         ctx.stroke();
       }
       if (this.compact) {
-        const half = 6 * markScale;
+        const half = 7 * markScale;
         let w = half * 2;
         if (count > 1 && !isMassOverlay) {
           ctx.font = `bold ${this.fontPx(12)}px sans-serif`;
           ctx.strokeStyle = tc.textStroke;
           ctx.lineWidth = 3.5;
           ctx.lineJoin = "round";
-          ctx.strokeText(String(count), ox + half + 1, oy + 4);
+          ctx.strokeText(String(count), ox + half + 2, oy + 4);
           ctx.fillStyle = empCol;
-          ctx.fillText(String(count), ox + half + 1, oy + 4);
+          ctx.fillText(String(count), ox + half + 2, oy + 4);
           w += ctx.measureText(String(count)).width + 2;
         }
         labelObstacles.push({ x: ox - half, y: oy - half, w, h: half * 2 });
