@@ -25,6 +25,7 @@ A modern, solo-first (and async-multiplayer-ready) 4X space strategy game inspir
 | **Chunk 5A** | *Partial (Wormholes & Mystery Trader shipped)* | **Living Galaxy (Wormholes, Mystery Trader & Random Events)** | Traversable shifting Wormhole pairs and traveling Mystery Trader mineral-for-tech/part exchanges (both toggleable at game creation, off by default, ignored by AI); ancient artifacts & comet/environmental events remain *Planned* |
 | **Chunk 5B** | *Planned* | **Diplomacy & Dynamic Alliances** | First-contact discovery, dynamic `Enemy / Neutral / Friend / Ally` postures, mineral/fleet/tech transfers |
 | **Chunk 5C** | **Shipped** | **Multiuser Auth, Async Multiplayer Lobbies & Fixed Teams** | Token-based `users` accounts, invite-code lobbies, multi-seat `game_seats` & simultaneous turn-ready barrier (with host Force Turn), fixed human teams (shared scanner vision, co-defense & team victory), and multiplayer authority locks on `/export` & Turn-DAG `checkout` |
+| **Turn Briefing** | *Planned* | **One Decision at a Time** | One button that hands the player the next open decision in plain words with an optional suggestion, then ends the turn or skips ahead through quiet years. Changes how the game plays, so it is deferred: see [docs/turn_briefing.md](docs/turn_briefing.md) |
 
 ---
 
@@ -75,7 +76,8 @@ gaseous-orbs/
 └── web/                        # Zero-build vanilla ES modules served live from disk
     ├── index.html
     ├── styles.css
-    └── src/                    # api.js, main.js, starmap.js, planet_panel.js, designer.js,
+    └── src/                    # api.js, main.js, starmap.js, map_touch.js (phone map labels, fleet
+                                # markers and tap targets), planet_panel.js, designer.js,
                                 # race_wizard.js, reports.js, tech_tree.js, vcr_viewer.js, victory_modal.js
         └── battle3d/           # 3D battle viewer: launch.js (opens it over the game), viewer.js (clock, HUD),
                                 # timeline.js (replay -> seekable choreography, no rendering), director.js
