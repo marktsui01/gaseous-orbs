@@ -37,9 +37,10 @@ of the war fleet's attacks. Counting them, 39% are seen, down from 75%.
   call it a drop.
 - **In the real sandbox:** 16 of 16 games won, no faults, peak fuel 16.8%, WASM file 1.9 MB.
 - **Pace:** 25.8 actions a year on average, median 15, never over 90.
-- **What it does:** barges keep the five busiest shipyards supplied, which is worth the most. Armed cloaked
-  raiders take colonies, cloaked convoys steal minerals, and the war fleet is cloaked, attacks out of
-  the dark, and skips fights that the battle forecast says it would lose. `wraith/PLAN.md` has what each part gained and what failed.
+- **What it does:** armed, cloaked raiders take colonies, which is worth the most (37 ± 6 points when switched
+  off in the first version). Barges keep the five busiest shipyards supplied. Cloaked convoys steal
+  minerals. The war fleet is cloaked, attacks out of the dark, and skips fights that the battle forecast
+  says it would lose. `wraith/PLAN.md` has what each part gained and what failed.
 - **Newer rules:** these games use the corrected cloaking and stealing rules. The six-bot tables below are
   older and were not rerun.
 
