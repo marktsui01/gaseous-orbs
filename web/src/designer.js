@@ -915,7 +915,7 @@ export class DesignerController {
         <div class="stat-cell">
           <div class="lbl">Fuel / Free Warp</div>
           <div class="val">${st.fuel_capacity ?? 0} mg / W${st.free_warp ?? 0}${st.is_ramscoop ? " Ram" : ""}${st.is_radiating ? " Rad" : ""}</div>
-          <div class="muted" style="font-size:calc(11px * var(--fs-scale));">Range ${escHtml(summary.fuelRangeLabel)}${escHtml(fuelGenTxt)}</div>
+          <div class="muted" style="font-size:max(var(--fs-min), calc(11px * var(--fs-scale)));">Range ${escHtml(summary.fuelRangeLabel)}${escHtml(fuelGenTxt)}</div>
         </div>
         <div class="stat-cell"><div class="lbl">Shields / Armor</div><div class="val"><span class="shd-color">${st.shields}</span> / <span class="arm-color">${st.armor}</span></div></div>
         <div class="stat-cell"><div class="lbl">Scan (Norm / Pen)</div><div class="val">${normScan} / ${penScan} ly</div></div>
@@ -1110,8 +1110,8 @@ export class DesignerController {
     if (this.mode !== "edit" || !st) {
       footer.innerHTML =
         this.mode === "edit" && this.preview?.error
-          ? `<span class="muted" style="font-size:calc(11.5px * var(--fs-scale));overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(this.preview.error)}</span>`
-          : `<span class="muted" style="font-size:calc(11.5px * var(--fs-scale));">Switch tabs to inspect or configure</span>`;
+          ? `<span class="muted" style="font-size:max(var(--fs-min), calc(11.5px * var(--fs-scale)));overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(this.preview.error)}</span>`
+          : `<span class="muted" style="font-size:max(var(--fs-min), calc(11.5px * var(--fs-scale)));">Switch tabs to inspect or configure</span>`;
       return;
     }
     const spd = (st.battle_speed_quarters * 0.25).toFixed(2);
@@ -1485,7 +1485,7 @@ export class DesignerController {
 
           const qtyControlHtml = reqSlot
             ? `<label class="des-qty-group" title="Required engine count for this hull">
-                <span class="muted" style="font-size:calc(11.5px * var(--fs-scale));">Qty</span>
+                <span class="muted" style="font-size:max(var(--fs-min), calc(11.5px * var(--fs-scale)));">Qty</span>
                 <input data-slot-cnt="${idx}" type="number" min="${sl.max_count}" max="${sl.max_count}" value="${sl.max_count}" disabled style="width:46px;" />
               </label>`
             : `<div class="des-qty-group">

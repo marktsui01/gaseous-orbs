@@ -3,6 +3,7 @@ import {
   computeScoreChartSeries,
   escHtml,
   extractEmpireScoreMetric,
+  isPhoneLayout,
   SCORE_CHART_METRICS,
 } from "./api.js";
 import { empireColor, formatCompactMass, formatCompactPop } from "./starmap.js";
@@ -149,7 +150,7 @@ export class VictoryModalController {
       return `
         <div class="victory-hero ${isFinished ? "victory-hero-win" : "victory-hero-live"}">
           <div>
-            <div class="victory-kicker">${isFinished ? "SPECTATOR OVERVIEW • MATCH CONCLUDED" : "SPECTATOR OVERVIEW • GALACTIC CURVES (F10)"}</div>
+            <div class="victory-kicker">${isFinished ? "SPECTATOR OVERVIEW • MATCH CONCLUDED" : 'SPECTATOR OVERVIEW • GALACTIC CURVES<span class="key-hint"> (F10)</span>'}</div>
             <h3 class="victory-title">${escHtml(d.game_name)} — Year ${meta.lastYear}</h3>
             <div class="victory-sub mono">
               ${isFinished ? `Winner: <strong>${escHtml(leaderName)}</strong>` : `Leader: <strong>${escHtml(leaderName)}</strong>`} •
@@ -213,7 +214,7 @@ export class VictoryModalController {
     return `
       <div class="victory-hero victory-hero-live">
         <div>
-          <div class="victory-kicker">GALACTIC INTELLIGENCE &amp; SCORE CURVES (F10)</div>
+          <div class="victory-kicker">GALACTIC INTELLIGENCE &amp; SCORE CURVES<span class="key-hint"> (F10)</span></div>
           <h3 class="victory-title">${escHtml(d.game_name)} — Year ${meta.lastYear}</h3>
           <div class="victory-sub mono">
             Rank <strong>#${meta.humanRank}/${meta.totalEmpires}</strong> •
@@ -272,12 +273,19 @@ export class VictoryModalController {
       .join("");
 
     // SVG Chart Coordinates
-    const W = 880;
-    const H = 286;
-    const padL = 62;
+    // Phones draw one unit per pixel; shrinking the desktop chart to fit would shrink its text to 4px
+    const phone = isPhoneLayout();
+    const textScale = phone
+      ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--fs-scale")) || 1
+      : 1;
+    const fs = phone ? Math.round(12 * textScale) : 11;
+    const pinScale = phone ? 1.5 : 1;
+    const W = phone ? Math.max(280, (this.bodyEl.clientWidth || 360) - 52) : 880;
+    const H = phone ? 270 : 286;
+    const padL = phone ? Math.round(fs * 5.4) : 62;
     const padR = 20;
-    const padT = 40;
-    const padB = 30;
+    const padT = phone ? 58 : 40;
+    const padB = phone ? fs * 2 + 8 : 30;
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
     const xOf = (xFrac) => padL + xFrac * plotW;
@@ -289,7 +297,7 @@ export class VictoryModalController {
         const y = yOf(yf).toFixed(1);
         return `<g>
           <line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border-subtle)" stroke-width="1" />
-          <text x="${padL - 7}" y="${(Number(y) + 4).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="11" font-family="monospace">${escHtml(formatMetricVal(Math.round(tv), this.metricKey, true))}</text>
+          <text x="${padL - 7}" y="${(Number(y) + 4).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="${fs}" font-family="monospace">${escHtml(formatMetricVal(Math.round(tv), this.metricKey, true))}</text>
         </g>`;
       })
       .join("");
@@ -299,7 +307,7 @@ export class VictoryModalController {
     if (pts.length === 1) {
       xTickIndices.push(0);
     } else if (pts.length > 1) {
-      const steps = Math.min(5, pts.length - 1);
+      const steps = Math.min(phone ? Math.max(1, Math.floor(plotW / (fs * 6)) - 1) : 5, pts.length - 1);
       for (let s = 0; s <= steps; s++) {
         xTickIndices.push(Math.round((s * (pts.length - 1)) / steps));
       }
@@ -308,7 +316,8 @@ export class VictoryModalController {
       .map((idx) => {
         const xf = pts.length <= 1 ? 0.5 : idx / (pts.length - 1);
         const x = xOf(xf).toFixed(1);
-        return `<text x="${x}" y="${H - 8}" text-anchor="middle" fill="var(--muted)" font-size="11" font-family="monospace">Yr ${pts[idx].year}</text>`;
+        const anchor = phone && idx === pts.length - 1 && idx > 0 ? "end" : "middle";
+        return `<text x="${anchor === "end" ? W - 4 : x}" y="${H - 8}" text-anchor="${anchor}" fill="var(--muted)" font-size="${fs}" font-family="monospace">Yr ${pts[idx].year}</text>`;
       })
       .join("");
 
@@ -334,14 +343,14 @@ export class VictoryModalController {
       const idx = idxByTurnId.get(b.turn_id);
       const xf = pts.length <= 1 ? 0.5 : idx / (pts.length - 1);
       const x = xOf(xf);
-      const collides = (xs) => xs.some((ox) => Math.abs(ox - x) < 19);
-      let cy = padT - 10;
+      const collides = (xs) => xs.some((ox) => Math.abs(ox - x) < 19 * pinScale);
+      let cy = padT - 10 * pinScale;
       let drawPin = true;
       if (!collides(lane0Xs)) {
         lane0Xs.push(x);
       } else if (!collides(lane1Xs)) {
         lane1Xs.push(x);
-        cy = padT - 28;
+        cy = padT - 28 * pinScale;
       } else {
         drawPin = false;
       }
@@ -355,12 +364,13 @@ export class VictoryModalController {
         const isTp = b.turn_id === tpId && b.replay_index === tpReplayIdx;
         const strokeCol = isTp ? "#f0c36d" : "rgba(224, 108, 117, 0.55)";
         const tip = `${isTp ? "TURNING-POINT BATTLE" : "Major Battle"} — Yr ${b.year} @ ${b.location_label}: ${formatCompactMass(b.total_kt_lost)} total lost (Click to watch 10×10 VCR)`;
+        const pinR = (isTp ? 8.5 : 6.5) * pinScale;
         const pinSvg = place.drawPin
-          ? `<circle cx="${x.toFixed(1)}" cy="${cy.toFixed(1)}" r="${isTp ? "8.5" : "6.5"}" fill="${isTp ? "#3a2e16" : "var(--panel)"}" stroke="${strokeCol}" stroke-width="1.4" />
-             <text x="${x.toFixed(1)}" y="${(cy + 3.5).toFixed(1)}" text-anchor="middle" fill="${isTp ? "#ffd479" : "var(--danger-text)"}" font-size="${isTp ? "10" : "8.5"}">⚔</text>`
+          ? `<circle cx="${x.toFixed(1)}" cy="${cy.toFixed(1)}" r="${pinR}" fill="${isTp ? "#3a2e16" : "var(--panel)"}" stroke="${strokeCol}" stroke-width="1.4" />
+             <text x="${x.toFixed(1)}" y="${(cy + 3.5 * pinScale).toFixed(1)}" text-anchor="middle" fill="${isTp ? "#ffd479" : "var(--danger-text)"}" font-size="${(isTp ? 10 : 8.5) * pinScale}">⚔</text>`
           : "";
         return `<g class="victory-battle-marker" data-vic-watch-vcr="${b.turn_id}:${b.replay_index}" style="cursor:pointer;">
-          <line x1="${x.toFixed(1)}" y1="${place.drawPin ? (cy + (isTp ? 8.5 : 6.5)).toFixed(1) : padT}" x2="${x.toFixed(1)}" y2="${padT + plotH}" stroke="${strokeCol}" stroke-width="${isTp ? "1.6" : "1"}" stroke-dasharray="${isTp ? "4 3" : "2 3"}" />
+          <line x1="${x.toFixed(1)}" y1="${place.drawPin ? (cy + pinR).toFixed(1) : padT}" x2="${x.toFixed(1)}" y2="${padT + plotH}" stroke="${strokeCol}" stroke-width="${isTp ? "1.6" : "1"}" stroke-dasharray="${isTp ? "4 3" : "2 3"}" />
           ${pinSvg}
           <title>${escHtml(tip)}</title>
         </g>`;

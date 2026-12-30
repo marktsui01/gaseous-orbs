@@ -547,6 +547,13 @@ export function buildOmniscientFocusedGameState(gs, empireId) {
   };
 }
 
+const PHONE_QUERY = "(max-width: 860px), (max-width: 960px) and (max-height: 480px)";
+
+/** True when the page shows its phone layout. Keep in step with the @media queries in styles.css. */
+export function isPhoneLayout() {
+  return typeof window !== "undefined" && Boolean(window.matchMedia?.(PHONE_QUERY).matches);
+}
+
 export function chartIconSvg(size = 13) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true" style="vertical-align:-2px;margin-right:4px;"><path d="M2 13.5h12M4 11V8M8 11V4.5M12 11V6.5"/></svg>`;
 }

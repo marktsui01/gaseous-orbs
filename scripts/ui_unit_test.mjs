@@ -2419,11 +2419,27 @@ async function main() {
       clusterFleetEntries,
       describeMapHit,
       mapLabelBudget,
+      minefieldCaption,
       placeMapLabels,
       planetLabelRank,
+      rimLabelBox,
       TOUCH_SLOP,
     } = await import(pathToFileURL(path.join(ROOT, "web", "src", "map_touch.js")).href);
     const lblBounds = { x1: 0, y1: 0, x2: 390, y2: 500 };
+    const rimOpts = { w: 80, h: 16, bounds: lblBounds };
+    const rimAlone = rimLabelBox([{ sx: 200, sy: 200, r: 50 }], rimOpts);
+    assert.deepEqual(rimAlone, { x: 160, y: 242, w: 80, h: 16 }, "Caption sits on the bottom of its circle");
+    const rimJoined = rimLabelBox([{ sx: 200, sy: 200, r: 50 }, { sx: 200, sy: 240, r: 45 }], rimOpts);
+    assert.ok(rimJoined.y < 160, "Caption skips the stretch of edge hidden inside the neighbouring circle");
+    const rimEdge = rimLabelBox([{ sx: 380, sy: 200, r: 30 }], rimOpts);
+    assert.equal(rimEdge.x + rimEdge.w, 390, "Caption slides back onto the screen");
+    const rimForeign = rimLabelBox([{ sx: 200, sy: 200, r: 50 }], { ...rimOpts, avoid: [{ sx: 200, sy: 270, r: 40 }] });
+    assert.ok(rimForeign.y + 16 <= 230 || rimForeign.y >= 310, "Caption never sits on another minefield");
+    assert.equal(rimLabelBox([{ sx: 200, sy: 200, r: 900 }], rimOpts), null, "No caption when the edge is off screen");
+    const mineGs = { human_empire_id: 1, empires: [{ id: 1, team_id: 1 }, { id: 2, team_id: 1 }, { id: 3, team_id: 2 }] };
+    assert.equal(minefieldCaption(mineGs, { owner: 1, mine_type: "Standard" }), "Your mines");
+    assert.equal(minefieldCaption(mineGs, { owner: 3, mine_type: "SpeedTrap" }), "Enemy speed traps");
+    assert.equal(minefieldCaption({ spectator_omniscient: true }, { owner: 3, mine_type: "Heavy" }), "Heavy mines");
     const lblReqs = Array.from({ length: 60 }, (_, i) => ({
       text: `P${i}`,
       x: 20 + (i % 10) * 36,

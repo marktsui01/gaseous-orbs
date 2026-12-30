@@ -579,7 +579,7 @@ export class ArenaModalController {
 
       content = `
         <div class="arena-table-wrap">
-          <table class="report-table arena-table">
+          <table class="report-table arena-table arena-table-ranked">
             <thead>
               <tr>
                 <th>#</th>

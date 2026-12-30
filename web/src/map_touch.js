@@ -66,6 +66,46 @@ export function placeMapLabels(requests, { bounds, obstacles = [], budget = Infi
   return placed;
 }
 
+const RIM_ANGLES = [90, 270, 60, 120, 240, 300, 30, 150, 0, 180, 210, 330].map((d) => (d * Math.PI) / 180);
+
+/**
+ * Finds a spot on the outline of a group of circles for its caption: centred on the largest
+ * circle's edge or just outside it, never on a stretch of edge inside another circle of the group,
+ * under a toolbar, or over an obstacle, and slid sideways where the screen ends. It also stays
+ * off the `avoid` circles, which it could be mistaken for naming. Null when nothing fits.
+ */
+export function rimLabelBox(circles, { w, h, bounds, obstacles = [], avoid = [] }) {
+  const bySize = [...circles].sort((a, b) => b.r - a.r).slice(0, 24);
+  // On the edge itself if possible, else just outside it
+  const spots = [0, h * 1.1].flatMap((out) => bySize.flatMap((c) => RIM_ANGLES.map((a) => [c, a, c.r + out])));
+  for (const [c, a, r] of spots) {
+    const px = c.sx + Math.cos(a) * r;
+    const py = c.sy + Math.sin(a) * r;
+    if (px < bounds.x1 || px > bounds.x2 || py - h / 2 < bounds.y1 || py + h / 2 > bounds.y2) continue;
+    const box = { x: Math.max(bounds.x1, Math.min(bounds.x2 - w, px - w / 2)), y: py - h / 2, w, h };
+    if (circles.some((o) => o !== c && Math.hypot(o.sx - px, o.sy - py) < o.r - 0.5)) continue;
+    if (obstacles.some((o) => overlaps(box, o))) continue;
+    const touches = (o) =>
+      Math.hypot(
+        o.sx - Math.max(box.x, Math.min(box.x + w, o.sx)),
+        o.sy - Math.max(box.y, Math.min(box.y + h, o.sy))
+      ) < o.r;
+    if (avoid.some(touches)) continue;
+    return box;
+  }
+  return null;
+}
+
+const MINE_NAMES = { Standard: "mines", Heavy: "heavy mines", SpeedTrap: "speed traps" };
+
+/** Caption of a minefield: whose it is comes first, since that decides whether it is a danger. */
+export function minefieldCaption(gameState, mf) {
+  const kind = MINE_NAMES[mf.mine_type] || "mines";
+  if (gameState?.spectator_omniscient) return kind[0].toUpperCase() + kind.slice(1);
+  const whose = mf.owner === gameState?.human_empire_id ? "Your" : isTeammate(gameState, mf.owner) ? "Ally" : "Enemy";
+  return `${whose} ${kind}`;
+}
+
 /**
  * Merges fleets of one empire that would be drawn on top of each other. Every entry keeps its
  * fleet but moves to its cluster's position; `lead` marks the one that is drawn, carrying the

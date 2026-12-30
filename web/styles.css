@@ -5,6 +5,7 @@ html[data-theme="soft"] {
   --scrollbar-track: #171a21;
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
   --fs-scale: 1;
+  --fs-min: 0px;
   --bg: #171a21;
   --space-bg: #12161e;
   --panel: #1d222c;
@@ -557,13 +558,13 @@ body {
 
 .map-toolbar .btn-icon {
   padding: 2px 5px;
-  font-size: calc(11px * var(--fs-scale));
+  font-size: max(var(--fs-min), calc(11px * var(--fs-scale)));
   white-space: nowrap;
 }
 
 .map-toolbar select {
   padding: 2px 4px;
-  font-size: calc(11px * var(--fs-scale));
+  font-size: max(var(--fs-min), calc(11px * var(--fs-scale)));
   max-width: 118px;
 }
 
@@ -599,7 +600,7 @@ body {
 }
 
 .layers-pop-title {
-  font-size: calc(11.5px * var(--fs-scale));
+  font-size: max(var(--fs-min), calc(11.5px * var(--fs-scale)));
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -924,7 +925,7 @@ body {
 }
 
 .victory-kicker {
-  font-size: calc(11px * var(--fs-scale));
+  font-size: max(var(--fs-min), calc(11px * var(--fs-scale)));
   font-weight: 700;
   letter-spacing: 0.08em;
   color: var(--accent);
@@ -987,7 +988,7 @@ body {
 }
 
 .victory-tp-tag {
-  font-size: calc(11px * var(--fs-scale));
+  font-size: max(var(--fs-min), calc(11px * var(--fs-scale)));
   font-weight: 700;
   letter-spacing: 0.06em;
   color: #f0c36d;
@@ -1266,7 +1267,8 @@ input[type="number"] {
   min-width: 0;
 }
 
-.mobile-only {
+.mobile-only,
+.phone-text {
   display: none !important;
 }
 
@@ -1550,7 +1552,7 @@ select {
   color: var(--space-bg);
   border-radius: 999px;
   padding: 0 6px;
-  font-size: 11.5px;
+  font-size: max(var(--fs-min), calc(11.5px * var(--fs-scale)));
   font-weight: 800;
 }
 
@@ -1626,7 +1628,7 @@ select {
   gap: 8px;
   margin: 6px 0 4px;
   color: var(--muted);
-  font-size: calc(11.5px * var(--fs-scale));
+  font-size: max(var(--fs-min), calc(11.5px * var(--fs-scale)));
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
@@ -1958,13 +1960,13 @@ input[type="radio"] {
 }
 
 .des-slot-caps {
-  font-size: calc(11.5px * var(--fs-scale));
+  font-size: max(var(--fs-min), calc(11.5px * var(--fs-scale)));
   margin-bottom: 6px;
 }
 
 .des-deploy-pill {
   font-family: var(--font-mono);
-  font-size: calc(10.5px * var(--fs-scale));
+  font-size: max(var(--fs-min), calc(10.5px * var(--fs-scale)));
   padding: 1px 6px;
   border-radius: 999px;
   flex-shrink: 0;
@@ -2040,7 +2042,7 @@ input[type="radio"] {
   border-top: 2px solid var(--slot-col, var(--border));
   background: var(--surface-card);
   color: var(--text);
-  font-size: calc(10.5px * var(--fs-scale));
+  font-size: max(var(--fs-min), calc(10.5px * var(--fs-scale)));
   cursor: pointer;
   text-align: left;
 }
@@ -2064,7 +2066,7 @@ input[type="radio"] {
 
 .des-tile-cnt {
   font-weight: 700;
-  font-size: calc(11px * var(--fs-scale));
+  font-size: max(var(--fs-min), calc(11px * var(--fs-scale)));
 }
 
 .des-tile-bar {
@@ -2147,7 +2149,7 @@ input[type="radio"] {
 .des-max-btn,
 .des-mirror-btn {
   padding: 2px 7px;
-  font-size: calc(11px * var(--fs-scale));
+  font-size: max(var(--fs-min), calc(11px * var(--fs-scale)));
   min-height: 26px;
 }
 
@@ -2173,7 +2175,7 @@ input[type="radio"] {
 
 .des-delta-pill {
   font-family: var(--font-mono);
-  font-size: calc(11px * var(--fs-scale));
+  font-size: max(var(--fs-min), calc(11px * var(--fs-scale)));
   padding: 1px 6px;
   border-radius: 4px;
   border: 1px solid transparent;
@@ -2224,7 +2226,7 @@ input[type="radio"] {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: max(var(--fs-min), calc(12.5px * var(--fs-scale)));
 }
 
 .vcr-force-tally {
@@ -2243,7 +2245,7 @@ input[type="radio"] {
   border: 1px solid var(--border);
   background: var(--surface-inset);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: max(var(--fs-min), calc(11.5px * var(--fs-scale)));
 }
 
 .vcr-dot {
@@ -2285,7 +2287,7 @@ input[type="radio"] {
 
 .vcr-controls-row .btn-sm {
   padding: 4px 7px;
-  font-size: 12px;
+  font-size: max(var(--fs-min), calc(12px * var(--fs-scale)));
   white-space: nowrap;
   flex: 1 1 auto;
   min-width: 0;
@@ -2311,7 +2313,7 @@ input[type="radio"] {
 #vcr-step-label {
   min-width: 92px;
   text-align: right;
-  font-size: 12px;
+  font-size: max(var(--fs-min), calc(12px * var(--fs-scale)));
   white-space: nowrap;
 }
 
@@ -2345,7 +2347,7 @@ input[type="radio"] {
   border: 1px solid var(--border);
   background: var(--surface-inset);
   color: var(--text);
-  font-size: 11.5px;
+  font-size: max(var(--fs-min), calc(11.5px * var(--fs-scale)));
   cursor: pointer;
   max-width: 100%;
   overflow: hidden;
@@ -2384,7 +2386,7 @@ input[type="radio"] {
 
 .vcr-state-tag {
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: max(var(--fs-min), calc(9.5px * var(--fs-scale)));
   padding: 0 4px;
   border-radius: 3px;
   font-weight: 700;
@@ -2424,7 +2426,7 @@ input[type="radio"] {
   grid-template-columns: auto 1fr 1fr;
   gap: 8px;
   align-items: center;
-  font-size: 12px;
+  font-size: max(var(--fs-min), calc(12px * var(--fs-scale)));
 }
 
 .vcr-bar-cell {
@@ -2463,7 +2465,7 @@ input[type="radio"] {
   border-radius: 4px;
   background: var(--surface-inset);
   border: 1px solid var(--border-subtle);
-  font-size: 11.5px;
+  font-size: max(var(--fs-min), calc(11.5px * var(--fs-scale)));
 }
 
 .vcr-log-box {
@@ -2481,7 +2483,7 @@ input[type="radio"] {
 
 .vcr-log-filters .btn-sm {
   padding: 2px 7px;
-  font-size: 11px;
+  font-size: max(var(--fs-min), calc(11px * var(--fs-scale)));
 }
 
 .vcr-log-filters .btn-sm.active {
@@ -2505,7 +2507,7 @@ input[type="radio"] {
   padding: 4px 8px;
   border-radius: 4px;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: max(var(--fs-min), calc(12px * var(--fs-scale)));
   cursor: pointer;
   border: 1px solid transparent;
   border-left: 3px solid transparent;
@@ -2748,6 +2750,10 @@ html[data-text-scale="130"] .toast-container {
 /* Dedicated Mobile UI (phones & small tablets <= 860px, or a larger phone held sideways).
    Everything tappable is at least 44px. Keep the query in step with PHONE_QUERY in main.js. */
 @media (max-width: 860px), (max-width: 960px) and (max-height: 480px) {
+  html[data-text-scale] {
+    --fs-min: 13px;
+  }
+
   html[data-text-scale="100"] {
     --fs-scale: 1.12;
   }
@@ -2762,6 +2768,10 @@ html[data-text-scale="130"] .toast-container {
 
   .mobile-only:not(.hidden) {
     display: flex !important;
+  }
+
+  .phone-text {
+    display: inline !important;
   }
 
   body.mobile-spectating .replay-bar,
@@ -3362,6 +3372,84 @@ html[data-text-scale="130"] .toast-container {
     flex-shrink: 0;
   }
 
+  /* Whole rows are links, so they are as tall as any other button */
+  .report-table td {
+    height: 44px;
+    padding: 6px 8px 6px 4px;
+  }
+
+  .report-table input[type="checkbox"] {
+    width: 28px;
+    height: 28px;
+  }
+
+  .arena-table-ranked th:first-child,
+  .arena-table-ranked td:first-child {
+    display: none;
+  }
+
+  .arena-table-ranked th:nth-child(2),
+  .arena-table-ranked td:nth-child(2) {
+    position: sticky;
+    left: 0;
+    background: var(--table-head-bg);
+    z-index: 2;
+    box-shadow: 2px 0 6px rgba(0, 0, 0, 0.35);
+  }
+
+  .modal-card label:has(> input[type="checkbox"]) {
+    min-height: 44px;
+  }
+
+  .modal-card label.rw-inline-check {
+    width: fit-content;
+  }
+
+  #modal-designer input[data-slot-cnt] {
+    min-width: 48px;
+  }
+
+  #modal-mobile-menu .sync-pill {
+    font-size: 13px;
+  }
+
+  .jump-row {
+    min-height: 48px;
+    font-size: calc(14.5px * var(--fs-scale));
+  }
+
+  .jump-row .jump-coords {
+    display: none;
+  }
+
+  .jump-results-list {
+    max-height: none;
+  }
+
+  .victory-emp-chip {
+    min-height: 44px;
+    font-size: calc(13.5px * var(--fs-scale));
+  }
+
+  .victory-chart-svg {
+    max-height: none;
+  }
+
+  .rw-check-card .row-between > .mono {
+    white-space: nowrap;
+  }
+
+  /* The settings come before the paragraph that explains them */
+  .tt-research {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .tt-research > .row-actions {
+    order: -1;
+    margin: 0 0 10px !important;
+  }
+
   .report-table th:first-child,
   .report-table td:first-child {
     position: sticky;
@@ -3384,7 +3472,8 @@ html[data-text-scale="130"] .toast-container {
   input[type="text"],
   input[type="search"],
   input[type="password"],
-  input[type="number"] {
+  input[type="number"],
+  input[type="file"] {
     min-height: 44px;
     font-size: max(16px, calc(13.5px * var(--fs-scale)));
   }
@@ -3799,6 +3888,19 @@ html[data-text-scale="130"] .toast-container {
     gap: 8px;
   }
 
+  /* Two rows of controls on one, so the table keeps most of the height */
+  .reports-tabs-bar {
+    flex-flow: row wrap;
+  }
+
+  .reports-tabs-strip {
+    flex: 1 1 60%;
+  }
+
+  .swipe-hint.mobile-only:not(.hidden) {
+    display: none !important;
+  }
+
   #modal-designer .modal-card {
     height: 98dvh;
     max-height: 98dvh;
@@ -3952,7 +4054,7 @@ html[data-text-scale="130"] .toast-container {
 
 /* Custom Race Wizard (Phase 4C) */
 .small-note {
-  font-size: 12px;
+  font-size: max(var(--fs-min), calc(12px * var(--fs-scale)));
 }
 
 .rw-header {
@@ -3969,7 +4071,7 @@ html[data-text-scale="130"] .toast-container {
 
 .ap-badge {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: max(var(--fs-min), calc(12.5px * var(--fs-scale)));
   font-weight: 700;
   padding: 3px 9px;
   border-radius: 999px;
@@ -4019,7 +4121,7 @@ html[data-text-scale="130"] .toast-container {
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 5px 10px;
-  font-size: 12.5px;
+  font-size: max(var(--fs-min), calc(12.5px * var(--fs-scale)));
   cursor: pointer;
 }
 
@@ -4103,7 +4205,7 @@ html[data-text-scale="130"] .toast-container {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  font-size: 12.5px;
+  font-size: max(var(--fs-min), calc(12.5px * var(--fs-scale)));
 }
 
 .rw-econ-grid {
@@ -4150,7 +4252,7 @@ html[data-text-scale="130"] .toast-container {
   color: var(--warn-text);
   border-radius: 6px;
   padding: 6px 9px;
-  font-size: 12.5px;
+  font-size: max(var(--fs-min), calc(12.5px * var(--fs-scale)));
   margin-bottom: 8px;
 }
 
@@ -4403,7 +4505,7 @@ html[data-text-scale="130"] .toast-container {
   background: var(--panel-alt);
   color: var(--accent);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: max(var(--fs-min), calc(11.5px * var(--fs-scale)));
   white-space: nowrap;
 }
 
@@ -4497,7 +4599,7 @@ html[data-text-scale="130"] .toast-container {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  font-size: 11.5px;
+  font-size: max(var(--fs-min), calc(11.5px * var(--fs-scale)));
   color: var(--muted);
   min-width: 0;
 }
@@ -4511,7 +4613,7 @@ html[data-text-scale="130"] .toast-container {
 
 .lobby-map-check {
   margin-top: 8px;
-  font-size: 12px;
+  font-size: max(var(--fs-min), calc(12px * var(--fs-scale)));
 }
 
 .lobby-footer-actions {
@@ -4582,7 +4684,7 @@ html[data-text-scale="130"] .toast-container {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 12px;
+  font-size: max(var(--fs-min), calc(12px * var(--fs-scale)));
   color: var(--text);
   white-space: nowrap;
   cursor: pointer;
@@ -4738,7 +4840,7 @@ html[data-text-scale="130"] .toast-container {
   border-radius: 6px;
   background: var(--surface-card);
   border: 1px solid var(--border-subtle);
-  font-size: 12.5px;
+  font-size: max(var(--fs-min), calc(12.5px * var(--fs-scale)));
 }
 
 .fleet-name-cell {
@@ -4822,7 +4924,7 @@ html[data-text-scale="130"] .toast-container {
   align-items: center;
   padding: 2px 7px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: max(var(--fs-min), calc(11px * var(--fs-scale)));
   font-weight: 600;
   border: 1px solid var(--border);
   background: var(--surface-inset);
@@ -4853,14 +4955,14 @@ html[data-text-scale="130"] .toast-container {
 }
 
 .arena-house-pill {
-  font-size: 10px;
+  font-size: max(var(--fs-min), calc(10px * var(--fs-scale)));
   padding: 1px 5px;
   color: var(--accent);
   border-color: rgba(116, 179, 199, 0.45);
 }
 
 .arena-live-pill {
-  font-size: 10px;
+  font-size: max(var(--fs-min), calc(10px * var(--fs-scale)));
   padding: 1px 6px;
   color: var(--ok-text);
   border-color: rgba(120, 184, 138, 0.55);
@@ -4868,7 +4970,7 @@ html[data-text-scale="130"] .toast-container {
 }
 
 .arena-wasm-pill {
-  font-size: 10px;
+  font-size: max(var(--fs-min), calc(10px * var(--fs-scale)));
   padding: 1px 5px;
   color: #cbe7ff;
   border-color: rgba(107, 182, 232, 0.55);
@@ -4876,14 +4978,14 @@ html[data-text-scale="130"] .toast-container {
 }
 
 .arena-remote-pill {
-  font-size: 10px;
+  font-size: max(var(--fs-min), calc(10px * var(--fs-scale)));
   padding: 1px 5px;
   color: var(--muted);
   border-color: var(--border);
 }
 
 .arena-provisional-pill {
-  font-size: 10px;
+  font-size: max(var(--fs-min), calc(10px * var(--fs-scale)));
   padding: 1px 5px;
   color: #f3d68a;
   border-color: rgba(201, 161, 72, 0.5);
@@ -4891,7 +4993,7 @@ html[data-text-scale="130"] .toast-container {
 }
 
 .arena-pending-pill {
-  font-size: 10px;
+  font-size: max(var(--fs-min), calc(10px * var(--fs-scale)));
   padding: 1px 6px;
   color: #f3d68a;
   border-color: rgba(201, 161, 72, 0.55);
@@ -4899,7 +5001,7 @@ html[data-text-scale="130"] .toast-container {
 }
 
 .arena-retired-pill {
-  font-size: 10px;
+  font-size: max(var(--fs-min), calc(10px * var(--fs-scale)));
   padding: 1px 6px;
   color: var(--muted);
   border-color: var(--border);
@@ -4938,7 +5040,7 @@ html[data-text-scale="130"] .toast-container {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 12px;
+  font-size: max(var(--fs-min), calc(12px * var(--fs-scale)));
   color: var(--muted);
 }
 
@@ -4951,7 +5053,7 @@ html[data-text-scale="130"] .toast-container {
 
 .arena-headroom-line {
   margin-top: 2px;
-  font-size: 11px;
+  font-size: max(var(--fs-min), calc(11px * var(--fs-scale)));
 }
 
 .arena-row-actions {
@@ -4989,7 +5091,7 @@ html[data-text-scale="130"] .toast-container {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 12px;
+  font-size: max(var(--fs-min), calc(12px * var(--fs-scale)));
   color: var(--muted);
 }
 
@@ -5009,7 +5111,7 @@ html[data-text-scale="130"] .toast-container {
   border-radius: 6px;
   background: var(--input-bg);
   border: 1px solid var(--border-subtle);
-  font-size: 12px;
+  font-size: max(var(--fs-min), calc(12px * var(--fs-scale)));
   overflow-x: auto;
   white-space: pre;
 }
@@ -5089,6 +5191,14 @@ html[data-text-scale="130"] .toast-container {
   .arena-table th,
   .arena-table td {
     padding: 6px 7px;
-    font-size: 12px;
+  }
+  .arena-bot-link {
+    min-height: 44px;
+    text-align: left;
+    white-space: normal;
+  }
+  .arena-bot-name-cell {
+    flex-wrap: wrap;
+    width: 190px;
   }
 }

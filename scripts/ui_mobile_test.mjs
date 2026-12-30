@@ -744,6 +744,62 @@ async function main() {
     await cdp.click("#btn-zoom-fit", "Fit after turning the phone");
     await new Promise((res) => setTimeout(res, 300));
     assert(turnedMap === (await cdp.eval(mapPixels)), "Turning the phone must leave the whole galaxy in view");
+
+    // Every dialog, on a small phone and sideways: fits, can be closed, readable text, full-size controls
+    const dialogs = [
+      ["btn-mobile-menu", "modal-mobile-menu", []],
+      ["btn-mob-games", "modal-games", ['[data-games-tab="new"]', '[data-games-tab="public"]']],
+      ["btn-mob-tech-tree", "modal-tech", []],
+      ["btn-mob-reports", "modal-reports", ['[data-rep-tab="surveyed"]', '[data-rep-tab="fleets"]', '[data-rep-tab="mines"]']],
+      ["btn-mob-designer", "modal-designer", ['[data-des-mob-tab="blueprints"]', '[data-des-mob-tab="preview"]']],
+      ["btn-jump-picker", "modal-jump", []],
+      ["btn-mob-scores", "modal-victory", ['[data-vic-tab="scoreboard"]']],
+      ["btn-timeline-toggle", "modal-timeline", []],
+      ["btn-mob-account", "modal-account", []],
+      ["btn-mob-arena", "modal-arena", []],
+      ["btn-mob-vcr", "modal-vcr", []],
+    ];
+    const dialogProblems = (id) => `(() => {
+      const card = document.querySelector("#${id} .modal-card");
+      const box = card.getBoundingClientRect();
+      const bad = [];
+      const shown = (el) => { const r = el.getBoundingClientRect(); return r.width > 1 && r.height > 1 && getComputedStyle(el).visibility !== "hidden" ? r : null; };
+      const name = (el) => el.id || el.textContent.trim().slice(0, 24) || String(el.className);
+      if (box.left < -1 || box.right > innerWidth + 1 || box.bottom > innerHeight + 1) bad.push("card off screen");
+      const x = card.querySelector("[data-close]").getBoundingClientRect();
+      if (x.top < 0 || x.right > innerWidth || x.bottom > innerHeight) bad.push("close button off screen");
+      const scrolls = (el) => { for (let p = el.parentElement; p && p !== card; p = p.parentElement) if (/auto|scroll/.test(getComputedStyle(p).overflowX) && p.scrollWidth > p.clientWidth + 1) return true; return false; };
+      for (const el of card.querySelectorAll("*")) {
+        const r = shown(el);
+        if (!r) continue;
+        if (r.right > box.right + 1 && !scrolls(el)) bad.push("sticks out: " + name(el));
+        const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
+        const drawn = el.ownerSVGElement ? el.ownerSVGElement.getBoundingClientRect().width / (el.ownerSVGElement.viewBox.baseVal.width || 1) : 1;
+        const px = parseFloat(getComputedStyle(el).fontSize) * drawn;
+        if (own && !el.closest("option") && px < 11.9) bad.push("text " + px.toFixed(1) + "px: " + name(el));
+        if (!el.matches("button, select, input, summary")) continue;
+        const target = el.matches("[type=checkbox], [type=radio]") ? el.closest("label, td, th") || el : el;
+        const t = target.getBoundingClientRect();
+        if (Math.min(t.width, t.height) < 43.5) bad.push("small " + Math.round(t.width) + "x" + Math.round(t.height) + ": " + name(el));
+      }
+      return [...new Set(bad)].slice(0, 12);
+    })()`;
+    for (const [w, h] of [[360, 640], [844, 390]]) {
+      await setMobileViewport(cdp, w, h);
+      for (const [opener, id, tabs] of dialogs) {
+        await cdp.eval(`document.getElementById("${opener}").click()`);
+        await cdp.waitFor(
+          `!document.getElementById("${id}").classList.contains("hidden") && document.querySelector("#${id} .modal-body").textContent.trim().length > 20 && !/^Loading/.test(document.querySelector("#${id} .modal-body").textContent.trim()) && document.getAnimations().length === 0`,
+          `${id} open at ${w}x${h}`
+        );
+        assert.deepEqual(await cdp.eval(dialogProblems(id)), [], `${id} at ${w}x${h}`);
+        for (const tab of tabs) {
+          await cdp.eval(`document.querySelector('#${id} ${tab}').click()`);
+          assert.deepEqual(await cdp.eval(dialogProblems(id)), [], `${id} ${tab} at ${w}x${h}`);
+        }
+        await cdp.eval(`document.querySelector('[data-close="${id}"]').click()`);
+      }
+    }
     await setMobileViewport(cdp, 844, 390);
     await cdp.click('[data-mobile-nav="planet"]', "Open Planet sheet in landscape");
     await cdp.waitFor(

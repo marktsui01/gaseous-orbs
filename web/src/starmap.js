@@ -19,8 +19,10 @@ import {
   ambiguousHits,
   clusterFleetEntries,
   mapLabelBudget,
+  minefieldCaption,
   placeMapLabels,
   planetLabelRank,
+  rimLabelBox,
   TOUCH_RADIUS,
 } from "./map_touch.js";
 
@@ -68,6 +70,9 @@ export function getActiveTheme() {
   }
   return "soft";
 }
+
+/** Phones name only this many minefields at once, enemy and larger ones first. */
+const MAX_MINE_CAPTIONS = 5;
 
 export const CANVAS_THEMES = {
   soft: {
@@ -553,7 +558,7 @@ export class StarmapView {
     this.setScannerMode(flag ? "coverage" : "off");
   }
 
-  drawUnionScannerLayer(ctx, rect, circles, color, fillAlpha, rimAlpha, rimWidth = 1.25) {
+  drawUnionScannerLayer(ctx, rect, circles, color, fillAlpha, rimAlpha, rimWidth = 1.25, rimDash = null) {
     if (!circles.length || typeof document === "undefined") return;
     const dpr = window.devicePixelRatio || 1;
     const pw = Math.max(1, Math.floor(rect.width * dpr));
@@ -582,9 +587,18 @@ export class StarmapView {
     if (rimAlpha > 0 && rimWidth > 0) {
       sctx.globalCompositeOperation = "source-over";
       sctx.clearRect(0, 0, rect.width, rect.height);
-      sctx.fillStyle = color;
-      traceCircles(rimWidth);
-      sctx.fill();
+      if (rimDash) {
+        sctx.strokeStyle = color;
+        sctx.lineWidth = rimWidth * 2;
+        sctx.setLineDash(rimDash);
+        traceCircles(0);
+        sctx.stroke();
+        sctx.setLineDash([]);
+      } else {
+        sctx.fillStyle = color;
+        traceCircles(rimWidth);
+        sctx.fill();
+      }
 
       sctx.globalCompositeOperation = "destination-out";
       traceCircles(0);
@@ -614,12 +628,17 @@ export class StarmapView {
   }
 
   getMineStipplePattern(ctx, theme, mineType, isHostile, tc) {
-    const key = `${theme}:${mineType}:${isHostile ? "h" : "f"}`;
+    const key = `${theme}:${mineType}:${isHostile ? "h" : "f"}${this.compact ? ":phone" : ""}`;
     const cached = this._minePatterns.get(key);
     if (cached) return cached;
     if (typeof document === "undefined") return null;
 
     const color = tc.mfColors?.[mineType] || tc.mfColors?.Standard || "#d8a657";
+    if (this.compact) {
+      const pattern = this.makeCompactMinePattern(ctx, mineType, isHostile, color);
+      if (pattern) this._minePatterns.set(key, pattern);
+      return pattern;
+    }
     const size = isHostile ? 10 : 14;
     const tile = document.createElement("canvas");
     tile.width = size;
@@ -649,6 +668,45 @@ export class StarmapView {
 
     const pattern = ctx.createPattern(tile, "repeat");
     if (pattern) this._minePatterns.set(key, pattern);
+    return pattern;
+  }
+
+  /** Phone fill: a sharp, larger mark whose shape tells the mine type apart without colour. */
+  makeCompactMinePattern(ctx, mineType, isHostile, color) {
+    const dpr = Math.max(1, Math.round(window.devicePixelRatio || 1));
+    const size = isHostile ? 13 : 17;
+    const tile = document.createElement("canvas");
+    tile.width = size * dpr;
+    tile.height = size * dpr;
+    const t = tile.getContext("2d");
+    t.scale(dpr, dpr);
+    t.fillStyle = color;
+    t.strokeStyle = color;
+    t.lineWidth = 1.5;
+    t.lineCap = "round";
+    t.globalAlpha = isHostile ? 0.14 : 0.07;
+    t.fillRect(0, 0, size, size);
+    t.globalAlpha = isHostile ? 0.85 : 0.6;
+    for (const c of [size * 0.25, size * 0.75]) {
+      t.beginPath();
+      if (mineType === "Heavy") {
+        t.moveTo(c - 2, c - 2);
+        t.lineTo(c + 2, c + 2);
+        t.moveTo(c + 2, c - 2);
+        t.lineTo(c - 2, c + 2);
+        t.stroke();
+      } else if (mineType === "SpeedTrap") {
+        t.moveTo(c - 1.5, c - 2.3);
+        t.lineTo(c + 1.2, c);
+        t.lineTo(c - 1.5, c + 2.3);
+        t.stroke();
+      } else {
+        t.arc(c, c, 1.7, 0, Math.PI * 2);
+        t.fill();
+      }
+    }
+    const pattern = ctx.createPattern(tile, "repeat");
+    pattern?.setTransform(new DOMMatrix().scale(1 / dpr));
     return pattern;
   }
 
@@ -1561,6 +1619,9 @@ export class StarmapView {
       ctx.stroke();
     }
 
+    // Phones: captions drawn on the edges of scanner ranges and minefields, most important first
+    const rimCaptions = [];
+
     // Scanner coverage: merged flat union (Coverage), single active unit (Selected), or Off
     // Skip global scanner circles in Omniscient spectator mode (switch to an Empire POV to view scanners).
     if (this.gameState?.spectator_omniscient) {
@@ -1607,19 +1668,24 @@ export class StarmapView {
         rect,
         normalCircles,
         tc.scanNormalColor,
-        tc.scanNormalAlpha,
-        tc.scanNormalRimAlpha,
-        1.25
+        tc.scanNormalAlpha * (this.compact ? 1.5 : 1),
+        this.compact ? 0.85 : tc.scanNormalRimAlpha,
+        this.compact ? 2 : 1.25
       );
       this.drawUnionScannerLayer(
         ctx,
         rect,
         penCircles,
         tc.scanPenColor,
-        tc.scanPenAlpha,
-        tc.scanPenRimAlpha,
-        1.2
+        tc.scanPenAlpha * (this.compact ? 1.5 : 1),
+        this.compact ? 1 : tc.scanPenRimAlpha,
+        this.compact ? 2.2 : 1.2,
+        this.compact ? [9, 6] : null
       );
+      if (this.compact) {
+        rimCaptions.push({ text: "Pen scan", circles: penCircles, color: tc.scanPenColor });
+        rimCaptions.push({ text: "Scan range", circles: normalCircles, color: tc.scanNormalColor });
+      }
     } else if (this.scannerMode === "selected") {
       const drawSingleScanner = (x, y, normal, pen, softHover = false) => {
         const reach = Math.max(normal, pen);
@@ -1628,9 +1694,9 @@ export class StarmapView {
         ctx.save();
         if (softHover) ctx.globalAlpha = 0.65;
         if (normal > 0) {
-          ctx.strokeStyle = tc.scanNormalStroke;
+          ctx.strokeStyle = this.compact ? tc.scanNormalColor : tc.scanNormalStroke;
           ctx.fillStyle = tc.scanNormalFill;
-          ctx.lineWidth = 1.3;
+          ctx.lineWidth = this.compact ? 2 : 1.3;
           ctx.setLineDash([]);
           ctx.beginPath();
           ctx.arc(sp.x, sp.y, normal * this.scale, 0, Math.PI * 2);
@@ -1638,14 +1704,19 @@ export class StarmapView {
           ctx.stroke();
         }
         if (pen > 0) {
-          ctx.strokeStyle = tc.scanPenStroke;
-          ctx.lineWidth = 1.3;
-          ctx.setLineDash([4, 4]);
+          ctx.strokeStyle = this.compact ? tc.scanPenColor : tc.scanPenStroke;
+          ctx.lineWidth = this.compact ? 2.2 : 1.3;
+          ctx.setLineDash(this.compact ? [9, 6] : [4, 4]);
           ctx.beginPath();
           ctx.arc(sp.x, sp.y, pen * this.scale, 0, Math.PI * 2);
           ctx.stroke();
         }
         ctx.restore();
+        if (this.compact && !softHover) {
+          const at = (r) => [{ sx: sp.x, sy: sp.y, r: r * this.scale }];
+          if (pen > 0) rimCaptions.push({ text: "Pen scan", circles: at(pen), color: tc.scanPenColor });
+          if (normal > 0) rimCaptions.push({ text: "Scan range", circles: at(normal), color: tc.scanNormalColor });
+        }
       };
 
       if (this.selection.type === "planet") {
@@ -1720,6 +1791,26 @@ export class StarmapView {
         ctx.globalAlpha = isPrimaryHover ? (isHostile ? 0.95 : 0.78) : (isHostile ? 0.78 : 0.45);
         ctx.lineWidth = isPrimaryHover ? (isHostile ? 2.1 : 1.65) : (isHostile ? 1.65 : 1.1);
         ctx.setLineDash(isHostile ? [7, 3] : [5, 5]);
+        if (this.compact) {
+          // Solid edge: a danger. Dashed edge: yours or an ally's.
+          ctx.globalAlpha = isHostile ? 1 : 0.9;
+          ctx.lineWidth = isHostile ? 2.6 : 2;
+          ctx.setLineDash(isHostile ? [] : [7, 5]);
+          if (rPx >= 18) {
+            rimCaptions.push({
+              text: minefieldCaption(this.gameState, mf),
+              circles: [{ sx: sp.x, sy: sp.y, r: rPx }],
+              color: this.gameState.spectator_omniscient
+                ? empireColor(mf.owner, theme)
+                : isAllyMf
+                  ? tc.mmAlly
+                  : isHostile
+                    ? tc.mmEnemy
+                    : tc.mmOwned,
+              rank: (isHostile ? 1e9 : 0) + rPx,
+            });
+          }
+        }
         ctx.stroke();
         ctx.restore();
       }
@@ -2748,7 +2839,10 @@ export class StarmapView {
       ctx.restore();
     }
 
-    if (this.compact) this.drawPlacedLabels(labelRequests, labelObstacles, rect, tc);
+    if (this.compact) {
+      this.drawRimCaptions(rimCaptions, labelObstacles, rect, tc);
+      this.drawPlacedLabels(labelRequests, labelObstacles, rect, tc);
+    }
 
     // Plot-mode snap target reticle
     if (this.plotMode && this.selection.type === "fleet" && this.plotHoverTarget) {
@@ -2797,6 +2891,38 @@ export class StarmapView {
     }
 
     this.renderMinimap();
+  }
+
+  /** Names scanner ranges and the most important minefields; adds the captions to `obstacles`. */
+  drawRimCaptions(captions, obstacles, rect, tc) {
+    const ctx = this.ctx;
+    const fontPx = this.fontPx(11.5);
+    const h = Math.round(fontPx * 1.25);
+    const area = this.clearArea(rect);
+    const bounds = { x1: area.x1 + 4, y1: area.y1 + 2, x2: area.x2 - 4, y2: area.y2 - 2 };
+    const mines = captions.filter((c) => c.rank != null).sort((a, b) => b.rank - a.rank);
+    const ranges = captions.filter((c) => c.rank == null);
+    ctx.save();
+    ctx.font = `italic 600 ${fontPx}px sans-serif`;
+    ctx.textAlign = "center";
+    ctx.strokeStyle = tc.textStroke;
+    ctx.lineWidth = 5;
+    ctx.lineJoin = "round";
+    this.rimCaptions = [];
+    for (const cap of [...mines, ...ranges]) {
+      if (cap.rank != null && this.rimCaptions.length >= MAX_MINE_CAPTIONS) continue;
+      const avoid = cap.rank == null ? [] : mines.filter((m) => m !== cap).map((m) => m.circles[0]);
+      const box = rimLabelBox(cap.circles, { w: ctx.measureText(cap.text).width + 6, h, bounds, obstacles, avoid });
+      if (!box) continue;
+      obstacles.push(box);
+      this.rimCaptions.push({ text: cap.text, ...box });
+      const x = box.x + box.w / 2;
+      const y = box.y + h * 0.78;
+      ctx.strokeText(cap.text, x, y);
+      ctx.fillStyle = cap.color;
+      ctx.fillText(cap.text, x, y);
+    }
+    ctx.restore();
   }
 
   drawPlacedLabels(requests, obstacles, rect, tc) {

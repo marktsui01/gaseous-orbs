@@ -689,7 +689,7 @@ function renderPlanetTab(container, ctx, selection) {
   const popDelta = estimatePlanetPopDelta(gameState, owned, report);
   const popDeltaTag =
     popDelta !== 0
-      ? `<span class="mono ${popDelta > 0 ? "accent" : ""}" style="font-size:calc(11.5px * var(--fs-scale));${popDelta < 0 ? "color:var(--danger-text);" : ""}" title="Estimated next-turn population change">${popDelta > 0 ? `+${popDelta.toLocaleString()}` : popDelta.toLocaleString()}/yr</span>`
+      ? `<span class="mono ${popDelta > 0 ? "accent" : ""}" style="font-size:max(var(--fs-min), calc(11.5px * var(--fs-scale)));${popDelta < 0 ? "color:var(--danger-text);" : ""}" title="Estimated next-turn population change">${popDelta > 0 ? `+${popDelta.toLocaleString()}` : popDelta.toLocaleString()}/yr</span>`
       : "";
 
   bodyHtml += `

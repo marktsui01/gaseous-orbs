@@ -973,7 +973,7 @@ export class VcrViewerController {
               <span class="badge" style="border-color:${col};color:${col};">Emp #${st.empire_id}</span>
             </div>
           </div>
-          <div class="muted" style="margin:3px 0 5px;font-size:12px;">
+          <div class="muted" style="margin:3px 0 5px;font-size:max(var(--fs-min), calc(12px * var(--fs-scale)));">
             ${escHtml(st.design.hull)} • ${escHtml(posText)} • Spd ${st.battle_speed.toFixed(2)} • ${escHtml(ranges.rangeLabel)}
             ${st.dmg_dealt > 0 ? ` • Dmg ${st.dmg_dealt}` : ""}
           </div>

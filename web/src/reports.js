@@ -15,6 +15,7 @@ import {
   fleetUsedCargo,
   isFleetGuarding,
   isFleetIdle,
+  isPhoneLayout,
   isPlanetIdle,
   isTeammate,
   parseQueueKind,
@@ -128,7 +129,7 @@ export class ReportsController {
           ${showAllOmni ? "" : `<button class="quick-chip ${this.activeTab === "intel" ? "active" : ""}" data-rep-tab="intel">Captured Enemy Designs (${seenCount})</button>`}
         </div>
         <button type="button" class="btn btn-sm btn-primary" data-open-scores="1" title="Open Galactic Score &amp; Power Graphs (F10)">
-          ${chartIconSvg()}Scores &amp; Graphs (F10)
+          ${chartIconSvg()}<span>Scores &amp; Graphs<span class="key-hint"> (F10)</span></span>
         </button>
         ${
           !showAllOmni && this.activeTab === "planets"
@@ -323,7 +324,13 @@ export class ReportsController {
       })
     );
     this.bodyEl.querySelectorAll("[data-jump-fleet]").forEach((tr) =>
-      tr.addEventListener("click", () => {
+      tr.addEventListener("click", (ev) => {
+        // A finger that just misses the checkbox still means the checkbox, not "open this fleet"
+        const box = tr.querySelector("[data-rep-fleet-select]");
+        if (box && isPhoneLayout() && ev.clientX < box.getBoundingClientRect().right + 10) {
+          box.click();
+          return;
+        }
         this.callbacks.onJumpFleet(Number(tr.dataset.jumpFleet));
       })
     );
@@ -522,7 +529,7 @@ export class ReportsController {
       })
       .join("");
 
-    return `<div class="muted mobile-only" style="font-size:calc(12px * var(--fs-scale));margin-bottom:4px;">Swipe table horizontally to view all columns &rarr;</div>
+    return `<div class="muted mobile-only swipe-hint" style="font-size:calc(12px * var(--fs-scale));margin-bottom:4px;">Swipe table horizontally to view all columns &rarr;</div>
     <div class="report-table-wrap">
       <table class="report-table">
         <thead><tr>
@@ -685,7 +692,7 @@ export class ReportsController {
       : `<span class="fleet-name-cell"><input type="checkbox" id="rep-fleet-select-all" ${allChecked ? "checked" : ""} ${rows.length === 0 ? "disabled" : ""} aria-label="Select all visible fleets" /><span>Fleet${sortArrow(this.fleetSort, "name")}</span></span>`;
     const colSpan = isReadOnly ? 10 : 11;
 
-    return `${bulkBarHtml}<div class="muted mobile-only" style="font-size:calc(12px * var(--fs-scale));margin-bottom:4px;">Swipe table horizontally to view all columns &rarr;</div>
+    return `${bulkBarHtml}<div class="muted mobile-only swipe-hint" style="font-size:calc(12px * var(--fs-scale));margin-bottom:4px;">Swipe table horizontally to view all columns &rarr;</div>
     <div class="report-table-wrap">
       <table class="report-table">
         <thead><tr>
