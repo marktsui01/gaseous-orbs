@@ -27,6 +27,19 @@ const KEEP: f32 = 0.5;
 /// How long a world counts as guarded.
 const GUARD_YEARS: u32 = 8;
 
+/// How bold the raiders are.
+#[derive(Clone, Copy)]
+pub struct Style {
+    /// Raiders carry beams and fight their way past a base over a world with fewer colonists than
+    /// this. At 0 they are unarmed and avoid every base.
+    pub storm_below: u32,
+}
+
+impl Style {
+    /// Slip past the fleet and take only what is unguarded.
+    pub const SNEAKY: Self = Self { storm_below: 0 };
+}
+
 #[derive(Default, Serialize, Deserialize)]
 pub struct Memory {
     /// World each thief was sent to last turn.
@@ -58,13 +71,14 @@ fn troops_needed(defenders: u32, defenses: u32) -> u32 {
     (defenders as f32 * (1.0 + 1.5 * cover)) as u32 + 1_000
 }
 
-fn nests<'a>(view: &'a PlayerView, memory: &Memory) -> Vec<Nest<'a>> {
+fn nests<'a>(view: &'a PlayerView, memory: &Memory, style: Style) -> Vec<Nest<'a>> {
     view.planet_reports
         .iter()
         .filter_map(|report| {
             let i = report.intel.as_ref()?;
             let owner = i.owner?;
-            if !is_enemy(view, owner) || i.has_starbase || i.is_orbital_colony {
+            let too_strong = i.has_starbase && i.estimated_pop.unwrap_or(0) >= style.storm_below;
+            if !is_enemy(view, owner) || too_strong || i.is_orbital_colony {
                 return None;
             }
             if memory
@@ -303,8 +317,8 @@ fn enemy_lives_in_orbit(view: &PlayerView) -> bool {
     seen.any(|i| i.is_orbital_colony && i.owner.is_some_and(|o| is_enemy(view, o)))
 }
 
-fn build(view: &PlayerView, working: usize, orders: &mut EmpireOrders) {
-    let designs = thief::plan_designs(&view.empire, view.year);
+fn build(view: &PlayerView, working: usize, style: Style, orders: &mut EmpireOrders) {
+    let designs = thief::plan_designs(&view.empire, view.year, style.storm_below > 0);
     orders.new_designs.extend(designs.new);
     orders.delete_designs.extend(designs.retire);
     let Some(id) = designs.build else { return };
@@ -326,7 +340,7 @@ fn build(view: &PlayerView, working: usize, orders: &mut EmpireOrders) {
     }
 }
 
-pub fn plan(view: &PlayerView, memory: &mut Memory, orders: &mut EmpireOrders) {
+pub fn plan(view: &PlayerView, memory: &mut Memory, style: Style, orders: &mut EmpireOrders) {
     let emp = &view.empire;
     let mut thieves: Vec<&Fleet> = view
         .owned_fleets
@@ -345,7 +359,7 @@ pub fn plan(view: &PlayerView, memory: &mut Memory, orders: &mut EmpireOrders) {
             .iter()
             .filter(|m| is_enemy(view, m.owner))
             .collect(),
-        nests: nests(view, memory),
+        nests: nests(view, memory, style),
         claimed: BTreeSet::new(),
         spare: bases.map(|p| (p.id, spare_colonists(p, view))).collect(),
     };
@@ -370,7 +384,7 @@ pub fn plan(view: &PlayerView, memory: &mut Memory, orders: &mut EmpireOrders) {
     if enemy_lives_in_orbit(view) {
         return;
     }
-    build(view, working, orders);
+    build(view, working, style, orders);
     if let Some(field) = thief::next_tech(&emp.tech) {
         orders.research_field = Some(field);
     }

@@ -1,6 +1,29 @@
 # Wraith: plan for a Super-Stealth bot
 
-Status: step 1 is done. The numbers below come from a throwaway prototype, on tuning seeds.
+Status: steps 1 to 4 are built. Next is Heist (step 6), then Eyes (step 5).
+
+## Results so far
+
+Pair score in %, each row over the same maps. The first two columns are 24 pairs on maps not used to choose
+the settings:
+
+| Version | Verdant | Gatecrasher |
+| :--- | ---: | ---: |
+| Magpie | 32 | 12 |
+| Magpie with Haul | 65 | 42 |
+| Haul and armed raiders | 67 | 42 |
+| Haul and cloaked warships | 66 | 47 |
+| **All three (Wraith)** | **80** | **61** |
+
+- **Haul is worth 31 ± 5 points** over Magpie. It works as well as the magic freight test below promised.
+- **Raiders and cloaks need each other.** Alone, each gained little. Together they gained 18 ± 5 on these maps
+  and 25 ± 5 on another 48 pairs.
+- **Elsewhere:** `expert:ar` 84 (Magpie 58), Tripwire 64 (Magpie 65), Platinum 95 (Magpie 86).
+- **Settings:** leaving only 40 kT behind (200 at a base) beat keeping more. More barges, or feeding 3 or 8
+  yards instead of 5, did not help. Avoiding a guarded world for 8 years did at least as well as 25.
+- **Safe:** no faults in the real sandbox, and 9% of the fuel limit.
+
+The rest of this file is the plan. Its numbers come from a throwaway prototype, on tuning seeds.
 
 **Idea:** the enemy never sees it coming. Wraith keeps its own shipyards fed, robs the enemy's stockpiles
 with cloaked freighters, and lands troops from cloaked ships that carry their own guns. Later, a cloaked

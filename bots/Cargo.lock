@@ -1669,6 +1669,7 @@ dependencies = [
  "bot_kit",
  "magpie",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

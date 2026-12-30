@@ -9,3 +9,6 @@ rust-version.workspace = true
 bot_kit = { workspace = true }
 magpie = { path = "../magpie" }
 serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
