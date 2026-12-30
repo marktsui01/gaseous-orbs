@@ -104,21 +104,33 @@ async function testBattle3dTimeline(catalog) {
       assert.equal(mine.filter((s) => s.hit).length, f.hits, `${label}: torpedo hits shown`);
     });
 
-    // Stacks may share a square, but their ships must not fly through each other.
-    const halves = tl.stacks.map((s) => buildHull(s.design, catalog, [1, 1, 1], false, s.scale).half);
-    let clashes = 0;
-    let samples = 0;
-    for (let t = tl.intro; t < tl.endT; t += 0.5) {
-      const ships = tl.stacks.flatMap((s, i) => (stackState(s, t).onField ? s.ships.flatMap((ship, k) => (ship.deathT > t ? [{ i, ...shipPose(tl, s, k, t) }] : [])) : []));
-      samples += 1;
-      if (ships.some((a, n) => ships.slice(n + 1).some((b) => {
-        const [ha, hb] = [halves[a.i], halves[b.i]];
-        return a.i !== b.i && Math.abs(a.y - b.y) < (ha[1] + hb[1]) * 0.8 && Math.hypot(a.x - b.x, a.z - b.z) < (ha[0] + hb[0]) * 0.8;
-      }))) clashes += 1;
-    }
-    assert(clashes <= samples * 0.02, `${label}: ships of different stacks overlap in ${clashes} of ${samples} moments`);
-    // Seen from above, a lone stack sits on the square the rules put it in.
+    // Stacks may share a square, but their ships must not fly through each other, in close-ups or on the board.
     const top = boardView(tl);
+    const halves = tl.stacks.map((s) => buildHull(s.design, catalog, [1, 1, 1], false, s.scale).half);
+    for (const view of [tl, top]) {
+      let clashes = 0;
+      let samples = 0;
+      for (let t = tl.intro; t < tl.endT; t += 0.5) {
+        const ships = view.stacks.flatMap((s, i) => (stackState(s, t).onField ? s.ships.flatMap((ship, k) => (ship.deathT > t ? [{ i, ...shipPose(view, s, k, t) }] : [])) : []));
+        samples += 1;
+        if (ships.some((a, n) => ships.slice(n + 1).some((b) => {
+          const [ha, hb] = [a, b].map((p) => halves[p.i].map((v) => v * p.mag));
+          return a.i !== b.i && Math.abs(a.y - b.y) < (ha[1] + hb[1]) * 0.8 && Math.hypot(a.x - b.x, a.z - b.z) < (ha[0] + hb[0]) * 0.8;
+        }))) clashes += 1;
+      }
+      assert(clashes <= samples * 0.02, `${label}: ships of different stacks overlap ${view === top ? "on the board " : ""}in ${clashes} of ${samples} moments`);
+    }
+    // On the board a ship keeps one size all battle, the same as others of its hull, and never outgrows a bigger one.
+    const drawnLength = top.stacks.map((s) => {
+      const mags = [tl.intro, tl.duration / 2, tl.endT].map((t) => shipPose(top, s, 0, t).mag);
+      assert(mags.every((m) => m === mags[0]), `${label} #${s.id}: changes size`);
+      return s.length * mags[0];
+    });
+    tl.stacks.forEach((a, i) => tl.stacks.forEach((b, k) => {
+      if (a.length === b.length) assert.equal(drawnLength[i], drawnLength[k], `${label}: ships of one hull differ in size`);
+      if (a.length < b.length * 0.9) assert(drawnLength[i] < drawnLength[k], `${label}: a small ship is drawn as big as a larger one`);
+    }));
+    // Seen from above, a lone stack sits on the square the rules put it in.
     tl.stacks.forEach((s, i) => {
       const at = boardPos(s, tl.intro - 0.1);
       const alone = tl.stacks.every((o) => o === s || Math.max(Math.abs(boardPos(o, tl.intro - 0.1).x - at.x), Math.abs(boardPos(o, tl.intro - 0.1).y - at.y)) >= 1);

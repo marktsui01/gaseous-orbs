@@ -6,7 +6,7 @@ import {
 } from "../../vendor/three.min.js";
 import { empireColor } from "../starmap.js";
 import { Board } from "./board.js";
-import { boardPose, buildDirector, usedBoard } from "./director.js";
+import { boardPose, buildDirector, buildOverview } from "./director.js";
 import { buildEnvironment, SUN_DIR } from "./environment.js";
 import { bezier, makeBeams, makeBillboards, makeExhaust, makeIdleShields, makeShields, makeSmoke, makeSparks, makeTorpedoes } from "./fx.js";
 import { LeanPost } from "./post.js";
@@ -227,7 +227,7 @@ export class BattleScene {
     this.board = new Board(tl, this.info, colorOf, this.uniforms);
     this.root.add(this.board.group);
     this.plans = {};
-    this.used = usedBoard(tl);
+    this.framing = buildOverview(tl, { reducedMotion: this.reducedMotion });
     this.selected = null;
     this.setFree(false);
     this.resize();
@@ -549,7 +549,7 @@ export class BattleScene {
     this.placePicture();
     if (this.free) this.controls.update();
     else {
-      const p = this.view === "tactical" ? boardPose(this.used, this.lens) : this.director.pose(t);
+      const p = this.view === "tactical" ? boardPose(this.framing(t), this.lens) : this.director.pose(t);
       this.camera.position.set(...p.pos);
       // Portrait screens need a wider lens to keep the same subjects in frame.
       const fov = this.camera.aspect < 1 && !p.fit ? Math.min(80, p.fov * 1.55) : p.fov;
