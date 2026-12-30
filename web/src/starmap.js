@@ -1808,6 +1808,7 @@ export class StarmapView {
                     ? tc.mmEnemy
                     : tc.mmOwned,
               rank: (isHostile ? 1e9 : 0) + rPx,
+              force: isHostile,
             });
           }
         }
@@ -2909,10 +2910,19 @@ export class StarmapView {
     ctx.lineWidth = 5;
     ctx.lineJoin = "round";
     this.rimCaptions = [];
+    // Obstacles gain each caption in turn, so the planet names placed next keep clear of them
     for (const cap of [...mines, ...ranges]) {
       if (cap.rank != null && this.rimCaptions.length >= MAX_MINE_CAPTIONS) continue;
       const avoid = cap.rank == null ? [] : mines.filter((m) => m !== cap).map((m) => m.circles[0]);
-      const box = rimLabelBox(cap.circles, { w: ctx.measureText(cap.text).width + 6, h, bounds, obstacles, avoid });
+      const box = rimLabelBox(cap.circles, {
+        w: ctx.measureText(cap.text).width + 6,
+        h,
+        bounds,
+        obstacles,
+        taken: this.rimCaptions,
+        avoid,
+        force: cap.force,
+      });
       if (!box) continue;
       obstacles.push(box);
       this.rimCaptions.push({ text: cap.text, ...box });

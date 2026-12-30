@@ -2436,6 +2436,14 @@ async function main() {
     const rimForeign = rimLabelBox([{ sx: 200, sy: 200, r: 50 }], { ...rimOpts, avoid: [{ sx: 200, sy: 270, r: 40 }] });
     assert.ok(rimForeign.y + 16 <= 230 || rimForeign.y >= 310, "Caption never sits on another minefield");
     assert.equal(rimLabelBox([{ sx: 200, sy: 200, r: 900 }], rimOpts), null, "No caption when the edge is off screen");
+    const rimWall = [{ x: 0, y: 0, w: 390, h: 400 }];
+    assert.equal(rimLabelBox([{ sx: 200, sy: 200, r: 50 }], { ...rimOpts, obstacles: rimWall }), null);
+    const rimForced = rimLabelBox([{ sx: 200, sy: 200, r: 50 }], {
+      ...rimOpts,
+      obstacles: [...rimWall, { x: 160, y: 242, w: 80, h: 16 }],
+      force: true,
+    });
+    assert.ok(rimForced && rimForced.y !== 242, "A forced caption takes the least crowded spot");
     const mineGs = { human_empire_id: 1, empires: [{ id: 1, team_id: 1 }, { id: 2, team_id: 1 }, { id: 3, team_id: 2 }] };
     assert.equal(minefieldCaption(mineGs, { owner: 1, mine_type: "Standard" }), "Your mines");
     assert.equal(minefieldCaption(mineGs, { owner: 3, mine_type: "SpeedTrap" }), "Enemy speed traps");
