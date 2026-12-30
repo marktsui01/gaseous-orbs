@@ -1,11 +1,11 @@
 # Wraith: plan for a Super-Stealth bot
 
-Status: steps 1 to 4 are built. Next is Heist (step 6), then Eyes (step 5).
+Status: steps 1 to 4 and 6 are built. Left: Eyes (5), Ambush (7) and Finish (8).
 
 ## Results so far
 
-Pair score in %, each row over the same maps. The first two columns are 24 pairs on maps not used to choose
-the settings:
+Pair score in %. Every table plays all its versions on the same maps, which were not used to choose the
+settings. The error is about 5 points on an average of both columns.
 
 | Version | Verdant | Gatecrasher |
 | :--- | ---: | ---: |
@@ -13,15 +13,34 @@ the settings:
 | Magpie with Haul | 65 | 42 |
 | Haul and armed raiders | 67 | 42 |
 | Haul and cloaked warships | 66 | 47 |
-| **All three (Wraith)** | **80** | **61** |
+| Haul, raiders and cloaks | 80 | 61 |
 
-- **Haul is worth 31 ± 5 points** over Magpie. It works as well as the magic freight test below promised.
-- **Raiders and cloaks need each other.** Alone, each gained little. Together they gained 18 ± 5 on these maps
-  and 25 ± 5 on another 48 pairs.
-- **Elsewhere:** `expert:ar` 84 (Magpie 58), Tripwire 64 (Magpie 65), Platinum 95 (Magpie 86).
-- **Settings:** leaving only 40 kT behind (200 at a base) beat keeping more. More barges, or feeding 3 or 8
-  yards instead of 5, did not help. Avoiding a guarded world for 8 years did at least as well as 25.
-- **Safe:** no faults in the real sandbox, and 9% of the fuel limit.
+Another 48 pairs, for Heist:
+
+| Version | Verdant | Gatecrasher |
+| :--- | ---: | ---: |
+| Magpie | 32 | 10 |
+| Haul, raiders and cloaks | 80 | 50 |
+| **With Heist (Wraith now)** | **91** | **61** |
+
+| Opponent | Magpie | Wraith |
+| :--- | ---: | ---: |
+| `expert:ar` | 58 | 81 |
+| Tripwire | 65 | 75 |
+| Locust | 85 | 100 |
+| Warcaster | 100 | 100 |
+| Platinum | 86 | 89 |
+
+- **Haul is worth 31 ± 5 points.** It works as well as the magic freight test below promised.
+- **Raiders and cloaks need each other.** Alone, each gained little. Together they gained 18 ± 5, and 25 ± 5
+  on another 48 pairs.
+- **Heist is worth 11 ± 4 points,** and 15 ± 4 on the maps used to choose the number of convoys. One convoy
+  gained less than three, and six no more than three.
+- **A convoy brings home about 300 kT a year** in full loads of 5,000 kT, and lives about 95 years.
+- **How well convoys are cloaked made no difference here.** 98%, 93% and the bare 75% all scored within 3
+  points, probably because no bot hunts lone convoys. They keep 98% for opponents that might.
+- **Haul settings:** leaving only 40 kT behind (200 at a base) beat keeping more. More barges, or feeding 3
+  or 8 yards instead of 5, did not help. Avoiding a guarded world for 8 years did as well as 25.
 
 The rest of this file is the plan. Its numbers come from a throwaway prototype, on tuning seeds.
 

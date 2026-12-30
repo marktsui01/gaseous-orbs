@@ -1,117 +1,29 @@
 //! Keeps the busiest shipyards fed: barges loop between worlds with minerals to spare and the yards
 //! that are short of them.
 
-use bot_kit::sim_ai::ai_t1::{planet_can_refuel, planet_has_unlimited_dock, safe_fuel_warp_t1};
-use bot_kit::sim_ai::ai_t2::{component_unlocked_any, hull_unlocked};
-use bot_kit::sim_core::rules::{
-    component_spec, compute_design_stats_for_race, hull_spec, validate_design_strict_for_race,
-    ComponentKind,
+use crate::freight::{
+    at, dist, enemy_mines, fit, hunger, load_of, round_trip_warps, stop, worth, yards, Load,
 };
+use bot_kit::sim_ai::ai_t1::{planet_has_unlimited_dock, safe_fuel_warp_t1};
+use bot_kit::sim_core::rules::compute_design_stats_for_race;
 use bot_kit::sim_core::state::{
-    BuildQueueItem, CargoAction, ComponentId, Empire, EmpireOrders, Fleet, HullId, Minefield,
-    Minerals, Planet, PlanetId, PlayerView, QueueItemKind, ShipDesign, SlotAssignment, SlotType,
-    TransportOrder, Waypoint, WaypointTask,
+    BuildQueueItem, CargoAction, EmpireOrders, Fleet, HullId, Minefield, Planet, PlanetId,
+    PlayerView, QueueItemKind, ShipDesign, TransportOrder, Waypoint, WaypointTask,
 };
-use bot_kit::sim_core::turn::{fleet_cargo_capacity, fleet_fuel_capacity, fleet_leg_fuel};
+use bot_kit::sim_core::turn::fleet_cargo_capacity;
 use std::collections::BTreeMap;
 
 const NAME: &str = "Barge ";
-/// Light years a barge covers between refuelling stops, empty one way and full the other.
+/// Usual round trip. Judges a design.
 const TRIP_LY: f32 = 400.0;
 /// Least a source must have to spare to be worth a visit, in kT.
 const WORTH_A_TRIP: u32 = 150;
 /// Least score of a route that justifies building a barge for it.
 const WORTH_A_BARGE: f32 = 15.0;
 const BARGES_PER_WORLD: f32 = 0.6;
-/// How many of the busiest worlds to feed.
-const YARDS: usize = 5;
 
 pub fn is_barge(d: &ShipDesign) -> bool {
     d.name.starts_with(NAME)
-}
-
-/// Fastest warp at which the design's tank lasts a round trip.
-fn cruise(d: &ShipDesign, emp: &Empire) -> u32 {
-    let st = compute_design_stats_for_race(d, &emp.tech, &emp.race);
-    let mass = st.mass as f32 + st.cargo_capacity as f32 * 0.5;
-    (1..=9u8)
-        .rev()
-        .find(|w| {
-            let burn = f32::from(st.fuel_eff[usize::from(*w) - 1]);
-            mass * burn * TRIP_LY / 20_000.0 <= st.fuel_capacity as f32
-        })
-        .unwrap_or(1)
-        .into()
-}
-
-/// Cargo moved per year for each resource spent. Judges a design.
-fn worth(d: &ShipDesign, emp: &Empire) -> f32 {
-    let st = compute_design_stats_for_race(d, &emp.tech, &emp.race);
-    // The fixed part stands for the shipyard's minerals and time.
-    let price = st.cost.resources as f32 + 60.0;
-    (cruise(d, emp).pow(2) * st.cargo_capacity) as f32 / price
-}
-
-fn design(emp: &Empire, year: u32) -> Option<ShipDesign> {
-    if !hull_unlocked(emp, HullId::LargeFreighter) {
-        return None;
-    }
-    let engines = ComponentId::ALL.into_iter().filter(|&e| {
-        let safe = |k| {
-            !matches!(
-                k,
-                ComponentKind::Engine {
-                    is_radiating: true,
-                    ..
-                }
-            )
-        };
-        component_unlocked_any(emp, e, &[SlotType::Engine]) && safe(component_spec(e).kind)
-    });
-    engines
-        .map(|engine| ShipDesign {
-            id: 0,
-            name: format!("{NAME}{year}"),
-            hull: HullId::LargeFreighter,
-            slots: hull_spec(HullId::LargeFreighter)
-                .slots
-                .iter()
-                .enumerate()
-                .filter(|(_, def)| def.slot_type == SlotType::Engine)
-                .map(|(slot_index, def)| SlotAssignment {
-                    slot_index,
-                    component: engine,
-                    count: def.max_count,
-                })
-                .collect(),
-        })
-        .filter(|d| validate_design_strict_for_race(d, &emp.tech, &emp.race).is_ok())
-        .max_by(|a, b| worth(a, emp).total_cmp(&worth(b, emp)))
-}
-
-fn dist(a: (f32, f32), b: (f32, f32)) -> f32 {
-    (a.0 - b.0).hypot(a.1 - b.1)
-}
-
-fn at(p: &Planet) -> (f32, f32) {
-    (p.x, p.y)
-}
-
-/// `[ironium, boranium, germanium]`
-type Load = [u32; 3];
-
-fn load_of(m: &Minerals) -> Load {
-    [m.ironium, m.boranium, m.germanium]
-}
-
-/// How much a yard wants one more kT of a mineral it will soon have `stock` of.
-fn hunger(stock: u32) -> f32 {
-    match stock {
-        0..=399 => 1.0,
-        400..=999 => 0.5,
-        1_000..=2_499 => 0.2,
-        _ => 0.0,
-    }
 }
 
 struct Freight<'a> {
@@ -133,20 +45,12 @@ struct Route<'a> {
 
 impl<'a> Freight<'a> {
     fn new(view: &'a PlayerView) -> Self {
-        let emp = &view.empire;
-        let mut yards: Vec<&Planet> = view.owned_planets.iter().collect();
-        yards.retain(|p| planet_can_refuel(p, emp) && p.factories > 0);
-        yards.sort_by_key(|p| (std::cmp::Reverse(p.factories), p.id));
-        yards.truncate(YARDS);
+        let yards = yards(view);
         let stock: BTreeMap<_, _> = yards.iter().map(|p| (p.id, load_of(&p.surface))).collect();
         let others = view.owned_planets.iter();
         Self {
             view,
-            mines: view
-                .visible_minefields
-                .iter()
-                .filter(|m| bot_kit::is_enemy(view, m.owner))
-                .collect(),
+            mines: enemy_mines(view),
             spare: others
                 .filter(|p| !stock.contains_key(&p.id))
                 .map(|p| {
@@ -207,29 +111,9 @@ impl<'a> Freight<'a> {
         }
     }
 
-    fn warp(&self, f: &Fleet, r: &Route, room: u32) -> u8 {
-        let emp = &self.view.empire;
-        let mut empty = f.clone();
-        empty.cargo_minerals = Minerals::zero();
-        let mut full = empty.clone();
-        full.cargo_minerals.ironium = room;
-        (full.x, full.y) = at(r.from);
-        empty.fuel = fleet_fuel_capacity(f, emp);
-        full.fuel = empty.fuel;
-        let leg = dist(at(r.from), at(r.to));
-        let out = dist((f.x, f.y), at(r.from)).max(leg);
-        let safe = safe_fuel_warp_t1(&full, emp, &self.mines, at(r.to), 9);
-        (1..=safe)
-            .rev()
-            .find(|&w| {
-                fleet_leg_fuel(&empty, emp, w, out) + fleet_leg_fuel(&full, emp, w, leg)
-                    <= empty.fuel
-            })
-            .unwrap_or(1)
-    }
-
     fn waypoints(&self, f: &Fleet, r: &Route, room: u32) -> Vec<Waypoint> {
-        let warp = self.warp(f, r, room);
+        let emp = &self.view.empire;
+        let (out, back) = round_trip_warps(f, emp, &self.mines, at(r.from), at(r.to));
         let floor = keep(r.from);
         // Loading goes in a fixed order. Set amounts only when the hold cannot take everything.
         let all_fits = r.load.iter().sum::<u32>() < room;
@@ -246,8 +130,8 @@ impl<'a> Freight<'a> {
             ..Default::default()
         };
         vec![
-            stop(r.from, warp, WaypointTask::Transport(load)),
-            stop(r.to, warp, WaypointTask::UnloadAll),
+            stop(r.from, out, WaypointTask::Transport(load)),
+            stop(r.to, back, WaypointTask::UnloadAll),
         ]
     }
 
@@ -343,17 +227,6 @@ impl<'a> Freight<'a> {
     }
 }
 
-fn stop(p: &Planet, warp: u8, task: WaypointTask) -> Waypoint {
-    Waypoint {
-        x: p.x,
-        y: p.y,
-        planet_id: Some(p.id),
-        target_fleet_id: None,
-        warp,
-        task,
-    }
-}
-
 /// kT of each mineral a world keeps for its own queue.
 fn keep(p: &Planet) -> u32 {
     if p.starbase.is_some() {
@@ -383,13 +256,22 @@ pub fn plan(view: &PlayerView, orders: &mut EmpireOrders) {
     let emp = &view.empire;
     let ours = || emp.designs.iter().filter(|d| is_barge(d));
     let best = ours().max_by(|a, b| {
-        let by_worth = worth(a, emp).total_cmp(&worth(b, emp));
+        let by_worth = worth(a, emp, TRIP_LY).total_cmp(&worth(b, emp, TRIP_LY));
         by_worth.then(a.id.cmp(&b.id))
     });
-    let better = |n: &ShipDesign| best.is_none_or(|b| worth(n, emp) > worth(b, emp) * 1.25);
-    orders
-        .new_designs
-        .extend(design(emp, view.year).filter(better));
+    let better = |n: &ShipDesign| {
+        best.is_none_or(|b| worth(n, emp, TRIP_LY) > worth(b, emp, TRIP_LY) * 1.25)
+    };
+    orders.new_designs.extend(
+        fit(
+            emp,
+            &format!("{NAME}{}", view.year),
+            HullId::LargeFreighter,
+            &[],
+            TRIP_LY,
+        )
+        .filter(better),
+    );
 
     let is_ours = |f: &&Fleet| ours().any(|d| f.ships.contains_key(&d.id));
     let barges: Vec<&Fleet> = view.owned_fleets.iter().filter(is_ours).collect();

@@ -1,8 +1,11 @@
 //! Wraith (`Ss`): the enemy never sees it coming. Magpie's code runs the economy and the colony raids.
-//! On top of it, barges keep the big shipyards fed, raiders carry guns, and the war fleet is cloaked.
+//! On top of it, barges keep the big shipyards fed, raiders carry guns, the war
+//! fleet is cloaked, and convoys rob the enemy's stockpiles.
 //! `PLAN.md` lists what comes next.
 
+mod freight;
 mod haul;
+mod heist;
 mod shroud;
 
 use bot_kit::sim_core::state::EmpireOrders;
@@ -21,18 +24,36 @@ const SHROUD: u32 = 600;
 #[derive(Default, Serialize, Deserialize)]
 struct Memory {
     raid: magpie::Memory,
+    heist: heist::Memory,
 }
 
 pub fn plan(turn: &Turn, state: Option<&str>) -> (EmpireOrders, Option<String>) {
     let mut memory: Memory = bot_kit::load(state);
     let view = &turn.view;
-    let without_barges = Turn {
+    let without_freighters = Turn {
         turn_index: turn.turn_index,
-        view: magpie::without_designs(view, haul::is_barge),
+        view: magpie::without_designs(view, |d| haul::is_barge(d) || heist::is_heist(d)),
     };
-    let mut orders = magpie::wanted_orders(&without_barges, &mut memory.raid, RAIDERS);
+    let mut orders = magpie::wanted_orders(&without_freighters, &mut memory.raid, RAIDERS);
     haul::plan(view, &mut orders);
+    heist::plan(view, &mut memory.heist, &mut orders);
     shroud::cover(&view.empire, SHROUD, &mut orders);
     let orders = rhythm::pace(turn, orders, &BTreeMap::new());
     (orders, bot_kit::save(&memory))
+}
+
+#[cfg(test)]
+mod tests {
+    use bot_kit::sim_core::state::{Empire, PlayerView, Prt, TechLevels};
+
+    /// A Super-Stealth empire with every tech field at `level`.
+    pub fn stealthy_empire(level: u8) -> Empire {
+        let raw = include_str!("../../../docs/examples/bot_turn_request.json");
+        let mut req: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let view: PlayerView = serde_json::from_str(&req["view"].take().to_string()).unwrap();
+        let mut emp = view.empire;
+        emp.race.prt = Prt::Ss;
+        emp.tech = TechLevels::new(level, level, level, level, level, level);
+        emp
+    }
 }

@@ -105,17 +105,8 @@ pub fn cover(emp: &Empire, want: u32, orders: &mut EmpireOrders) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bot_kit::sim_core::state::{HullId, PlayerView, Prt, TechLevels};
-
-    fn stealthy_empire() -> Empire {
-        let raw = include_str!("../../../docs/examples/bot_turn_request.json");
-        let mut req: serde_json::Value = serde_json::from_str(raw).unwrap();
-        let view: PlayerView = serde_json::from_str(&req["view"].take().to_string()).unwrap();
-        let mut emp = view.empire;
-        emp.race.prt = Prt::Ss;
-        emp.tech = TechLevels::new(12, 12, 12, 12, 12, 12);
-        emp
-    }
+    use crate::tests::stealthy_empire;
+    use bot_kit::sim_core::state::HullId;
 
     fn part(slot_index: usize, component: ComponentId, count: u8) -> SlotAssignment {
         SlotAssignment {
@@ -127,7 +118,7 @@ mod tests {
 
     #[test]
     fn warships_are_cloaked_once_and_keep_their_guns() {
-        let emp = stealthy_empire();
+        let emp = stealthy_empire(12);
         let ship = ShipDesign {
             id: 0,
             name: "Cruiser".into(),
@@ -150,7 +141,7 @@ mod tests {
         let mut emp = emp;
         emp.designs.push(cloaked.clone());
         orders.new_designs = vec![ShipDesign {
-            slots: vec![cloaked.slots[0].clone(), part(3, ComponentId::Laser, 2)],
+            slots: vec![cloaked.slots[0], part(3, ComponentId::Laser, 2)],
             ..cloaked
         }];
         cover(&emp, 600, &mut orders);
