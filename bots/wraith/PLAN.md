@@ -1,6 +1,7 @@
 # Wraith: plan for a Super-Stealth bot
 
-Status: steps 1 to 4 and 6 are built. Left: Eyes (5), Ambush (7) and Finish (8).
+Status: built. Scouting (5) and ambushes (7) did not help and were dropped, apart from a veto on bad attacks.
+The held-out check (8) is still running.
 
 ## Results so far
 
@@ -39,6 +40,13 @@ Another 48 pairs, for Heist:
 - **A convoy brings home about 300 kT a year** in full loads of 5,000 kT, and lives about 95 years.
 - **How well convoys are cloaked made no difference here.** 98%, 93% and the bare 75% all scored within 3
   points, probably because no bot hunts lone convoys. They keep 98% for opponents that might.
+- **Eyes was built, tested and dropped.** Two scouts sent to the far side found an enemy world by year 35 in
+  6 of 12 games, up from none, and by year 50 in 11, up from 6. The score did not follow: -5 ± 5 with two
+  spies, -13 ± 6 with four, and -3 ± 3 when Expert kept four scouts first.
+- **Ambush became a veto.** The battle forecast calls off attacks the war fleet should lose, and picks its
+  tactic. That gained 17 ± 5 and 7 ± 5 on two sets of 48 pairs. Also sending idle fleets to attack bases
+  the forecast says they would beat added nothing: +5 ± 5 against +17 for the veto alone on the first set,
+  +6 against +7 on the second with stricter limits.
 - **Haul settings:** leaving only 40 kT behind (200 at a base) beat keeping more. More barges, or feeding 3
   or 8 yards instead of 5, did not help. Avoiding a guarded world for 8 years did as well as 25.
 
@@ -127,15 +135,16 @@ WASM sandbox.
 | **Shroud** | Adds cloak to each new warship design, up to 600 points where the tech allows. |
 | **Haul** | Freighters that carry spare Ironium and Germanium to our busiest worlds, from about year 50. |
 | **Heist** | A cloaked Rogue with a Robber Baron, leading Large Freighters that rob rich, unguarded worlds. |
-| **Eyes** | Early scouts that find enemy colonies and keep watching them. |
-| **Ambush** | Sends the main fleet from out of sight, only into fights it wins. |
+| **Caution** | Warcaster's battle forecast, now in `bot_kit`. Calls off attacks the main fleet should lose. |
+| Eyes (dropped) | Early scouts that find enemy colonies and keep watching them. |
+| Ambush (dropped) | Sends the main fleet from out of sight, only into fights it wins. |
 
 **Code layout**
 
-- `bots/wraith/src/`: `lib.rs` (`plan`), `haul.rs`, `heist.rs`, `shroud.rs`, `eyes.rs`, `ambush.rs`.
+- `bots/wraith/src/`: `lib.rs` (`plan`), `haul.rs`, `heist.rs`, `shroud.rs`, `freight.rs`.
 - Magpie's `raid` and `thief` become public and take a `Style`. Magpie's own style must keep today's
   behaviour exactly, so there is one copy of the raiding code.
-- `warcaster/src/forecast.rs` moves to `bot_kit::forecast` when Ambush needs it.
+- `bot_kit::forecast` and `bot_kit::caution` came from Warcaster, which still uses them.
 
 **Haul**
 
