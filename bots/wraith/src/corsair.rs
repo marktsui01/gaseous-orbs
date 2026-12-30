@@ -15,7 +15,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 const NAME: &str = "Corsair ";
 const TRIP_LY: f32 = 900.0;
-const CREW: u32 = 12;
+/// Fewest and most corsairs. In between there is one for each enemy freighter under way.
+const CREW: (u32, u32) = (12, 36);
 /// Freighters with less room than this, in kT, are not worth the trip.
 const SMALL_FRY: u32 = 200;
 /// How long to ride along with a freighter that stays empty, and to leave it alone afterwards.
@@ -36,6 +37,9 @@ pub struct Memory {
     /// Freighters to leave alone until the given year.
     dry: BTreeMap<FleetId, u32>,
     lanes: VecDeque<(u16, u16)>,
+    /// Freighters seen under way in a usual year.
+    #[serde(default)]
+    traffic: f32,
 }
 
 pub fn is_corsair(d: &ShipDesign) -> bool {
@@ -63,6 +67,11 @@ fn design(emp: &Empire, year: u32) -> Option<ShipDesign> {
         }
     }
     None
+}
+
+/// More corsairs than freighters only take shipyard time from the raiders and convoys.
+fn crew_for(traffic: f32) -> u32 {
+    (traffic as u32).clamp(CREW.0, CREW.1)
 }
 
 /// Clearly more room or a clearly better cloak.
@@ -290,6 +299,8 @@ pub fn plan(view: &PlayerView, memory: &mut Memory, orders: &mut EmpireOrders) {
         let spot = (m.fleet.x as u16, m.fleet.y as u16);
         memory.lanes.push_back(spot);
     }
+    let under_way = marks.iter().filter(|m| m.fleet.warp > 0).count();
+    memory.traffic += (under_way as f32 - memory.traffic) * 0.1;
     let old = memory.lanes.len().saturating_sub(LANE_MEMORY);
     memory.lanes.drain(..old);
 
@@ -333,7 +344,7 @@ pub fn plan(view: &PlayerView, memory: &mut Memory, orders: &mut EmpireOrders) {
             orders.fleet_waypoints.insert(f.id, vec![leg]);
         }
     }
-    let wanted = afloat(view, is_corsair) < CREW && memory.lanes.len() >= 5;
+    let wanted = afloat(view, is_corsair) < crew_for(memory.traffic) && memory.lanes.len() >= 5;
     keep_building(view, orders, best, is_corsair, wanted);
 }
 
@@ -364,6 +375,11 @@ mod tests {
         // Head on, it comes to us. From behind, the gap closes by 45 ly a year.
         assert_eq!(years_to_catch((210.0, 100.0), &sf), Some(1));
         assert_eq!(years_to_catch((0.0, 100.0), &sf), Some(3));
+    }
+
+    #[test]
+    fn the_crew_grows_with_the_traffic() {
+        assert_eq!([0.0, 13.9, 25.2, 90.0].map(crew_for), [12, 13, 25, 36]);
     }
 
     #[test]

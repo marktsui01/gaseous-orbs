@@ -57,8 +57,13 @@ Another 48 pairs, for Heist:
 - **Bigger mineral raids work.** Six convoys that also count what the enemy loses gained 9 ± 3, 5 ± 3 and
   7 ± 4 on three sets of 48 pairs. Ten convoys, a stronger bonus, larger stocks at home or rushing the
   Robber Baron did not help further.
-- **Corsairs rob freighters in flight.** Twelve cloaked Rogues rob 20 to 70 freighters a game. Twice as many
-  corsairs stole twice as much. Keeping them away from minefields or starbases saved few and gained
+- **Corsairs rob freighters in flight.** There is one for each enemy freighter under way, from 12 to 36. A
+  fixed 24 did as well against Expert and Verdant. Against Gatecrasher and Magpie, which fly fewer
+  freighters, it added little and took shipyard time from raiders and convoys.
+- **Enemies that haul more get robbed more.** Expert with our own Haul on top had twice the cargo in flight.
+  Twelve corsairs robbed it no more often than plain Expert, a crew that grows 84 times a game against 50.
+  Haul also made Expert stronger: 75% ± 9 against plain Expert at the same pace, over 8 pairs.
+- **Limits of corsairs.** Keeping them away from minefields or starbases saved few and gained
   nothing. Riding along with an empty freighter stole about as much as hit-and-run, and suits the bot better.
 - **Ride at warp 6.** Our race has Cheap Engines, which fail one year in ten above that. It was the main
   reason freighters slipped away.
@@ -247,7 +252,7 @@ Wraith is accepted when, on held-out seeds:
 | No worse elsewhere | Platinum score not below Magpie's by more than the error | Yes: 96 to 84 |
 | Not one-sided | Wins at least 25% against every other bot | Yes: 69 or more |
 | Human pace | Stays within the `rhythm` allowance | Yes |
-| Safe | No faults, and peak fuel under 50% | Yes: 26% |
+| Safe | No faults, and peak fuel under 50% | Yes: 30% |
 
 ## Risks
 

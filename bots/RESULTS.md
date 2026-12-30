@@ -35,7 +35,7 @@ of the war fleet's attacks. Counting them, 39% are seen, down from 75%.
 - **Mineral raids:** thefts bring in about 142,000 kT a game in those matches, up from 89,000.
 - **Weakest house AI:** `Ar`, at 71% over 6 pairs. The first version scored 92% there, on too few pairs to
   call it a drop.
-- **In the real sandbox** (third version): 15 of 16 games won, no faults, peak fuel 25.7%.
+- **In the real sandbox** (fourth version): 16 of 16 games won, no faults, peak fuel 29.5%.
 - **Pace:** 25.8 actions a year on average, median 15, never over 90 (second version).
 - **What it does:** armed, cloaked raiders take colonies, which is worth the most (37 ± 6 points when switched
   off in the first version). Barges keep the five busiest shipyards supplied. Cloaked convoys steal
@@ -69,6 +69,23 @@ Spies on station went unseen 91 to 98% of the time.
 | Locust, Warcaster, `expert:he`, `:is`, `:ar` | 6 each | 100% | 100% |
 
 It may cost some points against Gatecrasher and Magpie. Neither drop is clearly outside the error.
+
+### Fourth version: a crew that grows with the traffic
+
+The third version always had 12 corsairs. Now there is one for each enemy freighter under way, up to 36. Both
+versions played the same maps:
+
+| Opponent | Pairs | Freighters robbed a game | Score |
+| :--- | ---: | ---: | ---: |
+| `expert:he` | 6 | 36 → 68 | 100% → 100% |
+| `expert:is` | 6 | 26 → 55 | 100% → 100% |
+| Expert that hauls more (lab only) | 8 | 32 → 84 | 100% → 100% |
+| Verdant | 10 | 72 → 103 | 70% → 80% |
+| Magpie | 10 | 35 → 51 | 82.5% → 72.5% |
+| Gatecrasher | 10 | 34 → 43 | 72.5% → 70% |
+| Tripwire | 10 | 18 → 16 | 70% → 65% |
+
+The error on the scores below 100% is 7 to 15 points, so none of the changes is clear.
 
 ## The first six
 
