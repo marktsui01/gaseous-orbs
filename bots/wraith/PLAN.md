@@ -2,9 +2,9 @@
 
 Status: planned, not built. The numbers come from a throwaway prototype, on tuning seeds.
 
-**Idea:** the enemy never sees it coming. Cloaked ships that carry both guns and troops break a colony's
-base and take the colony in the same year. Later, a cloaked main fleet strikes only where the real combat
-code says it wins, then disappears.
+**Idea:** the enemy never sees it coming. Wraith keeps its own shipyards fed, robs the enemy's stockpiles
+with cloaked freighters, and lands troops from cloaked ships that carry their own guns. Later, a cloaked
+main fleet strikes only where the real combat code says it wins, then disappears.
 
 Wraith plays `Ss`, like Magpie, and starts from Magpie's code. Magpie is the bot to beat.
 
@@ -22,6 +22,11 @@ Wraith plays `Ss`, like Magpie, and starts from Magpie's code. Magpie is the bot
 - **Combat comes before invasion in the same year.** A ship that breaks a base can land troops at once,
   if no armed enemy ship is left in orbit.
 - **A Rogue can do both jobs.** It holds 500 kT, and its General slots take beam weapons.
+- **A thief is safe over a starbase if it is unarmed.** Bases ignore unarmed fleets, but one armed ship in
+  the fleet starts a battle. Any armed enemy ship in orbit kills thieves before they steal.
+- **Only the Robber Baron robs planets** (Energy 10, Electronics 15, Biotech 10: about year 100). One in the
+  fleet is enough, and it fills every hold there.
+- **Thieves take Ironium first,** then Boranium, then Germanium. They cannot choose.
 - **Gate forts are weak.** Gatecrasher's have 100 armour and no guns. Any base at all stops Magpie.
 
 ## What the prototype showed
@@ -37,6 +42,27 @@ Pair score over 24 pairs, all versions on the same maps:
 | **Armed raiders, no Transport Cloaks on armed ships** | **51 ± 8** | 27 ± 7 |
 
 The last row is the one to build. The rows above it with light cloaks used Transport Cloaks.
+
+**Minerals are the larger lever.** This test moved minerals by magic to our five busiest worlds, on top of
+the last row above and under the new cloak rules. It shows the most that perfect freight could be worth:
+
+| Moved each year | From year | Against Verdant | Against Gatecrasher |
+| :--- | ---: | ---: | ---: |
+| Nothing | | 51 ± 8 | 20 ± 5 |
+| 3,000 kT of our own | 60 | **77 ± 6** | **70 ± 8** |
+| 1,000 kT of our own | 110 | 57 ± 8 | 37 ± 6 |
+| 3,000 kT of our own | 110 | 72 ± 8 | 44 ± 6 |
+| 10,000 kT of our own | 110 | 77 ± 7 | 60 ± 6 |
+| 1,000 kT stolen | 110 | 68 ± 9 | 47 ± 6 |
+| 3,000 kT stolen | 110 | **81 ± 7** | **79 ± 5** |
+| 3,000 kT destroyed, not kept | 110 | 55 ± 7 | 35 ± 6 |
+
+- **Both sides have plenty, in the wrong places.** We hold about 130,000 kT after year 100, yet our busiest
+  worlds are often short of Ironium (about 30% of the time) or Germanium (36%), and rarely Boranium (6%).
+- **Haul first.** It is safe, needs no special tech and starts 50 years before stealing can.
+- **Then steal.** For the same tonnage from year 110, stolen minerals beat our own, clearly so against
+  Gatecrasher (79 to 44).
+- **Real freight will do worse.** Ships take years, some are lost, and enemies may start to guard.
 
 - **Verdant:** a large gain. **Gatecrasher:** not solved; that difference is within the noise.
 - **Light cloaks beat full ones.** 600 points is 87.5% cloak. A 500 ly scanner then sees 62 ly, less than
@@ -57,15 +83,36 @@ WASM sandbox.
 | :--- | :--- |
 | **Raider** | Magpie's thief with beams in its first General slot. May target worlds with a base when their population is under 250,000. |
 | **Shroud** | Adds cloak to each new warship design, up to 600 points where the tech allows. |
+| **Haul** | Freighters that carry spare Ironium and Germanium to our busiest worlds, from about year 50. |
+| **Heist** | A cloaked Rogue with a Robber Baron, leading Large Freighters that rob rich, unguarded worlds. |
 | **Eyes** | Early scouts that find enemy colonies and keep watching them. |
 | **Ambush** | Sends the main fleet from out of sight, only into fights it wins. |
 
 **Code layout**
 
-- `bots/wraith/src/`: `lib.rs` (`plan`), `shroud.rs`, `eyes.rs`, `ambush.rs`.
+- `bots/wraith/src/`: `lib.rs` (`plan`), `haul.rs`, `heist.rs`, `shroud.rs`, `eyes.rs`, `ambush.rs`.
 - Magpie's `raid` and `thief` become public and take a `Style`. Magpie's own style must keep today's
   behaviour exactly, so there is one copy of the raiding code.
 - `warcaster/src/forecast.rs` moves to `bot_kit::forecast` when Ambush needs it.
+
+**Haul**
+
+- Send minerals to the five worlds with the most factories. Take them from the others, leaving each enough
+  for its own queue. Load the mineral the target lacks; skip Boranium unless it is short.
+- Give each freighter one repeating route (`Transport` load, then `UnloadAll`), and change it only when the
+  source runs dry or the target is full. That costs one action, not one a year.
+- Expert already moves some minerals. Hide Wraith's freighters from it, as with the thieves.
+
+**Heist**
+
+- **Fleet:** one Rogue with a Robber Baron, two Ultra-Stealth Cloaks and cargo pods, plus four Large
+  Freighters with two Transport Cloaks each. It holds over 5,000 kT at about 93% cloak. Start with one fleet.
+- **No guns anywhere in it,** or bases open fire.
+- **Target:** the most Ironium and Germanium per year of travel, on a world with no armed ship seen in orbit.
+  Never send two fleets to one world. After a loss, avoid that world for 25 years.
+- **Route:** `StealCargo`, then `UnloadAll` at a busy world, with `repeat_orders` on. Re-aim only when the
+  target is empty or guarded.
+- **Before an attack:** rob a world the year troops land, so it cannot rebuild.
 
 **Details that are easy to get wrong**
 
@@ -86,18 +133,25 @@ Do them in order, one commit each. Compare every step with the previous one on t
 1. **Lab support.** Add the crate and register it in `lab` and `check.sh`. Add `duel --against <bot>`,
    which plays a second bot on the same maps and prints `GAIN`. Add `--eyes` for the share of warships
    seen. *Done when:* Wraith with nothing switched on gains exactly 0.0 over Magpie.
-2. **Raider.** *Done when:* it gains against Verdant, and Magpie still plays exactly as before.
-3. **Shroud at 600 points.** Try 450 and 840 as well. Check the drop against Gatecrasher (23 to 14 in the
-   prototype), and leave cloaks off if step 2 alone does better across the panel.
-4. **Eyes.** Try two or three scouts by year 20 that stay near enemy space. *Done when:* most games know an
+2. **Haul.** *Done when:* it gains against both Verdant and Gatecrasher. If it does, offer it to the other
+   bots and the house AI, since nothing in it is special to `Ss`.
+3. **Raider.** *Done when:* it gains against Verdant, and Magpie still plays exactly as before.
+4. **Shroud at 600 points.** Try 450 and 840 as well. Check the drop against Gatecrasher (23 to 14 in the
+   prototype), and leave cloaks off if step 3 alone does better across the panel.
+5. **Eyes.** Try two or three scouts by year 20 that stay near enemy space. *Done when:* most games know an
    enemy world by year 35, and the score does not drop.
-5. **Ambush.** The hardest step, and the main hope against Gatecrasher and `Ar`, which has no surface
-   colonies to invade.
+6. **Heist.** Log kT stolen a year, thieves lost and trips finished. Aim for 1,000 kT a year first, then
+   3,000. Build more fleets only while each one still adds to the haul. *Done when:* it gains on top of Haul.
+7. **Ambush.** The hardest step. It matters most against `Ar`, which has no surface colonies to invade.
    - Wait outside detection range but within one year's flight of the target.
    - Strike only if the forecast wins with under 30% losses.
    - Leave the next year unless another good target is in reach.
    - Keep enough warships at home. Do not take ships until there is a target.
-6. **Finish.** Run `check.sh`, the held-out seeds and a full league. Update `RESULTS.md` and `README.md`.
+8. **Finish.** Run `check.sh`, the held-out seeds and a full league. Update `RESULTS.md` and `README.md`.
+
+**Try later, if time allows:** a gun Rogue with four sweepers and four minelayers, an old favourite of `Ss`
+players. It clears enemy fields and leaves its own behind enemy lines. Pick Pocket Rogues that rob
+freighters in deep space are another.
 
 ## Measuring
 
@@ -106,7 +160,7 @@ Do them in order, one commit each. Compare every step with the previous one on t
   misled the prototype more than once. Read the margin too, as it is less noisy.
 - **Keep a step only if** its gain across the panel is at least twice its error. After two failed tries,
   drop it and move on.
-- **Use `--final` seeds only in step 6.**
+- **Use `--final` seeds only in step 8.**
 
 Wraith is accepted when, on held-out seeds:
 
@@ -120,18 +174,19 @@ Wraith is accepted when, on held-out seeds:
 
 ## Risks
 
-- **The scores above are from the old rules.** Transport Cloaks, Tachyon Detectors, fleet scanners and
-  minefield detection now follow the original game. Measure Magpie again before step 2.
+- **The first table is from the old rules.** Cloaks, detection and stealing now follow the original game more
+  closely. Measure Magpie again before step 2.
+- **Freight costs actions.** Haul, Heist and Expert share one `rhythm` allowance. If orders get dropped, use
+  fewer, larger fleets.
 - **The house AI is changing.** `claude/house-ladder` rebuilds Expert, which Wraith builds on, and moves
-  `rhythm`. Build on `main`, then merge and rerun step 6 once that lands. More forts in the house AI would
+  `rhythm`. Build on `main`, then merge and rerun step 8 once that lands. More forts in the house AI would
   hurt Magpie and suit Wraith's raiders.
 - **Armed bases kill raiders.** If losses are high, lower the population limit first.
-- **Gatecrasher may stay out of reach.** It wins on economy, by the 10x rule. If Ambush does not help,
-  accept Wraith on the other checks and say so in the results.
+- **Gatecrasher may stay out of reach.** It wins on economy, by the 10x rule, which is what Haul and
+  Heist attack. If they do not help, accept Wraith on the other checks and say so in the results.
 
 ## Left out
 
-- **Stealing minerals.** `RESULTS.md` found both sides have minerals to spare.
 - **Cloaked bases.** They only hide that a base exists, not the planet.
 - **Stealth Bombers.** Troops take the colony instead of ruining it. Revisit if well-defended worlds hold
   out.
