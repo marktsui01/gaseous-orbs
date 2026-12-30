@@ -20,12 +20,15 @@ const LEAD: &str = "Heist Lead ";
 const MULE: &str = "Heist Mule ";
 /// Usual round trip. Judges a design.
 const TRIP_LY: f32 = 900.0;
-/// Convoys to keep flying. Six did no better.
-const CONVOYS: u32 = 3;
+/// Convoys to keep flying. Ten did no better.
+const CONVOYS: u32 = 6;
+/// What the enemy losing one kT is worth to us, next to what our yard gains. Yards run short of Ironium
+/// first, so its loss hurts most.
+const DENIAL: [f32; 3] = [0.3, 0.1, 0.1];
 /// Freighters behind each lead.
 const MULES: u32 = 4;
 /// Roughly what a full convoy holds, in kT.
-const CONVOY_ROOM: u32 = 5_000;
+const CONVOY_ROOM: u32 = 6_000;
 /// Least score of a robbery that justifies building ships.
 const WORTH_A_CONVOY: f32 = 100.0;
 /// Usual pace with waits and detours. Judges a target.
@@ -51,19 +54,28 @@ pub fn is_heist(d: &ShipDesign) -> bool {
 
 /// Both designs need two Ultra-Stealth Cloaks: at 98% a 500 ly scanner sees them only at 10 ly.
 fn designs(emp: &Empire, year: u32) -> Option<[ShipDesign; 2]> {
-    use ComponentId::{CargoPod, RobberBaronScanner, UltraStealthCloak};
-    let lead = [
-        (3, RobberBaronScanner, 1),
-        (4, CargoPod, 2),
-        (5, CargoPod, 2),
-        (7, UltraStealthCloak, 1),
-        (8, UltraStealthCloak, 1),
-    ];
+    use ComponentId::{CargoPod, MultiCargoPod, RobberBaronScanner, UltraStealthCloak};
+    let lead = |pod| {
+        let parts = [
+            (3, RobberBaronScanner, 1),
+            (4, pod, 2),
+            (5, pod, 2),
+            (7, UltraStealthCloak, 1),
+            (8, UltraStealthCloak, 1),
+        ];
+        fit(
+            emp,
+            &format!("{LEAD}{year}"),
+            HullId::Rogue,
+            &parts,
+            TRIP_LY,
+        )
+    };
     let mule = [(1, UltraStealthCloak, 2)];
-    let name = |kind| format!("{kind}{year}");
+    let name = format!("{MULE}{year}");
     Some([
-        fit(emp, &name(LEAD), HullId::Rogue, &lead, TRIP_LY)?,
-        fit(emp, &name(MULE), HullId::LargeFreighter, &mule, TRIP_LY)?,
+        lead(MultiCargoPod).or_else(|| lead(CargoPod))?,
+        fit(emp, &name, HullId::LargeFreighter, &mule, TRIP_LY)?,
     ])
 }
 
@@ -114,7 +126,7 @@ impl<'a> Heist<'a> {
         };
         let (load, stock) = (loot(load_of(&surface), room), load_of(&to.surface));
         let gain: f32 = (0..3)
-            .map(|i| load[i] as f32 * hunger(stock[i]).max(0.05))
+            .map(|i| load[i] as f32 * (hunger(stock[i]).max(0.05) + DENIAL[i]))
             .sum();
         let there = (from.x, from.y);
         gain / ((dist(here, there) + dist(there, at(to))) / LY_PER_YEAR + 2.0)

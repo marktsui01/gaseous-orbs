@@ -1,12 +1,13 @@
 //! Wraith (`Ss`): the enemy never sees it coming. Magpie's code runs the economy and the colony raids.
-//! On top of it, barges keep the big shipyards fed, raiders carry guns, the war
-//! fleet is cloaked and only takes fights it should win, and convoys rob the enemy's stockpiles.
+//! On top of it, barges keep the big shipyards fed, raiders carry guns, the war fleet is cloaked and only
+//! takes fights it should win, attacks come out of the dark, and convoys rob the enemy's stockpiles.
 //! `PLAN.md` has what each part gained and what did not work.
 
 mod freight;
 mod haul;
 mod heist;
 mod shroud;
+mod veil;
 
 use bot_kit::forecast::Forecaster;
 use bot_kit::sim_core::state::EmpireOrders;
@@ -48,6 +49,9 @@ pub fn plan(turn: &Turn, state: Option<&str>) -> (EmpireOrders, Option<String>) 
     });
     let forecaster = Forecaster::new(&view.empire, FORECAST_BUDGET);
     caution::review(&war_fleet, &mut orders, &forecaster);
+    // Expert's fleets and the raiders attack out of the dark. Convoys are hidden well enough already.
+    let attackers = magpie::without_designs(view, |d| haul::is_barge(d) || heist::is_heist(d));
+    veil::draw(&attackers, &mut orders);
     let orders = rhythm::pace(turn, orders, &BTreeMap::new());
     (orders, bot_kit::save(&memory))
 }
@@ -65,5 +69,25 @@ mod tests {
         emp.race.prt = Prt::Ss;
         emp.tech = TechLevels::new(level, level, level, level, level, level);
         emp
+    }
+
+    /// Our view of a 1,000 ly map where the enemy owns a world at each point.
+    pub fn view_with_enemies(at: &[(f32, f32)]) -> PlayerView {
+        let raw = include_str!("../../../docs/examples/bot_turn_request.json");
+        let mut req: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let mut view: PlayerView = serde_json::from_str(&req["view"].take().to_string()).unwrap();
+        (view.width, view.height) = (1_000.0, 1_000.0);
+        view.teams.clear();
+        let enemy = view.empire.id + 1;
+        let seen = view.planet_reports.iter().find(|p| p.intel.is_some());
+        let sample = seen.unwrap().clone();
+        let worlds = at.iter().enumerate().map(|(i, &(x, y))| {
+            let mut p = sample.clone();
+            (p.id, p.x, p.y) = (i as u32 + 1, x, y);
+            p.intel.as_mut().unwrap().owner = Some(enemy);
+            p
+        });
+        view.planet_reports = worlds.collect();
+        view
     }
 }
