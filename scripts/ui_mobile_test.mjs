@@ -737,6 +737,13 @@ async function main() {
     })`);
     assert(bigLand.nav !== "none" && bigLand.overflow === 0, `A large phone held sideways keeps the phone layout: ${JSON.stringify(bigLand)}`);
     await checkTapTargets("932x430 map");
+    // Turning the phone refits the map, so pressing Fit changes nothing
+    const mapPixels = `document.getElementById("starmap-canvas").toDataURL()`;
+    await new Promise((res) => setTimeout(res, 300));
+    const turnedMap = await cdp.eval(mapPixels);
+    await cdp.click("#btn-zoom-fit", "Fit after turning the phone");
+    await new Promise((res) => setTimeout(res, 300));
+    assert(turnedMap === (await cdp.eval(mapPixels)), "Turning the phone must leave the whole galaxy in view");
     await setMobileViewport(cdp, 844, 390);
     await cdp.click('[data-mobile-nav="planet"]', "Open Planet sheet in landscape");
     await cdp.waitFor(

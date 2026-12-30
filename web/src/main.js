@@ -6960,7 +6960,18 @@ async function boot() {
   applyMapLayers(state.mapLayers);
   starmap.setMinimapCanvas(document.getElementById("starmap-minimap"));
   window.addEventListener("resize", syncToastBottom);
-  window.addEventListener("resize", syncMapLayout);
+  const phoneSideways = window.matchMedia(PHONE_LANDSCAPE_QUERY);
+  window.addEventListener("resize", () => {
+    syncMapLayout();
+    starmap.resize();
+  });
+  // Turning the phone changes the map's shape too much to keep the old view
+  phoneSideways.addEventListener("change", () => {
+    if (!isMobileLayout()) return;
+    syncMapLayout();
+    starmap.resize();
+    starmap.fitGalaxy();
+  });
   if (typeof ResizeObserver !== "undefined") {
     const ro = new ResizeObserver(() => syncToastBottom());
     const tb = document.querySelector(".map-toolbar");
