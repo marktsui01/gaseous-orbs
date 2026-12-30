@@ -4765,6 +4765,17 @@ fn resolve_colonization_and_bombardment(
             continue;
         }
 
+        if wp.task == WaypointTask::StealCargo {
+            steal_cargo(universe, &f, target_planet_idx, wp.target_fleet_id);
+            // Like any load order, it is done once tried. A thief with nowhere else to go keeps stealing.
+            if let Some(f_mut) = universe.fleets.get_mut(&fid) {
+                if f_mut.waypoints.len() > 1 {
+                    advance_or_rotate_waypoint(f_mut);
+                }
+            }
+            continue;
+        }
+
         let Some(pi) = target_planet_idx else {
             match wp.task {
                 WaypointTask::Colonize => {
@@ -5152,113 +5163,6 @@ fn resolve_colonization_and_bombardment(
             WaypointTask::RemoteMine => {
                 // Handled prior to colonization/bombardment in resolve_remote_mining.
             }
-            WaypointTask::StealCargo => {
-                let Some(emp) = universe.empires.get(&f.owner).cloned() else {
-                    continue;
-                };
-                let (can_fleet_steal, can_planet_steal) = f
-                    .ships
-                    .iter()
-                    .filter(|(_, &c)| c > 0)
-                    .fold((false, false), |acc, (&did, _)| {
-                        emp.designs
-                            .iter()
-                            .find(|d| d.id == did)
-                            .map(|d| {
-                                let st = compute_design_stats_for_race(d, &emp.tech, &emp.race);
-                                (acc.0 || st.steal_cargo, acc.1 || st.steal_planet)
-                            })
-                            .unwrap_or(acc)
-                    });
-                if !can_fleet_steal {
-                    push_log(
-                        universe,
-                        f.owner,
-                        TurnEvent::StealCargoMissingScanner { fleet_id: fid },
-                    );
-                    clear_first_waypoint_task(universe, fid);
-                } else {
-                    let cap = fleet_cargo_capacity(&f, &emp);
-                    let mut free = cap.saturating_sub(fleet_used_cargo(&f));
-                    let mut stolen = Minerals::zero();
-                    let mut victims: BTreeSet<EmpireId> = BTreeSet::new();
-                    let fk = coord_key(f.x, f.y);
-                    let enemy_fids: Vec<FleetId> = universe
-                        .fleets
-                        .values()
-                        .filter(|ef| {
-                            is_hostile(universe, ef.owner, f.owner)
-                                && ef.total_ships() > 0
-                                && coord_key(ef.x, ef.y) == fk
-                                && ef.cargo_minerals.total() > 0
-                        })
-                        .map(|ef| ef.id)
-                        .collect();
-                    for efid in enemy_fids {
-                        if free == 0 {
-                            break;
-                        }
-                        if let Some(ef) = universe.fleets.get_mut(&efid) {
-                            let ti = ef.cargo_minerals.ironium.min(free);
-                            ef.cargo_minerals.ironium -= ti;
-                            free -= ti;
-                            let tb = ef.cargo_minerals.boranium.min(free);
-                            ef.cargo_minerals.boranium -= tb;
-                            free -= tb;
-                            let tg = ef.cargo_minerals.germanium.min(free);
-                            ef.cargo_minerals.germanium -= tg;
-                            free -= tg;
-                            if ti + tb + tg > 0 {
-                                stolen = stolen.add(Minerals::new(ti, tb, tg));
-                                victims.insert(ef.owner);
-                            }
-                        }
-                    }
-                    if can_planet_steal && free > 0 {
-                        let f_owner = f.owner;
-                        let p_owner_opt = universe.planets[pi].owner;
-                        if let Some(po) = p_owner_opt {
-                            if is_hostile(universe, po, f_owner) {
-                                let p = &mut universe.planets[pi];
-                                let ti = p.surface.ironium.min(free);
-                                p.surface.ironium -= ti;
-                                free -= ti;
-                                let tb = p.surface.boranium.min(free);
-                                p.surface.boranium -= tb;
-                                free -= tb;
-                                let tg = p.surface.germanium.min(free);
-                                p.surface.germanium -= tg;
-                                if ti + tb + tg > 0 {
-                                    stolen = stolen.add(Minerals::new(ti, tb, tg));
-                                    victims.insert(po);
-                                }
-                            }
-                        }
-                    }
-                    if stolen.total() > 0 {
-                        if let Some(f_mut) = universe.fleets.get_mut(&fid) {
-                            f_mut.cargo_minerals = f_mut.cargo_minerals.add(stolen);
-                        }
-                        let pid = universe.planets[pi].id;
-                        push_log(
-                            universe,
-                            f.owner,
-                            TurnEvent::StoleCargo {
-                                fleet_id: fid,
-                                planet_id: pid,
-                                stolen,
-                            },
-                        );
-                        for v in victims {
-                            push_log(
-                                universe,
-                                v,
-                                TurnEvent::StealthRaidersStoleCargo { planet_id: pid },
-                            );
-                        }
-                    }
-                }
-            }
             _ => {}
         }
     }
@@ -5369,6 +5273,118 @@ fn resolve_colonization_and_bombardment(
         if is_pending_enemy_invasion(universe, &f, pi, wp.task) {
             run_transport_task_for_fleet(universe, fid, pi, wp.task, Some(scrap_bonus_res));
         }
+    }
+}
+
+/// Loads minerals from hostile fleets sharing `thief`'s spot, its waypoint target first, then from the
+/// hostile planet it orbits (Robber Baron only).
+fn steal_cargo(
+    universe: &mut UniverseState,
+    thief: &Fleet,
+    planet_idx: Option<usize>,
+    target_fleet_id: Option<FleetId>,
+) {
+    let Some(emp) = universe.empires.get(&thief.owner) else {
+        return;
+    };
+    let (mut can_steal_fleet, mut can_steal_planet) = (false, false);
+    for d in &emp.designs {
+        if thief.ships.get(&d.id).is_some_and(|&c| c > 0) {
+            let st = compute_design_stats_for_race(d, &emp.tech, &emp.race);
+            can_steal_fleet |= st.steal_cargo;
+            can_steal_planet |= st.steal_planet;
+        }
+    }
+    if !can_steal_fleet {
+        push_log(
+            universe,
+            thief.owner,
+            TurnEvent::StealCargoMissingScanner { fleet_id: thief.id },
+        );
+        clear_first_waypoint_task(universe, thief.id);
+        return;
+    }
+
+    let mut free = fleet_cargo_capacity(thief, emp).saturating_sub(fleet_used_cargo(thief));
+    let mut take = |from: &mut Minerals| {
+        let mut grab = |have: &mut u32| {
+            let kt = (*have).min(free);
+            *have -= kt;
+            free -= kt;
+            kt
+        };
+        Minerals::new(
+            grab(&mut from.ironium),
+            grab(&mut from.boranium),
+            grab(&mut from.germanium),
+        )
+    };
+    let mut stolen = Minerals::zero();
+    let mut victims: BTreeSet<EmpireId> = BTreeSet::new();
+
+    let here = coord_key(thief.x, thief.y);
+    let mut marks: Vec<FleetId> = universe
+        .fleets
+        .values()
+        .filter(|ef| {
+            is_hostile(universe, ef.owner, thief.owner)
+                && ef.total_ships() > 0
+                && coord_key(ef.x, ef.y) == here
+        })
+        .map(|ef| ef.id)
+        .collect();
+    marks.sort_by_key(|&id| Some(id) != target_fleet_id);
+    for id in marks {
+        if let Some(ef) = universe.fleets.get_mut(&id) {
+            let loot = take(&mut ef.cargo_minerals);
+            if loot.total() > 0 {
+                stolen = stolen.add(loot);
+                victims.insert(ef.owner);
+            }
+        }
+    }
+    if let Some(pi) = planet_idx.filter(|_| can_steal_planet) {
+        if let Some(po) = universe.planets[pi].owner {
+            if is_hostile(universe, po, thief.owner) {
+                let loot = take(&mut universe.planets[pi].surface);
+                if loot.total() > 0 {
+                    stolen = stolen.add(loot);
+                    victims.insert(po);
+                }
+            }
+        }
+    }
+    if stolen.total() == 0 {
+        return;
+    }
+    if let Some(f) = universe.fleets.get_mut(&thief.id) {
+        f.cargo_minerals = f.cargo_minerals.add(stolen);
+    }
+    // Thefts in deep space are reported near the closest planet.
+    let dist2 = |p: &Planet| (p.x - thief.x).powi(2) + (p.y - thief.y).powi(2);
+    let Some(planet_id) = universe
+        .planets
+        .iter()
+        .min_by(|a, b| dist2(a).total_cmp(&dist2(b)))
+        .map(|p| p.id)
+    else {
+        return;
+    };
+    push_log(
+        universe,
+        thief.owner,
+        TurnEvent::StoleCargo {
+            fleet_id: thief.id,
+            planet_id,
+            stolen,
+        },
+    );
+    for v in victims {
+        push_log(
+            universe,
+            v,
+            TurnEvent::StealthRaidersStoleCargo { planet_id },
+        );
     }
 }
 

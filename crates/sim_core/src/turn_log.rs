@@ -866,7 +866,7 @@ pub fn format_turn_event(
             planet_id,
             stolen,
         } => format!(
-            "{} stole {}I/{}B/{}G kT at {}.",
+            "{} stole {}I/{}B/{}G kT near {}.",
             fleet_name(universe, fleet_id),
             stolen.ironium,
             stolen.boranium,
