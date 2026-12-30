@@ -47,6 +47,16 @@ Another 48 pairs, for Heist:
   tactic. That gained 17 ± 5 and 7 ± 5 on two sets of 48 pairs. Also sending idle fleets to attack bases
   the forecast says they would beat added nothing: +5 ± 5 against +17 for the veto alone on the first set,
   +6 against +7 on the second with stricter limits.
+- **A separate strike fleet was built, worked, and was dropped.** Cloaked warships with four or five Rogues
+  carrying 150,000 troops each waited in the dark, broke bases and landed the same year. It won 77% of its
+  strikes, and under 4% were seen coming. It still cost 9 to 23 points: Expert saw a smaller navy and
+  built more warships instead of growing. Fewer ships or fewer troops did not fix it.
+- **Veil hides every attack instead.** Expert keeps command, but an armed fleet bound for an enemy world
+  first stops one jump away, out of sight. It may cost a few points: -6 ± 3 on its own, and -2 ± 3
+  together with bigger holds for the convoys. It is kept because being unseen is the point of this bot.
+- **Bigger mineral raids work.** Six convoys that also count what the enemy loses gained 9 ± 3, 5 ± 3 and
+  7 ± 4 on three sets of 48 pairs. Ten convoys, a stronger bonus, larger stocks at home or rushing the
+  Robber Baron did not help further.
 - **Haul settings:** leaving only 40 kT behind (200 at a base) beat keeping more. More barges, or feeding 3
   or 8 yards instead of 5, did not help. Avoiding a guarded world for 8 years did as well as 25.
 
@@ -135,13 +145,14 @@ WASM sandbox.
 | **Shroud** | Adds cloak to each new warship design, up to 600 points where the tech allows. |
 | **Haul** | Freighters that carry spare Ironium and Germanium to our busiest worlds, from about year 50. |
 | **Heist** | A cloaked Rogue with a Robber Baron, leading Large Freighters that rob rich, unguarded worlds. |
+| **Veil** | Sends attacks by way of a dark spot one jump from the target. |
 | **Caution** | Warcaster's battle forecast, now in `bot_kit`. Calls off attacks the main fleet should lose. |
 | Eyes (dropped) | Early scouts that find enemy colonies and keep watching them. |
 | Ambush (dropped) | Sends the main fleet from out of sight, only into fights it wins. |
 
 **Code layout**
 
-- `bots/wraith/src/`: `lib.rs` (`plan`), `haul.rs`, `heist.rs`, `shroud.rs`, `freight.rs`.
+- `bots/wraith/src/`: `lib.rs` (`plan`), `haul.rs`, `heist.rs`, `shroud.rs`, `veil.rs`, `freight.rs`.
 - Magpie's `raid` and `thief` become public and take a `Style`. Magpie's own style must keep today's
   behaviour exactly, so there is one copy of the raiding code.
 - `bot_kit::forecast` and `bot_kit::caution` came from Warcaster, which still uses them.
@@ -157,7 +168,7 @@ WASM sandbox.
 **Heist**
 
 - **Fleet:** one Rogue with a Robber Baron, two Ultra-Stealth Cloaks and cargo pods, plus four Large
-  Freighters with two Ultra-Stealth Cloaks each. It holds over 5,000 kT at 98% cloak. Start with one fleet.
+  Freighters with two Ultra-Stealth Cloaks each. It holds over 5,000 kT at 98% cloak. Six fleets.
 - **Do not save money on cloaks.** Transport Cloaks reach only 93%, so a 500 ly scanner sees the fleet at
   35 ly instead of 10. Ultra-Stealth needs no tech beyond the Robber Baron's and costs about 44 more
   resources a freighter.
