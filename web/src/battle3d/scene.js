@@ -8,14 +8,15 @@ import { empireColor } from "../starmap.js";
 import { Board } from "./board.js";
 import { boardPose, buildDirector, usedBoard } from "./director.js";
 import { buildEnvironment, SUN_DIR } from "./environment.js";
-import { bezier, makeBeams, makeBillboards, makeExhaust, makeShields, makeSmoke, makeSparks, makeTorpedoes } from "./fx.js";
+import { bezier, makeBeams, makeBillboards, makeExhaust, makeIdleShields, makeShields, makeSmoke, makeSparks, makeTorpedoes } from "./fx.js";
+import { LeanPost } from "./post.js";
 import { buildShip, makeHullMaterial, makeHullMesh, makeHullShadowMaterial } from "./ships.js";
 import { BOARD_Y, boardPos, boardView, clamp, gridToWorld, hash, shipPoint, shipPose, smooth, stackPose, stackState, turretYaw, worldToGrid } from "./timeline.js";
 
 export const QUALITY = {
   high: { sky: 1024, planet: 2048, dpr: 2, samples: 4, sparks: 1, shadow: 2048 },
   medium: { sky: 768, planet: 1024, dpr: 1.5, samples: 2, sparks: 0.7, shadow: 1024 },
-  low: { sky: 384, planet: 768, dpr: 1, samples: 0, sparks: 0.45, shadow: 0 },
+  low: { sky: 384, planet: 768, dpr: 1, samples: 0, sparks: 0.45, shadow: 0, lean: true },
 };
 
 /**
@@ -97,15 +98,18 @@ export class BattleScene {
     this.controls.addEventListener("change", () => held && this.setFree(true));
     this.look = new Vector3();
 
-    const target = new WebGLRenderTarget(8, 8, { type: HalfFloatType, samples: this.q.samples });
-    this.composer = new EffectComposer(this.renderer, target);
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.composer.addPass(new ShaderPass(LimitShader));
-    this.bloom = new UnrealBloomPass(new Vector2(8, 8), 0.5, 0.45, 1.0);
-    this.composer.addPass(this.bloom);
     this.grade = new ShaderPass(GradeShader);
-    this.composer.addPass(this.grade);
-    this.composer.addPass(new OutputPass());
+    if (this.q.lean) this.lean = new LeanPost(this.renderer, this.scene, this.camera, this.grade.uniforms);
+    else {
+      const target = new WebGLRenderTarget(8, 8, { type: HalfFloatType, samples: this.q.samples });
+      this.composer = new EffectComposer(this.renderer, target);
+      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      this.composer.addPass(new ShaderPass(LimitShader));
+      this.bloom = new UnrealBloomPass(new Vector2(8, 8), 0.5, 0.45, 1.0);
+      this.composer.addPass(this.bloom);
+      this.composer.addPass(this.grade);
+      this.composer.addPass(new OutputPass());
+    }
 
     this.hullMaterial = makeHullMaterial();
     if (this.q.shadow) {
@@ -150,9 +154,12 @@ export class BattleScene {
     const dpr = Math.min(this.q.dpr, window.devicePixelRatio || 1) * this.pixelScale;
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h, false);
-    this.composer.setPixelRatio(dpr);
-    this.composer.setSize(w, h);
-    this.bloom.setSize((w * dpr) / 2, (h * dpr) / 2);
+    if (this.lean) this.lean.setSize(Math.round(w * dpr), Math.round(h * dpr));
+    else {
+      this.composer.setPixelRatio(dpr);
+      this.composer.setSize(w, h);
+      this.bloom.setSize((w * dpr) / 2, (h * dpr) / 2);
+    }
     this.camera.aspect = w / h;
     // How much of each edge the panels cover, for framing the board (see battle3d.css).
     const phone = w <= 720;
@@ -202,7 +209,8 @@ export class BattleScene {
     });
     this.shipCount = tl.stacks.reduce((m, s) => m + s.ships.length, 0);
     this.shields = makeShields(this.shipCount, this.uniforms);
-    this.root.add(this.shields);
+    this.idleShields = makeIdleShields(this.shipCount, this.uniforms);
+    this.root.add(this.idleShields, this.shields);
     // When a stack's shields run out, every bubble collapses together.
     for (const s of tl.stacks) {
       s.collapse = Infinity;
@@ -437,8 +445,9 @@ export class BattleScene {
   dispose() {
     this.unload();
     this.controls.dispose();
-    for (const pass of this.composer.passes) pass.dispose?.();
-    this.composer.dispose();
+    this.lean?.dispose();
+    for (const pass of this.composer?.passes || [this.grade]) pass.dispose?.();
+    this.composer?.dispose();
     this.hullMaterial.dispose();
     this.shadowMaterial?.dispose();
     this.renderer.dispose();
@@ -461,8 +470,10 @@ export class BattleScene {
     const Z = new Vector3(0, 0, 1);
     const X = new Vector3(1, 0, 0);
     const o = {};
-    let si = 0;
+    let resting = 0; // bubbles with nothing going on, drawn the cheap way
+    let active = 0;
     const { hits, look } = this.shields.userData;
+    const { strength } = this.idleShields.userData;
 
     tl.stacks.forEach((s, i) => {
       const mesh = this.hulls[i];
@@ -472,7 +483,7 @@ export class BattleScene {
       const full = (s.maxArmor / s.count) * Math.max(1, st.alive);
       const damage = clamp(1 - st.armor / full, 0, 1);
       const { bubble } = this.info[i];
-      for (let k = 0; k < s.ships.length; k++, si++) {
+      for (let k = 0; k < s.ships.length; k++) {
         const p = shipPose(tl, s, k, t, o);
         q.setFromAxisAngle(Y, p.h);
         q.multiply(qz.setFromAxisAngle(X, p.pitch)).multiply(qz.setFromAxisAngle(Z, p.roll));
@@ -492,19 +503,25 @@ export class BattleScene {
         const collapseAge = (t - s.collapse) / 0.9;
         const up = st.shields > 0 && s.maxShields > 0 && p.deathAge < 0;
         const show = p.visible && p.deathAge < 0 && (up || (collapseAge >= 0 && collapseAge < 1)) && p.stretch === 0;
-        scale.setScalar(show ? bubble * p.mag : 0);
-        m.compose(pos, q.identity(), scale);
-        this.shields.setMatrixAt(si, m);
-        look.setXY(si, up ? st.shields / s.maxShields : 0, collapseAge >= 0 && collapseAge < 1 ? collapseAge : -1);
-        hits[0].setXYZW(si, 0, 0, 1, -1);
-        hits[1].setXYZW(si, 0, 0, 1, -1);
-        if (show) {
-          const list = this.mode.ripples[i][k];
-          let n = list.length - 1;
-          while (n >= 0 && list[n].t > t) n--;
-          // Each impact keeps its slot until two newer ones have landed.
-          for (const j of [n, n - 1]) if (j >= 0 && t - list[j].t < 1) hits[j % 2].setXYZW(si, ...list[j].dir, t - list[j].t);
+        if (!show) continue;
+        m.compose(pos, q.identity(), scale.setScalar(bubble * p.mag));
+        const left = up ? st.shields / s.maxShields : 0;
+        const list = this.mode.ripples[i][k];
+        let n = list.length - 1;
+        while (n >= 0 && list[n].t > t) n--;
+        const collapsing = collapseAge >= 0 && collapseAge < 1;
+        if (!collapsing && !(n >= 0 && t - list[n].t < 1)) {
+          this.idleShields.setMatrixAt(resting, m);
+          strength.setX(resting++, left);
+          continue;
         }
+        this.shields.setMatrixAt(active, m);
+        look.setXY(active, left, collapsing ? collapseAge : -1);
+        hits[0].setXYZW(active, 0, 0, 1, -1);
+        hits[1].setXYZW(active, 0, 0, 1, -1);
+        // Each impact keeps its slot until two newer ones have landed.
+        for (const j of [n, n - 1]) if (j >= 0 && t - list[j].t < 1) hits[j % 2].setXYZW(active, ...list[j].dir, t - list[j].t);
+        active++;
       }
       mesh.instanceMatrix.needsUpdate = true;
       state.needsUpdate = true;
@@ -513,7 +530,9 @@ export class BattleScene {
         ex.userData.thrust.needsUpdate = true;
       }
     });
-    this.shields.instanceMatrix.needsUpdate = true;
+    this.idleShields.count = resting;
+    this.shields.count = active;
+    this.shields.instanceMatrix.needsUpdate = this.idleShields.instanceMatrix.needsUpdate = strength.needsUpdate = true;
     for (const h of hits) h.needsUpdate = true;
     look.needsUpdate = true;
 
@@ -638,7 +657,7 @@ export class BattleScene {
 
   render(focus = 0) {
     this.grade.uniforms.uFocus.value = focus;
-    this.composer.render();
+    (this.lean || this.composer).render();
   }
 
   /** How a stack sounds from the camera: left or right, and how loud. */

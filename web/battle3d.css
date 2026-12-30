@@ -166,6 +166,9 @@ button.primary { background: var(--hot); border-color: var(--hot); color: #1a100
   #outcome { right: 50%; transform: translate(50%, -58%); }
   @keyframes rise { from { opacity: 0; } }
 }
+/* Blurring what is behind a panel means redoing it every frame, which slow devices can't afford. */
+#viewer.lean :is(button, select, #intel, #outcome) { backdrop-filter: none; }
+#viewer.lean :is(button, select):not([aria-pressed="true"], .primary) { background: rgba(8, 12, 20, 0.8); }
 @media (prefers-reduced-motion: reduce) {
   #outcome { animation: none; }
   .hud, #intel, #loading { transition: none; }

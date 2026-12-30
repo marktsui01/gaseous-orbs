@@ -13,6 +13,7 @@ import {
   Mesh,
   Points,
   ShaderMaterial,
+  SphereGeometry,
 } from "../../vendor/three.min.js";
 import { clamp, hash } from "./timeline.js";
 
@@ -424,7 +425,54 @@ function honeycombSphere() {
   return g;
 }
 
-/** One bubble per ship. aHitA/aHitB = direction and age of the last two impacts; aLook = strength, collapse age. */
+/** Places a point of a shield bubble: returns it in view space, with its direction from the centre in o. */
+const BUBBLE = `
+    vec4 bubble(float grow, out vec3 o) {
+      mat4 mvm = viewMatrix * modelMatrix * instanceMatrix;
+      vec4 mid = mvm * vec4(0.0, 0.0, 0.0, 1.0);
+      o = mat3(mvm) * position * grow;
+      vec4 mv = vec4(mid.xyz + o, 1.0);
+      // A wide lens stretches spheres into eggs towards the edge of the frame. Widen them to match.
+      float away = length(mid.xy);
+      if (mid.z < -0.1 && away > 1e-3) {
+        vec2 r = mid.xy / away;
+        vec2 across = o.xy - r * dot(o.xy, r);
+        mv.xy += across * (min(length(mid.xyz) / -mid.z, 1.45) - 1.0);
+      }
+      return mv;
+    }`;
+
+/** Shields at rest: only a faint rim shows, so a plain sphere does. aStrength = shields left, 0 to 1. */
+export function makeIdleShields(count, uniforms) {
+  const g = new SphereGeometry(1, 36, 18);
+  const strength = new InstancedBufferAttribute(new Float32Array(count), 1).setUsage(DynamicDrawUsage);
+  g.setAttribute("aStrength", strength);
+  const mat = fxMaterial(
+    uniforms,
+    `${BUBBLE}
+    attribute float aStrength; varying vec3 vN, vView; varying float vStrength, vNear;
+    void main() {
+      vec3 o; vec4 mv = bubble(1.0, o);
+      vN = normalize(o); vView = normalize(-mv.xyz); vStrength = aStrength;
+      vNear = smoothstep(6.0, 60.0, -mv.z);
+      gl_Position = projectionMatrix * mv;
+    }`,
+    `varying vec3 vN, vView; varying float vStrength, vNear;
+    void main() {
+      float rim = pow(1.0 - abs(dot(normalize(vN), normalize(vView))), 2.5);
+      float a = (1.0 - exp(-rim * vStrength * 0.055)) * 0.85 * mix(0.15, 1.0, vNear);
+      gl_FragColor = vec4(vec3(0.16, 0.5, 1.0) * a * 1.15, a * 0.8);
+    }`,
+    OVER
+  );
+  const mesh = new InstancedMesh(g, mat, count);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 3.8; // under the flashes and beams, which would otherwise sort by chance
+  mesh.userData = { strength };
+  return mesh;
+}
+
+/** Shields being hit or failing. aHitA/aHitB = direction and age of the last two impacts; aLook = strength, collapse age. */
 export function makeShields(count, uniforms) {
   const g = honeycombSphere();
   const dynamic = (n) => new InstancedBufferAttribute(new Float32Array(count * n), n).setUsage(DynamicDrawUsage);
@@ -435,23 +483,13 @@ export function makeShields(count, uniforms) {
   g.setAttribute("aLook", look);
   const mat = fxMaterial(
     uniforms,
-    `attribute vec4 aHitA, aHitB; attribute vec2 aLook; attribute vec3 aBary, aCell;
+    `${BUBBLE}
+    attribute vec4 aHitA, aHitB; attribute vec2 aLook; attribute vec3 aBary, aCell;
     varying vec3 vN, vP, vView, vBary; flat varying vec3 vCell; varying vec4 vHitA, vHitB; varying vec2 vLook; varying float vNear;
     void main() {
       vP = position; vHitA = aHitA; vHitB = aHitB; vLook = aLook; vBary = aBary; vCell = aCell;
-      mat4 mvm = viewMatrix * modelMatrix * instanceMatrix;
-      vec4 mid = mvm * vec4(0.0, 0.0, 0.0, 1.0);
-      vec3 o = mat3(mvm) * position * (1.0 + (aLook.y >= 0.0 ? aLook.y * 0.35 : 0.0));
-      vN = normalize(o);
-      vec4 mv = vec4(mid.xyz + o, 1.0);
-      vView = normalize(-mv.xyz);
-      // A wide lens stretches spheres into eggs towards the edge of the frame. Widen them to match.
-      float away = length(mid.xy);
-      if (mid.z < -0.1 && away > 1e-3) {
-        vec2 r = mid.xy / away;
-        vec2 across = o.xy - r * dot(o.xy, r);
-        mv.xy += across * (min(length(mid.xyz) / -mid.z, 1.45) - 1.0);
-      }
+      vec3 o; vec4 mv = bubble(1.0 + (aLook.y >= 0.0 ? aLook.y * 0.35 : 0.0), o);
+      vN = normalize(o); vView = normalize(-mv.xyz);
       vNear = smoothstep(6.0, 60.0, -mv.z); // a bubble right by the lens must not white out the frame
       gl_Position = projectionMatrix * mv;
     }`,
@@ -466,12 +504,12 @@ export function makeShields(count, uniforms) {
     }
     void main() {
       float rim = pow(1.0 - abs(dot(normalize(vN), normalize(vView))), 2.5);
+      float px = fwidth(vBary.x) + fwidth(vBary.y);
       vec3 q = normalize(vP);
       // Cell walls run where the two nearest cell centres are equally far.
       float hi = max(vBary.x, max(vBary.y, vBary.z));
       float lo = min(vBary.x, min(vBary.y, vBary.z));
       float wall = hi - (1.0 - hi - lo);
-      float px = fwidth(vBary.x) + fwidth(vBary.y);
       float cells = mix(1.0 - smoothstep(0.05, 0.13 + px, wall), 0.16, smoothstep(0.25, 0.8, px));
       float id = hi == vBary.x ? vCell.x : hi == vBary.y ? vCell.y : vCell.z;
       float recent = max(vHitA.w >= 0.0 ? 1.0 - vHitA.w : 0.0, vHitB.w >= 0.0 ? 1.0 - vHitB.w : 0.0);
@@ -490,7 +528,7 @@ export function makeShields(count, uniforms) {
   );
   const mesh = new InstancedMesh(g, mat, count);
   mesh.frustumCulled = false;
-  mesh.renderOrder = 4;
+  mesh.renderOrder = 3.9;
   mesh.userData = { hits, look };
   return mesh;
 }
