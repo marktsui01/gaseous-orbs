@@ -8,6 +8,7 @@ use bot_kit::sim_core::state::{EmpireOrders, PlayerView, QueueItemKind, ShipDesi
 use bot_kit::{rhythm, Turn};
 pub use raid::{Memory, Style};
 use std::collections::{BTreeMap, BTreeSet};
+pub use thief::is_thief;
 
 pub fn plan(turn: &Turn, state: Option<&str>) -> (EmpireOrders, Option<String>) {
     let mut memory: Memory = bot_kit::load(state);

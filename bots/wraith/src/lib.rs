@@ -1,6 +1,6 @@
 //! Wraith (`Ss`): the enemy never sees it coming. Magpie's code runs the economy and the colony raids.
 //! On top of it, barges keep the big shipyards fed, raiders carry guns, the war
-//! fleet is cloaked, and convoys rob the enemy's stockpiles.
+//! fleet is cloaked and only takes fights it should win, and convoys rob the enemy's stockpiles.
 //! `PLAN.md` lists what comes next.
 
 mod freight;
@@ -8,8 +8,9 @@ mod haul;
 mod heist;
 mod shroud;
 
+use bot_kit::forecast::Forecaster;
 use bot_kit::sim_core::state::EmpireOrders;
-use bot_kit::{rhythm, Turn};
+use bot_kit::{caution, rhythm, Turn};
 use magpie::Style;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -20,6 +21,9 @@ const RAIDERS: Style = Style {
 };
 /// Cloak points for each warship: 87.5%, which a fleet at warp 9 needs to arrive unseen.
 const SHROUD: u32 = 600;
+
+/// Battle forecasts per turn, in the units of `Forecaster::charge`. It bounds the bot's fuel.
+const FORECAST_BUDGET: u32 = 14_000;
 
 #[derive(Default, Serialize, Deserialize)]
 struct Memory {
@@ -38,6 +42,12 @@ pub fn plan(turn: &Turn, state: Option<&str>) -> (EmpireOrders, Option<String>) 
     haul::plan(view, &mut orders);
     heist::plan(view, &mut memory.heist, &mut orders);
     shroud::cover(&view.empire, SHROUD, &mut orders);
+    // Judge the war fleet's attacks. Raiders slip in where a fair fight would fail.
+    let war_fleet = magpie::without_designs(view, |d| {
+        haul::is_barge(d) || heist::is_heist(d) || magpie::is_thief(d)
+    });
+    let forecaster = Forecaster::new(&view.empire, FORECAST_BUDGET);
+    caution::review(&war_fleet, &mut orders, &forecaster);
     let orders = rhythm::pace(turn, orders, &BTreeMap::new());
     (orders, bot_kit::save(&memory))
 }
