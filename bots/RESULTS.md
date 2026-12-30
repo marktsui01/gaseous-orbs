@@ -7,7 +7,7 @@ Its results come first. The rest of this file is about the first six.
 
 All at a human pace, on held-out seeds, with no faults. "Magpie" played the same maps.
 
-| Opponent | Pairs | Magpie | First version | Wraith now |
+| Opponent | Pairs | Magpie | First version | Second version |
 | :--- | ---: | ---: | ---: | ---: |
 | Verdant | 48 | 27.1% | 91.1% | 95.8% ± 2.0 |
 | Gatecrasher | 48 | 25.0% | 63.5% | 69.8% ± 4.6 |
@@ -17,13 +17,13 @@ All at a human pace, on held-out seeds, with no faults. "Magpie" played the same
 | Locust | 24 | | 97.9% | 94.8% ± 3.0 |
 | Warcaster | 24 | | 100.0% | 100.0% |
 
-The first version had three convoys and did not hide its attacks. No single change between the two versions
+The third version, below, plays about as well. The first had three convoys and did not hide its attacks. No single change between the two versions
 is clearly outside the error. Tuning never used these seeds, but both versions were checked on them.
 
 How often the enemy could see a fleet the year before it reached one of their worlds, over 36 pairs against
 Verdant, Gatecrasher and Tripwire:
 
-| Fleet | First version | Wraith now |
+| Fleet | First version | Second version |
 | :--- | ---: | ---: |
 | War fleet | 66% | 19% |
 | Colony raiders | 25% | 8% |
@@ -35,14 +35,40 @@ of the war fleet's attacks. Counting them, 39% are seen, down from 75%.
 - **Mineral raids:** thefts bring in about 142,000 kT a game in those matches, up from 89,000.
 - **Weakest house AI:** `Ar`, at 71% over 6 pairs. The first version scored 92% there, on too few pairs to
   call it a drop.
-- **In the real sandbox:** 16 of 16 games won, no faults, peak fuel 16.8%, WASM file 1.9 MB.
-- **Pace:** 25.8 actions a year on average, median 15, never over 90.
+- **In the real sandbox** (third version): 15 of 16 games won, no faults, peak fuel 25.7%.
+- **Pace:** 25.8 actions a year on average, median 15, never over 90 (second version).
 - **What it does:** armed, cloaked raiders take colonies, which is worth the most (37 ± 6 points when switched
   off in the first version). Barges keep the five busiest shipyards supplied. Cloaked convoys steal
   minerals. The war fleet is cloaked, attacks out of the dark, and skips fights that the battle forecast
   says it would lose. `wraith/PLAN.md` has what each part gained and what failed.
 - **Newer rules:** these games use the corrected cloaking and stealing rules. The six-bot tables below are
   older and were not rerun.
+
+### Third version: freighter robbery and spies
+
+This version is about character, not strength. Corsairs ride along unseen with enemy freighters and empty them
+in flight, and eight spies watch enemy worlds from the dark between them. Both versions played the same new
+maps, 8 games a row:
+
+| Opponent | Thefts a game | Of those, freighters robbed | Minerals stolen, kT a game | Enemy minerals watched after year 150 |
+| :--- | ---: | ---: | ---: | ---: |
+| Verdant | 56 → 116 | 68 | 184,000 → 207,000 | 86% → 97% |
+| Gatecrasher | 132 → 194 | 30 | 272,000 → 328,000 | 81% → 93% |
+| `expert:he` | 6 → 47 | 38 | 20,000 → 28,000 | 75% → 75% |
+| `expert:is` | 9 → 23 | 20 | 34,000 → 21,000 | 74% → 89% |
+
+"Watched" is the share of the enemy's surface minerals on worlds Wraith has looked at in the last ten years.
+Spies on station went unseen 91 to 98% of the time.
+
+| Opponent | Pairs | Second version | Third version |
+| :--- | ---: | ---: | ---: |
+| Gatecrasher | 24 | 68.8% ± 6.6 | 62.5% ± 8.6 |
+| Magpie | 22 | 87.5% | 77.3% |
+| Verdant | 6 | 83.3% | 83.3% |
+| Tripwire | 6 | 66.7% | 66.7% |
+| Locust, Warcaster, `expert:he`, `:is`, `:ar` | 6 each | 100% | 100% |
+
+It may cost some points against Gatecrasher and Magpie. Neither drop is clearly outside the error.
 
 ## The first six
 

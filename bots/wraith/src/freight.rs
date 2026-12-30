@@ -1,14 +1,15 @@
 //! What every freighter needs, whether it carries our own minerals or someone else's.
 
-use bot_kit::sim_ai::ai_t1::{planet_can_refuel, safe_fuel_warp_t1};
+use crate::heist::is_heist;
+use bot_kit::sim_ai::ai_t1::{planet_can_refuel, planet_has_unlimited_dock, safe_fuel_warp_t1};
 use bot_kit::sim_ai::ai_t2::{component_unlocked_any, hull_unlocked};
 use bot_kit::sim_core::rules::{
     component_spec, compute_design_stats_for_race, hull_spec, validate_design_strict_for_race,
     ComponentKind,
 };
 use bot_kit::sim_core::state::{
-    ComponentId, Empire, Fleet, HullId, Minefield, Minerals, Planet, PlayerView, ShipDesign,
-    SlotAssignment, SlotType, Waypoint, WaypointTask,
+    BuildQueueItem, ComponentId, Empire, EmpireOrders, Fleet, HullId, Minefield, Minerals, Planet,
+    PlayerView, QueueItemKind, ShipDesign, SlotAssignment, SlotType, Waypoint, WaypointTask,
 };
 use bot_kit::sim_core::turn::{fleet_cargo_capacity, fleet_fuel_capacity, fleet_leg_fuel};
 
@@ -29,12 +30,13 @@ fn cruise(d: &ShipDesign, emp: &Empire, trip_ly: f32) -> u32 {
         .into()
 }
 
-/// Cargo moved per year for each resource spent. Judges a design.
+/// Cargo moved per year for each resource spent. Judges a design. Ships without a hold count as 1 kT, so
+/// the fastest engine for the price wins.
 pub fn worth(d: &ShipDesign, emp: &Empire, trip_ly: f32) -> f32 {
     let st = compute_design_stats_for_race(d, &emp.tech, &emp.race);
     // The fixed part stands for the shipyard's minerals and time.
     let price = st.cost.resources as f32 + 60.0;
-    (cruise(d, emp, trip_ly).pow(2) * st.cargo_capacity) as f32 / price
+    (cruise(d, emp, trip_ly).pow(2) * st.cargo_capacity.max(1)) as f32 / price
 }
 
 /// The hull with the engines that make it the best freighter, plus the given parts as
@@ -129,6 +131,45 @@ pub fn yards(view: &PlayerView) -> Vec<&Planet> {
     yards.sort_by_key(|p| (std::cmp::Reverse(p.factories), p.id));
     yards.truncate(YARDS);
     yards
+}
+
+/// The busiest shipyard that can build any hull.
+pub fn shipyard(view: &PlayerView) -> Option<&Planet> {
+    let mut yards = yards(view).into_iter();
+    yards.find(|p| planet_has_unlimited_dock(p, &view.empire))
+}
+
+/// Ships we have of the designs that `ours` picks.
+pub fn afloat(view: &PlayerView, ours: impl Fn(&ShipDesign) -> bool) -> u32 {
+    let designs = view.empire.designs.iter().filter(|d| ours(d));
+    let ships = |d: &ShipDesign| -> u32 {
+        let fleets = view.owned_fleets.iter();
+        fleets.filter_map(|f| f.ships.get(&d.id)).sum()
+    };
+    designs.map(ships).sum()
+}
+
+/// Keeps one ship of the design in the shipyard's queue while it is wanted, behind any convoy.
+pub fn keep_building(
+    view: &PlayerView,
+    orders: &mut EmpireOrders,
+    design: &ShipDesign,
+    ours: impl Fn(&ShipDesign) -> bool,
+    wanted: bool,
+) {
+    let Some(yard) = shipyard(view) else { return };
+    let builds = |q: &BuildQueueItem, test: &dyn Fn(&ShipDesign) -> bool| {
+        let mut designs = view.empire.designs.iter();
+        matches!(q.kind, QueueItemKind::Ship(id) if designs.any(|d| d.id == id && test(d)))
+    };
+    let queue = orders.planet_queues.entry(yard.id);
+    let queue = queue.or_insert_with(|| yard.queue.clone());
+    queue.retain(|q| !builds(q, &ours));
+    if wanted {
+        let convoys = queue.iter().take_while(|q| builds(q, &is_heist)).count();
+        let ship = BuildQueueItem::new(QueueItemKind::Ship(design.id), 1);
+        queue.insert(convoys, ship);
+    }
 }
 
 pub fn enemy_mines(view: &PlayerView) -> Vec<&Minefield> {

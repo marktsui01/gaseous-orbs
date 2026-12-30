@@ -2,15 +2,14 @@
 //! between a rich enemy world and one of our shipyards. The convoy carries no guns, so bases ignore it.
 
 use crate::freight::{
-    at, dist, enemy_mines, fit, hunger, load_of, round_trip_warps, stop, yards, Load,
+    afloat, at, dist, enemy_mines, fit, hunger, load_of, round_trip_warps, stop, yards, Load,
 };
 use bot_kit::is_enemy;
 use bot_kit::sim_ai::ai_t1::{planet_has_unlimited_dock, safe_fuel_warp_t1};
 use bot_kit::sim_core::rules::compute_design_stats_for_race;
 use bot_kit::sim_core::state::{
-    BuildQueueItem, ComponentId, DesignId, Empire, EmpireOrders, Fleet, FleetId, FleetOp, HullId,
-    Planet, PlanetId, PlanetReportView, PlayerView, QueueItemKind, ShipDesign, Waypoint,
-    WaypointTask,
+    BuildQueueItem, ComponentId, Empire, EmpireOrders, Fleet, FleetId, FleetOp, HullId, Planet,
+    PlanetId, PlanetReportView, PlayerView, QueueItemKind, ShipDesign, Waypoint, WaypointTask,
 };
 use bot_kit::sim_core::turn::fleet_cargo_capacity;
 use serde::{Deserialize, Serialize};
@@ -237,11 +236,6 @@ fn remember(view: &PlayerView, memory: &mut Memory) {
     memory.avoid.retain(|_, until| year < *until);
 }
 
-fn afloat(view: &PlayerView, id: DesignId) -> u32 {
-    let fleets = view.owned_fleets.iter();
-    fleets.filter_map(|f| f.ships.get(&id)).sum()
-}
-
 pub fn plan(view: &PlayerView, memory: &mut Memory, orders: &mut EmpireOrders) {
     let emp = &view.empire;
     remember(view, memory);
@@ -314,7 +308,7 @@ pub fn plan(view: &PlayerView, memory: &mut Memory, orders: &mut EmpireOrders) {
     let queue = orders.planet_queues.entry(den.id);
     let queue = queue.or_insert_with(|| den.queue.clone());
     for (id, most) in [(mule, CONVOYS * MULES), (lead, CONVOYS)] {
-        let want = most.saturating_sub(afloat(view, id)).min(2);
+        let want = most.saturating_sub(afloat(view, |d| d.id == id)).min(2);
         queue.retain(|q| q.kind != QueueItemKind::Ship(id));
         if want > 0 {
             queue.insert(0, BuildQueueItem::new(QueueItemKind::Ship(id), want));
