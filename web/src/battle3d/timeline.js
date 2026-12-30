@@ -638,64 +638,71 @@ function spreadStacks(tl) {
 }
 
 /**
+ * How much each stack's ships are enlarged on the board: one size per hull size for the whole battle, so a
+ * ship never grows or shrinks and two stacks of a kind always match. The widest formation of each just
+ * overfills a square, so huge fleets are drawn small and skirmishes large.
+ */
+export function boardScales(stacks) {
+  const len = stacks.map((s) => s.length);
+  const mags = stacks.map((s) => clamp((CELL * 1.2) / (2 * Math.max(s.block[0], s.block[2])), 0.3, 2.6));
+  const alike = (a, b) => Math.abs(len[a] - len[b]) <= len[b] * 0.02;
+  const fits = mags.map((_, i) => Math.min(...mags.filter((_, k) => alike(k, i))));
+  // Whatever the room, a bigger hull still looks clearly bigger.
+  const order = len.map((_, k) => k).sort((a, b) => len[b] - len[a]);
+  for (const i of order) {
+    for (const k of order) if (len[k] < len[i] && !alike(k, i)) fits[k] = Math.min(fits[k], (fits[i] * len[i] * (len[k] / len[i]) ** 0.6) / len[k]);
+  }
+  return fits;
+}
+
+/**
  * The same battle arranged for looking down on the whole board: every stack sits just above its own
- * square, enlarged to fill it (or the empty squares around it), and stacks sharing a square stand side
- * by side. Everything but the poses is shared with `tl`.
+ * square, and stacks sharing a square move apart, over its edges if need be, rather than shrink.
+ * Everything but the poses is shared with `tl`.
  */
 export function boardView(tl) {
   const n = tl.samples;
-  const stacks = tl.stacks.map((s) => ({ ...s, pose: { ...s.pose, x: new Float32Array(n), y: new Float32Array(n), z: new Float32Array(n), mag: new Float32Array(n) } }));
-  const cells = tl.stacks.map(() => null);
+  const mags = boardScales(tl.stacks);
+  const stacks = tl.stacks.map((s, i) => ({ ...s, mag: mags[i], pose: { ...s.pose, x: new Float32Array(n), y: new Float32Array(n), z: new Float32Array(n) } }));
+  const STRAY = CELL * 0.6; // how far a stack may sit from the middle of its square
   easeInto(
     tl,
     3,
     (j) => {
-      const t = j * DT + SETTLE * 0.6;
-      tl.stacks.forEach((s, i) => {
-        const p = boardPos(s, t);
-        cells[i] = j * DT < leaves(s) + 0.1 ? [Math.round(p.x), Math.round(p.y)] : null;
+      const t = j * DT;
+      const spots = tl.stacks.map((s, i) => {
+        if (t >= leaves(s) + 0.1) return null;
+        const p = boardPos(s, t + SETTLE * 0.6);
+        const h = s.pose.h[j];
+        const [sin, cos] = [Math.abs(Math.sin(h)), Math.abs(Math.cos(h))];
+        const [bx, , bz] = s.block;
+        return { at: `${Math.round(p.x)},${Math.round(p.y)}`, w: (sin * bz + cos * bx) * mags[i], d: (cos * bz + sin * bx) * mags[i], x: 0, y: 0, z: 0 };
       });
-      const goals = tl.stacks.map((s, i) => {
-        const c = cells[i];
-        if (!c) return null;
-        const apart = (o) => Math.max(Math.abs(o[0] - c[0]), Math.abs(o[1] - c[1]));
-        const mates = cells.flatMap((o, k) => (o && apart(o) === 0 ? [k] : []));
-        const nearest = Math.min(3, ...cells.filter((o) => o && apart(o) > 0).map(apart));
-        // Alone, a stack may fill its square and spill over empty neighbours. Sharing, they line up in
-        // rows down the square, and bigger blocks get more of it.
-        const across = clamp(nearest * CELL * 0.8, CELL * 1.05, CELL * 1.6);
-        if (mates.length === 1) return [0, 0, clamp(across / (2 * Math.max(s.block[0], s.block[2])), 0.3, 2.6)];
-        const extent = (k, along) => {
-          const [bx, , bz] = tl.stacks[k].block;
-          const h = tl.stacks[k].pose.h[j];
-          return along ? Math.abs(Math.sin(h)) * bz + Math.abs(Math.cos(h)) * bx : Math.abs(Math.cos(h)) * bz + Math.abs(Math.sin(h)) * bx;
-        };
-        const need = mates.map((k) => extent(k, false) ** 0.8);
-        const sum = need.reduce((m, v) => m + v, 0);
-        const depth = nearest > 1 ? CELL * 1.35 : CELL * 1.1;
-        const at = mates.indexOf(i);
-        const slot = (depth * need[at]) / sum;
-        const before = (depth * need.slice(0, at).reduce((m, v) => m + v, 0)) / sum;
-        const mag = Math.min((slot * 0.95) / (2 * extent(i, false)), across / (2 * extent(i, true)));
-        return [0, before + slot / 2 - depth / 2, clamp(mag, 0.3, 2.6)];
-      });
-      // Whatever the room, a bigger hull still looks clearly bigger.
-      const len = tl.stacks.map((s) => s.length);
-      for (const i of len.map((_, k) => k).sort((p, q) => len[q] - len[p])) {
-        if (!goals[i]) continue;
-        goals.forEach((g, k) => {
-          if (g && len[k] < len[i] * 0.98) g[2] = Math.min(g[2], (goals[i][2] * len[i] * (len[k] / len[i]) ** 0.6) / len[k]);
+      const squares = new Map();
+      spots.forEach((o, i) => o && squares.set(o.at, [...(squares.get(o.at) || []), i]));
+      for (const mates of squares.values()) {
+        if (mates.length === 1) continue;
+        // In rows down the square, as close as they can stand, squeezed only if they would stray too far.
+        const total = mates.reduce((m, i) => m + spots[i].d * 2, 0);
+        const reach = (total - spots[mates[0]].d - spots[mates.at(-1)].d) / 2;
+        const squeeze = Math.min(1, STRAY / reach);
+        let along = -reach;
+        mates.forEach((i, k) => {
+          if (k) along += spots[mates[k - 1]].d + spots[i].d;
+          spots[i].z = along * squeeze;
+          if (squeeze === 1) return;
+          // What still overlaps passes above, the furthest row highest, so none hides another.
+          spots[i].y = mates.slice(k + 1).reduce((m, o) => m + tl.stacks[o].block[1] * mags[o] * 2, 0) * Math.min(1, (1 - squeeze) * 4);
         });
       }
-      return goals;
+      return spots.map((o) => o && [o.x, o.y, o.z]);
     },
-    (i, j, [x, z, mag]) => {
+    (i, j, [x, y, z]) => {
       const p = rawPosition(tl.stacks[i], j * DT);
       const o = stacks[i].pose;
       o.x[j] = p.x + x;
       o.z[j] = p.z + z;
-      o.y[j] = BOARD_Y + 1.5 + stacks[i].block[1] * mag;
-      o.mag[j] = mag;
+      o.y[j] = BOARD_Y + 1.5 + stacks[i].block[1] * mags[i] + y;
     }
   );
   return { ...tl, stacks };
@@ -734,7 +741,7 @@ export function stackPose(tl, s, t, out = {}) {
   out.x = lerp(p.x[i], p.x[i + 1], u);
   out.z = lerp(p.z[i], p.z[i + 1], u);
   out.y = lerp(p.y[i], p.y[i + 1], u);
-  out.mag = p.mag ? lerp(p.mag[i], p.mag[i + 1], u) : 1;
+  out.mag = s.mag ?? 1;
   out.h = lerp(p.h[i], p.h[i + 1], u);
   out.roll = lerp(p.roll[i], p.roll[i + 1], u);
   out.v = lerp(p.v[i], p.v[i + 1], u);

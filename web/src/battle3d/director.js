@@ -40,18 +40,45 @@ export function boardPose(points, { aspect, left = 0, right = 0, top = 0, bottom
   return { pos: add(look, [0, sin * d, cos * d]), look, fov, fit: true };
 }
 
-/** Corners of the part of the board this battle ever uses, with a margin. */
-export function usedBoard(tl) {
-  const pts = tl.stacks.flatMap((s) => [s.start, ...s.segs.flatMap((g) => g.pts)]);
+/** Corners of the part of the board used from time `t` on, with a margin. */
+function usedBoard(tl, t) {
+  const pts = tl.stacks.filter((s) => stackState(s, t).onField).flatMap((s) => {
+    const p = boardPos(s, t);
+    return [gridToWorld(p.x, p.y), ...s.segs.filter((g) => g.t1 > t).flatMap((g) => g.pts)];
+  });
+  if (!pts.length) return null;
   const span = (k) => {
     const [lo, hi] = [Math.min(...pts.map((p) => p[k])), Math.max(...pts.map((p) => p[k]))];
-    const half = Math.max(CELL * 3.2, (hi - lo) / 2 + CELL * 1.1);
+    const half = Math.max(CELL * 2.2, (hi - lo) / 2 + CELL * 1.1);
     // Slide back onto the board where the margin would run off it.
     const mid = clamp((lo + hi) / 2, -CELL * 5.4 + Math.min(half, CELL * 5.4), CELL * 5.4 - Math.min(half, CELL * 5.4));
     return [mid - half, mid + half];
   };
   const [x, z] = [span("x"), span("z")];
   return [[x[0], z[0]], [x[1], z[0]], [x[1], z[1]], [x[0], z[1]]].map((p) => [p[0], BOARD_Y, p[1]]);
+}
+
+const CLOSE_IN = 1.6; // seconds the overview takes to move in
+
+/**
+ * The view of the whole board. As stacks fall or leave it closes in on the squares still to be used, at
+ * the start of a round. It never pulls back, and only moves when there is clearly something to gain.
+ */
+export function buildOverview(tl, { reducedMotion = false } = {}) {
+  const size = (p) => Math.max(p[1][0] - p[0][0], p[2][2] - p[1][2]);
+  const steps = [{ t: 0, pts: usedBoard(tl, 0) }];
+  if (!reducedMotion) {
+    for (const { t } of tl.rounds) {
+      const pts = usedBoard(tl, t);
+      if (pts && size(pts) < size(steps.at(-1).pts) * 0.85) steps.push({ t, pts });
+    }
+  }
+  return (t) => {
+    let k = steps.length - 1;
+    while (k > 0 && steps[k].t > t) k--;
+    const { t: from, pts } = steps[k];
+    return k ? pts.map((p, i) => mix(steps[k - 1].pts[i], p, smooth((t - from) / CLOSE_IN))) : pts;
+  };
 }
 
 /** Whether a world point is inside the picture. `slide` is how far the picture is moved right, in half-widths. */
@@ -133,7 +160,7 @@ export function buildDirector(tl, shipInfo, { reducedMotion = false, board = fal
           }
         }
       }
-      if (!pts.length) pts.push(...usedBoard(tl));
+      if (!pts.length) pts.push(...usedBoard(tl, 0));
       return {
         subjects: () => [],
         pose: (t) => {
