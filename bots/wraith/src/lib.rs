@@ -1,7 +1,7 @@
 //! Wraith (`Ss`): the enemy never sees it coming. Magpie's code runs the economy and the colony raids.
 //! On top of it, barges keep the big shipyards fed, raiders carry guns, the war
 //! fleet is cloaked and only takes fights it should win, and convoys rob the enemy's stockpiles.
-//! `PLAN.md` lists what comes next.
+//! `PLAN.md` has what each part gained and what did not work.
 
 mod freight;
 mod haul;

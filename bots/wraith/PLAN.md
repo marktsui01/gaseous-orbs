@@ -1,7 +1,7 @@
 # Wraith: plan for a Super-Stealth bot
 
-Status: built. Scouting (5) and ambushes (7) did not help and were dropped, apart from a veto on bad attacks.
-The held-out check (8) is still running.
+Status: finished, and accepted on held-out seeds. Scouting (5) and ambushes (7) did not help and were
+dropped, apart from a veto on bad attacks. `../RESULTS.md` has the final scores.
 
 ## Results so far
 
@@ -22,7 +22,7 @@ Another 48 pairs, for Heist:
 | :--- | ---: | ---: |
 | Magpie | 32 | 10 |
 | Haul, raiders and cloaks | 80 | 50 |
-| **With Heist (Wraith now)** | **91** | **61** |
+| **With Heist** | **91** | **61** |
 
 | Opponent | Magpie | Wraith |
 | :--- | ---: | ---: |
@@ -218,13 +218,13 @@ freighters in deep space are another.
 
 Wraith is accepted when, on held-out seeds:
 
-| Check | Bar |
-| :--- | :--- |
-| Stronger than Magpie | At least 10 points better against both Verdant and Gatecrasher, 48 pairs each |
-| No worse elsewhere | Platinum score not below Magpie's by more than the error |
-| Not one-sided | Wins at least 25% against every other bot |
-| Human pace | Stays within the `rhythm` allowance |
-| Safe | No faults, and peak fuel under 50% |
+| Check | Bar | Result |
+| :--- | :--- | :--- |
+| Stronger than Magpie | At least 10 points better against both Verdant and Gatecrasher, 48 pairs each | Yes: +64 and +39 |
+| No worse elsewhere | Platinum score not below Magpie's by more than the error | Yes: 98 to 84 |
+| Not one-sided | Wins at least 25% against every other bot | Yes: 64 or more |
+| Human pace | Stays within the `rhythm` allowance | Yes |
+| Safe | No faults, and peak fuel under 50% | Yes: 16% |
 
 ## Risks
 

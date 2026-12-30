@@ -1,13 +1,13 @@
 # Arena bots
 
-Seven WASM arena bots, each with its own way of playing. `RESULTS.md` has the scores and known weak spots
-of the first six. `PROPOSALS.md` has their original plan and the bar they were measured against. `wraith` is
-still being built, and its scores are in its own `PLAN.md`.
+Seven WASM arena bots, each with its own way of playing. `RESULTS.md` has their scores and known weak
+spots. `PROPOSALS.md` has the original plan for the first six and the bar they were measured against.
+`wraith/PLAN.md` has the plan for the seventh, and what each part of it gained.
 
 | Folder | What it is |
 | :--- | :--- |
 | `warcaster`, `verdant`, `magpie`, `gatecrasher`, `locust`, `tripwire`, `wraith` | The bots. All the logic is in `src/lib.rs` (`plan`) and its modules. |
-| `kit` | Shared code: the turn loop, saved memory, plain Expert orders, enemy sightings, knobs. |
+| `kit` | Shared code: the turn loop, saved memory, plain Expert orders, enemy sightings, battle forecasts, knobs. |
 | `house_expert`, `legacy` | The house Expert as a bot for any race, and the list of frozen versions of it. |
 | `lab` | Plays bots natively, many games at once, and compares them with plain Expert. |
 

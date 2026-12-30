@@ -1,5 +1,35 @@
 # Results
 
+**Wraith** (`Ss`), the seventh bot, is the strongest: it wins most of its games against each of the others.
+Its results come first. The rest of this file is about the first six.
+
+## Wraith
+
+All at a human pace, on held-out seeds, with no faults. "Magpie" played the same maps.
+
+| Opponent | Pairs | Wraith | Magpie | Gain |
+| :--- | ---: | ---: | ---: | ---: |
+| Verdant | 48 | 91.1% | 27.1% | +64.1 ± 5.3 |
+| Gatecrasher | 48 | 63.5% | 25.0% | +38.5 ± 5.5 |
+| Platinum house AIs | 48 | 97.9% | 83.9% | +14.0 |
+| Magpie | 24 | 83.3% ± 4.9 | | |
+| Tripwire | 24 | 66.7% ± 9.4 | | |
+| Locust | 24 | 97.9% ± 2.1 | | |
+| Warcaster | 24 | 100.0% | | |
+
+- **Against plain Expert:** +30.2 ± 5.5 points in the Platinum games. Its weakest opponents there are `Ar`
+  and `Ca`, at 92%.
+- **In the real sandbox:** 15 of 16 games won, no faults, peak fuel 16.0%, WASM file 1.9 MB. The loss was
+  to `Ar`.
+- **Pace:** 25.9 actions a year on average, median 15, never over 90.
+- **What it does:** barges keep the five busiest shipyards supplied, which is worth the most. Armed cloaked
+  raiders take colonies, cloaked convoys steal minerals, and the war fleet is cloaked and skips fights that
+  the battle forecast says it would lose. `wraith/PLAN.md` has what each part gained and what failed.
+- **Newer rules:** these games use the corrected cloaking and stealing rules. The six-bot tables below are
+  older and were not rerun.
+
+## The first six
+
 All six bots beat plain Expert for their race by the required 10 points. Only **Verdant** and
 **Tripwire** also win at least a quarter of their pairs against every other bot, which was the last
 check in `PROPOSALS.md`.
