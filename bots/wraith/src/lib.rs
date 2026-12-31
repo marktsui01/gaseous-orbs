@@ -1,16 +1,19 @@
 //! Wraith (`Ss`): the enemy never sees it coming. Magpie's code runs the economy and the colony raids.
 //! On top of it, barges keep the big shipyards fed, raiders carry guns, the war fleet is cloaked and only
-//! takes fights it should win, attacks come out of the dark, and convoys rob the enemy's stockpiles.
+//! takes fights it should win, attacks come out of the dark, convoys rob the enemy's stockpiles, corsairs
+//! rob freighters in flight, and a spy ring watches it all.
 //! `PLAN.md` has what each part gained and what did not work.
 
+mod corsair;
 mod freight;
-mod haul;
 mod heist;
 mod shroud;
+mod spies;
 mod veil;
 
 use bot_kit::forecast::Forecaster;
-use bot_kit::sim_core::state::EmpireOrders;
+use bot_kit::sim_ai::{ai_common::without_designs, barges};
+use bot_kit::sim_core::state::{EmpireOrders, ShipDesign};
 use bot_kit::{caution, rhythm, Turn};
 use magpie::Style;
 use serde::{Deserialize, Serialize};
@@ -30,28 +33,34 @@ const FORECAST_BUDGET: u32 = 14_000;
 struct Memory {
     raid: magpie::Memory,
     heist: heist::Memory,
+    #[serde(default)]
+    corsair: corsair::Memory,
+}
+
+/// Ships that only Wraith's own code may command.
+fn is_special(d: &ShipDesign) -> bool {
+    barges::is_barge(d) || heist::is_heist(d) || corsair::is_corsair(d) || spies::is_spy(d)
 }
 
 pub fn plan(turn: &Turn, state: Option<&str>) -> (EmpireOrders, Option<String>) {
     let mut memory: Memory = bot_kit::load(state);
     let view = &turn.view;
-    let without_freighters = Turn {
+    let common = Turn {
         turn_index: turn.turn_index,
-        view: magpie::without_designs(view, |d| haul::is_barge(d) || heist::is_heist(d)),
+        view: without_designs(view, is_special),
     };
-    let mut orders = magpie::wanted_orders(&without_freighters, &mut memory.raid, RAIDERS);
-    haul::plan(view, &mut orders);
+    let mut orders = magpie::wanted_orders(&common, &mut memory.raid, RAIDERS);
+    barges::plan(view, &mut orders);
     heist::plan(view, &mut memory.heist, &mut orders);
+    corsair::plan(view, &mut memory.corsair, &mut orders);
+    spies::plan(view, &mut orders);
     shroud::cover(&view.empire, SHROUD, &mut orders);
     // Judge the war fleet's attacks. Raiders slip in where a fair fight would fail.
-    let war_fleet = magpie::without_designs(view, |d| {
-        haul::is_barge(d) || heist::is_heist(d) || magpie::is_thief(d)
-    });
+    let war_fleet = without_designs(view, |d| is_special(d) || magpie::is_thief(d));
     let forecaster = Forecaster::new(&view.empire, FORECAST_BUDGET);
     caution::review(&war_fleet, &mut orders, &forecaster);
     // Expert's fleets and the raiders attack out of the dark. Convoys are hidden well enough already.
-    let attackers = magpie::without_designs(view, |d| haul::is_barge(d) || heist::is_heist(d));
-    veil::draw(&attackers, &mut orders);
+    veil::draw(&common.view, &mut orders);
     let orders = rhythm::pace(turn, orders, &BTreeMap::new());
     (orders, bot_kit::save(&memory))
 }

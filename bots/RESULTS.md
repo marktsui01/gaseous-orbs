@@ -7,7 +7,7 @@ Its results come first. The rest of this file is about the first six.
 
 All at a human pace, on held-out seeds, with no faults. "Magpie" played the same maps.
 
-| Opponent | Pairs | Magpie | First version | Wraith now |
+| Opponent | Pairs | Magpie | First version | Second version |
 | :--- | ---: | ---: | ---: | ---: |
 | Verdant | 48 | 27.1% | 91.1% | 95.8% ± 2.0 |
 | Gatecrasher | 48 | 25.0% | 63.5% | 69.8% ± 4.6 |
@@ -17,13 +17,13 @@ All at a human pace, on held-out seeds, with no faults. "Magpie" played the same
 | Locust | 24 | | 97.9% | 94.8% ± 3.0 |
 | Warcaster | 24 | | 100.0% | 100.0% |
 
-The first version had three convoys and did not hide its attacks. No single change between the two versions
+The third version, below, plays about as well. The first had three convoys and did not hide its attacks. No single change between the two versions
 is clearly outside the error. Tuning never used these seeds, but both versions were checked on them.
 
 How often the enemy could see a fleet the year before it reached one of their worlds, over 36 pairs against
 Verdant, Gatecrasher and Tripwire:
 
-| Fleet | First version | Wraith now |
+| Fleet | First version | Second version |
 | :--- | ---: | ---: |
 | War fleet | 66% | 19% |
 | Colony raiders | 25% | 8% |
@@ -35,14 +35,57 @@ of the war fleet's attacks. Counting them, 39% are seen, down from 75%.
 - **Mineral raids:** thefts bring in about 142,000 kT a game in those matches, up from 89,000.
 - **Weakest house AI:** `Ar`, at 71% over 6 pairs. The first version scored 92% there, on too few pairs to
   call it a drop.
-- **In the real sandbox:** 16 of 16 games won, no faults, peak fuel 16.8%, WASM file 1.9 MB.
-- **Pace:** 25.8 actions a year on average, median 15, never over 90.
+- **In the real sandbox** (fourth version): 16 of 16 games won, no faults, peak fuel 29.5%.
+- **Pace:** 25.8 actions a year on average, median 15, never over 90 (second version).
 - **What it does:** armed, cloaked raiders take colonies, which is worth the most (37 ± 6 points when switched
   off in the first version). Barges keep the five busiest shipyards supplied. Cloaked convoys steal
   minerals. The war fleet is cloaked, attacks out of the dark, and skips fights that the battle forecast
   says it would lose. `wraith/PLAN.md` has what each part gained and what failed.
 - **Newer rules:** these games use the corrected cloaking and stealing rules. The six-bot tables below are
   older and were not rerun.
+
+### Third version: freighter robbery and spies
+
+This version is about character, not strength. Corsairs ride along unseen with enemy freighters and empty them
+in flight, and eight spies watch enemy worlds from the dark between them. Both versions played the same new
+maps, 8 games a row:
+
+| Opponent | Thefts a game | Of those, freighters robbed | Minerals stolen, kT a game | Enemy minerals watched after year 150 |
+| :--- | ---: | ---: | ---: | ---: |
+| Verdant | 56 → 116 | 68 | 184,000 → 207,000 | 86% → 97% |
+| Gatecrasher | 132 → 194 | 30 | 272,000 → 328,000 | 81% → 93% |
+| `expert:he` | 6 → 47 | 38 | 20,000 → 28,000 | 75% → 75% |
+| `expert:is` | 9 → 23 | 20 | 34,000 → 21,000 | 74% → 89% |
+
+"Watched" is the share of the enemy's surface minerals on worlds Wraith has looked at in the last ten years.
+Spies on station went unseen 91 to 98% of the time.
+
+| Opponent | Pairs | Second version | Third version |
+| :--- | ---: | ---: | ---: |
+| Gatecrasher | 24 | 68.8% ± 6.6 | 62.5% ± 8.6 |
+| Magpie | 22 | 87.5% | 77.3% |
+| Verdant | 6 | 83.3% | 83.3% |
+| Tripwire | 6 | 66.7% | 66.7% |
+| Locust, Warcaster, `expert:he`, `:is`, `:ar` | 6 each | 100% | 100% |
+
+It may cost some points against Gatecrasher and Magpie. Neither drop is clearly outside the error.
+
+### Fourth version: a crew that grows with the traffic
+
+The third version always had 12 corsairs. Now there is one for each enemy freighter under way, up to 36. Both
+versions played the same maps:
+
+| Opponent | Pairs | Freighters robbed a game | Score |
+| :--- | ---: | ---: | ---: |
+| `expert:he` | 6 | 36 → 68 | 100% → 100% |
+| `expert:is` | 6 | 26 → 55 | 100% → 100% |
+| Expert that hauls more (lab only) | 8 | 32 → 84 | 100% → 100% |
+| Verdant | 10 | 72 → 103 | 70% → 80% |
+| Magpie | 10 | 35 → 51 | 82.5% → 72.5% |
+| Gatecrasher | 10 | 34 → 43 | 72.5% → 70% |
+| Tripwire | 10 | 18 → 16 | 70% → 65% |
+
+The error on the scores below 100% is 7 to 15 points, so none of the changes is clear.
 
 ## The first six
 
@@ -202,3 +245,50 @@ grow back over three years instead of being refilled every year. Held-out seeds,
 
 What did not work: longer build queues (yards full of warships stop building colony ships), leaving out
 mineral packets, and holding small warship groups back.
+
+## The house AI ladder
+
+Every house level now shares the same logic and differs in ship design, colonist ferrying and yearly
+actions (`DESIGN.md` 5.4 lists the values). Pair scores averaged over all ten races, same race on both
+sides, held-out seeds. Four pairs per race for the first four rows, two for the rest, so a single race's score is
+only a rough guide. No faults.
+
+| Match | Pair score | Weakest races |
+| :--- | ---: | :--- |
+| Expert against Hard | 77% | Ar 50, He 56 |
+| Hard against Standard | 71% | Sd 50, He, Is and Pp 56 |
+| Standard against Easy | 100% | - |
+| Expert against its 2026-12 version, which had no limit | 78% | Ar 25, Ss and Wm 62 |
+| Hard against its 2026-12 version | 52% | Joat 12, Ar 25 |
+| Standard against its 2026-12 version | 61% | Ca 12, Ar 25 |
+| Easy against its 2026-12 version | 65% | Ar 38 |
+| Easy against the 2026-12 Standard | 2% | - |
+
+Mean actions a year: Easy 8, Standard 14, Hard 16, Expert 23.
+
+`Ar` lost ground at every level. The likely cause is the action limit: on practice maps Expert without
+one scored 45% against the old Expert, and 25-30% with one.
+
+### Barges for Expert
+
+Expert now flies the barges Wraith started with (`crates/sim_ai/src/barges.rs`). The table above is from before that.
+Same race on both sides. No faults.
+
+| Race | Expert against itself without barges (8 pairs) | Expert against Hard (4 pairs) |
+| :--- | ---: | ---: |
+| He | 62.5% | 75% |
+| Ss | 71.9% | 100% |
+| Wm | 62.5% | 75% |
+| Ca | 71.9% | 100% |
+| Is | 75.0% | 100% |
+| Sd | 75.0% | 100% |
+| Pp | 75.0% | 100% |
+| It | 62.5% | 100% |
+| Joat | 81.2% | 100% |
+| Ar | 50.0%, never flies them | 100% |
+
+A single race's score can be off by 8 to 14 points. The other levels are unchanged: Hard against Standard gave the
+same scores before and after on four races.
+
+Expert's fuller lanes also give Wraith more to rob. Robberies a game, over 6 pairs each: 218 to 296 against `He`,
+and 78 to 150 against `Is`. Wraith still wins: 100% and 91.7%.

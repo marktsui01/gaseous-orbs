@@ -342,7 +342,8 @@ fn t4_threat_estimation_escorted_invasion_and_ar_block() {
             y: p2_xy.1,
             ships: [(freight_did, 1)].into_iter().collect(),
             armor_damage: BTreeMap::new(),
-            cargo_colonists: 3_000,
+            // Enough to win: every level now checks that first.
+            cargo_colonists: 60_000,
             cargo_minerals: Minerals::zero(),
             fuel: 400,
             repeat_orders: false,
@@ -900,11 +901,13 @@ fn wave1_budgeted_starbase_and_dead_scout_and_colonizer_safety() {
             waypoints: vec![],
         },
     );
-    let ord_fr = plan_turn_with_difficulty(
-        &build_player_view(&g, 2).unwrap(),
-        AiDifficulty::Standard,
-        &mut rng,
+    // No colonist ferrying, so that the hauler is free for minerals.
+    let mut no_ferry = profile_for(
+        AiArchetype::Standard(AiDifficulty::Standard),
+        g.empires[&2].race.prt,
     );
+    no_ferry.breeder_ferry_threshold_pct = 120;
+    let ord_fr = plan_turn_with_profile(&build_player_view(&g, 2).unwrap(), &no_ferry, &mut rng);
     assert!(
         ord_fr.fleet_waypoints.get(&7706).is_some_and(|wps| {
             wps.len() == 2 && wps[0].planet_id == Some(col_id) && wps[1].planet_id == Some(hw_id)
@@ -933,10 +936,9 @@ fn wave2_ar_research_unblock_lr_scout_preserve_tachyon_cap_and_defenses() {
         emp.race = sim_core::rules::race_preset(Prt::Ar);
         emp.tech = TechLevels::new(3, 2, 2, 3, 0, 1);
     }
-    let ar_field = crate::ai_t2::choose_research_field_t2_for_profile(
+    let ar_field = crate::ai_t2::choose_research_field_t2(
         &g.empires[&2],
         2405,
-        AiDifficulty::Hard,
     );
     assert_eq!(
         ar_field,
@@ -1045,7 +1047,7 @@ fn wave2_ar_research_unblock_lr_scout_preserve_tachyon_cap_and_defenses() {
 
     // 4. Support DD preserves at least one conventional armor-damaging weapon.
     let mut prof_hard = profile_for(AiArchetype::Standard(AiDifficulty::Hard), Prt::Pp);
-    prof_hard.enable_counter_design = true;
+    prof_hard.design_skill = crate::ai_profile::DesignSkill::Counter;
     let mut sup_designs = Vec::new();
     g.log_history
         .entry(2)
@@ -1580,10 +1582,10 @@ fn wave4_tanker_50_scout_dedup_freight_spread_packet_clear_and_slot_headroom() {
         "AI must clear persistent packet_dest onto owned planets lacking a catcher driver"
     );
 
-    // 4. At 21/24 ship slots, Con>=13 creates Battleship while Con<13 Cruiser refresh reserves slots.
+    // 4. At 22/24 ship slots, Con>=13 creates Battleship while Con<13 Cruiser refresh reserves slots.
     let emp_mut = g.empires.get_mut(&2).unwrap();
     emp_mut.designs.retain(|d| hull_spec(d.hull).is_starbase);
-    for i in 0..21u32 {
+    for i in 0..22u32 {
         emp_mut.designs.push(ShipDesign {
             id: 300 + i,
             name: format!("Dummy {}", i),
@@ -1605,7 +1607,7 @@ fn wave4_tanker_50_scout_dedup_freight_spread_packet_clear_and_slot_headroom() {
     );
     assert!(
         !out_c10.iter().any(|d| d.hull == HullId::Cruiser),
-        "At 21/24 slots, mid-tier Cruiser design should reserve slots for Capitals"
+        "At 22/24 slots, mid-tier Cruiser design should reserve slots for Capitals"
     );
     g.empires.get_mut(&2).unwrap().tech.construction = 14;
     let mut out_c14 = Vec::new();
@@ -2848,7 +2850,6 @@ fn cycle5_two_tier_starbase_ar_economy_packet_catcher_and_hygiene() {
     let f_energy = crate::ai_t2::choose_research_field_t2_with_threats(
         &pkt_view.empire,
         pkt_view.year,
-        AiDifficulty::Expert,
         true,
     );
     assert_eq!(
@@ -3193,19 +3194,17 @@ fn cycle5_two_tier_starbase_ar_economy_packet_catcher_and_hygiene() {
         .find(|r| r.id == hyg_e_id)
         .unwrap();
     assert!(
-        crate::ai_t4::estimate_enemy_planet_threat_for_tier(
+        crate::ai_t4::estimate_enemy_planet_threat(
             e_rep_hyg,
             &tac_hyg,
-            AiDifficulty::Standard
-        ) >= 600,
+    ) >= 600,
         "Standard tier must estimate >= 600 threat for a starbased enemy planet"
     );
     assert!(
-        crate::ai_t4::estimate_enemy_planet_threat_for_tier(
+        crate::ai_t4::estimate_enemy_planet_threat(
             e_rep_hyg,
             &tac_hyg,
-            AiDifficulty::Expert
-        ) >= 1_900,
+    ) >= 1_900,
         "Expert tier must remember seen hostile Starbase power (>=1900) in TacticalContext"
     );
 }
@@ -3268,7 +3267,6 @@ fn ar_ai_refuel_lighthub_miner_and_shipyard_logistics() {
     let chosen_field = crate::ai_t2::choose_research_field_t2_with_threats(
         emp2,
         2460,
-        AiDifficulty::Expert,
         false,
     );
     assert_ne!(
@@ -4112,11 +4110,11 @@ fn milestone_scenarios_play_cleanly_with_ai() {
     use sim_core::visibility::build_player_view;
     use std::collections::BTreeMap;
 
-    // M1 tactical siege triggers combat cleanly within 5 turns
+    // M1 tactical siege: the outnumbered side gathers its fleet, then the two clash
     let mut s_siege = build_scenario("m1_tactical_siege").unwrap().universe;
     let mut rng = ChaCha8Rng::seed_from_u64(11);
     let mut battles = 0usize;
-    for _ in 0..5 {
+    for _ in 0..20 {
         let mut orders = BTreeMap::new();
         for &eid in s_siege.empires.keys() {
             if let Some(v) = build_player_view(&s_siege, eid) {
@@ -5225,7 +5223,7 @@ fn pp_offensive_packets_avoid_enemy_starbase_catchers_and_use_surplus_boranium()
     );
     // Also verify midgame Bio 0->3 unlock kicks in once E>=6,W>=8,P>=7,C>=9
     let emp2 = &g.empires[&2];
-    let f = crate::ai_t2::choose_research_field_t2_for_profile(emp2, 2450, AiDifficulty::Expert);
+    let f = crate::ai_t2::choose_research_field_t2(emp2, 2450,);
     assert_eq!(
         f,
         TechField::Biotechnology,
@@ -5292,10 +5290,9 @@ fn it_prioritizes_weapons_over_excess_biotech_and_avoids_early_ultrastation_hull
         });
         (orb_sb_id, ultra_sb_id)
     };
-    let chosen_field = crate::ai_t2::choose_research_field_t2_for_profile(
+    let chosen_field = crate::ai_t2::choose_research_field_t2(
         &g.empires[&2],
         2475,
-        AiDifficulty::Expert,
     );
     assert_eq!(
         chosen_field,
@@ -5343,7 +5340,6 @@ fn is_gr_research_prioritizes_weapons_and_electronics_vs_cloak() {
     let f_no_cloak = crate::ai_t2::choose_research_field_t2_full(
         &g.empires[&2],
         2450,
-        AiDifficulty::Expert,
         false,
         false,
         &crate::ai_profile::AiTuningOverrides::default(),
@@ -5366,7 +5362,6 @@ fn is_gr_research_prioritizes_weapons_and_electronics_vs_cloak() {
     let f_cloak = crate::ai_t2::choose_research_field_t2_full(
         &view.empire,
         2450,
-        AiDifficulty::Expert,
         false,
         true,
         &crate::ai_profile::AiTuningOverrides::default(),
@@ -5878,11 +5873,10 @@ fn pp_prioritizes_weapons_feeds_starved_yards_in_parallel_and_skips_yard_boraniu
         (drv_sb_id, war_id)
     };
     assert_eq!(
-        crate::ai_t2::choose_research_field_t2_for_profile(
+        crate::ai_t2::choose_research_field_t2(
             &g.empires[&2],
             2468,
-            AiDifficulty::Expert,
-        ),
+    ),
         TechField::Weapons,
         "PP at E11/W9/B3 must push Weapons toward DeltaTorpedo instead of stalling on Energy"
     );
@@ -8455,7 +8449,6 @@ fn ar_wave11_research_curve_tech_priorities_and_gatling_guard() {
     let f_el11 = crate::ai_t2::choose_research_field_t2_full(
         &g.empires[&2],
         2490,
-        AiDifficulty::Expert,
         false,
         false,
         &crate::ai_profile::AiTuningOverrides::default(),
@@ -8474,7 +8467,6 @@ fn ar_wave11_research_curve_tech_priorities_and_gatling_guard() {
     let f1 = crate::ai_t2::choose_research_field_t2_full(
         &g.empires[&2],
         2510,
-        AiDifficulty::Expert,
         false,
         false,
         &crate::ai_profile::AiTuningOverrides::default(),
@@ -8493,7 +8485,6 @@ fn ar_wave11_research_curve_tech_priorities_and_gatling_guard() {
     let f2 = crate::ai_t2::choose_research_field_t2_full(
         &g.empires[&2],
         2550,
-        AiDifficulty::Expert,
         false,
         false,
         &crate::ai_profile::AiTuningOverrides::default(),
@@ -9317,7 +9308,6 @@ fn ar_wave15_breeder_warp_cap_prop9_sprint_and_bomber_cap() {
     let f_p8 = crate::ai_t2::choose_research_field_t2_full(
         &emp_tech,
         2455,
-        AiDifficulty::Expert,
         false,
         false,
         &crate::ai_profile::AiTuningOverrides::default(),
@@ -9332,7 +9322,6 @@ fn ar_wave15_breeder_warp_cap_prop9_sprint_and_bomber_cap() {
     let f_el11 = crate::ai_t2::choose_research_field_t2_full(
         &emp_tech,
         2490,
-        AiDifficulty::Expert,
         false,
         false,
         &crate::ai_profile::AiTuningOverrides::default(),
@@ -12916,10 +12905,15 @@ impl BomberCampaign {
     }
 
     /// The wing's next waypoint after the AI has planned this year.
-    fn next_waypoint(&self, difficulty: AiDifficulty) -> Waypoint {
-        let ord = plan_turn_with_difficulty(
+    fn next_waypoint(&self, level: AiDifficulty) -> Waypoint {
+        let prt = self.g.empires[&2].race.prt;
+        self.next_waypoint_for(&profile_for(AiArchetype::Standard(level), prt))
+    }
+
+    fn next_waypoint_for(&self, profile: &AiProfile) -> Waypoint {
+        let ord = plan_turn_with_profile(
             &build_player_view(&self.g, 2).unwrap(),
-            difficulty,
+            profile,
             &mut ChaCha8Rng::seed_from_u64(9507),
         );
         ord.fleet_waypoints
@@ -12932,18 +12926,14 @@ impl BomberCampaign {
 }
 
 #[test]
-fn expert_bombers_in_flight_switch_to_a_much_nearer_world() {
+fn bombers_in_flight_switch_to_a_much_nearer_world() {
     let (near, far) = ((460.0, 400.0), (780.0, 400.0));
     let mut c = BomberCampaign::new(&[near, far]);
     c.launch((430.0, 400.0), far, 5, 400);
     let near_id = c.colony_at(near);
-    assert_eq!(
-        c.next_waypoint(AiDifficulty::Expert).planet_id,
-        Some(near_id)
-    );
-    // Hard keeps its simpler habit of finishing the trip it started.
-    let far_id = c.colony_at(far);
-    assert_eq!(c.next_waypoint(AiDifficulty::Hard).planet_id, Some(far_id));
+    for level in [AiDifficulty::Easy, AiDifficulty::Hard, AiDifficulty::Expert] {
+        assert_eq!(c.next_waypoint(level).planet_id, Some(near_id), "{level:?}");
+    }
 }
 
 #[test]
@@ -13012,11 +13002,13 @@ fn a_newer_bomber_design_does_not_recall_a_wing_on_campaign() {
         c.next_waypoint(AiDifficulty::Expert).task,
         WaypointTask::Bombard
     );
-    // Tiers without sustained bombing still recall it, so the setup does reach the retirement rule.
-    assert_eq!(
-        c.next_waypoint(AiDifficulty::Hard).task,
-        WaypointTask::Scrap
+    // Without sustained bombing it is recalled, so the setup does reach the retirement rule.
+    let mut fickle = profile_for(
+        AiArchetype::Standard(AiDifficulty::Expert),
+        c.g.empires[&2].race.prt,
     );
+    fickle.sustained_bombing = false;
+    assert_eq!(c.next_waypoint_for(&fickle).task, WaypointTask::Scrap);
 }
 
 #[test]

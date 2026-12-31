@@ -7,10 +7,9 @@ use crate::ai_t3::{try_stargate_shortcut_t3, GatedPlanet};
 use sim_core::rules::{compute_design_stats_for_race, hull_spec};
 use sim_core::spatial::SpatialGrid;
 use sim_core::state::{
-    AiDifficulty, BattleEvent, BattlePlan, BattleTactic, BuildQueueItem, Empire, EmpireOrders,
-    Fleet, FleetId, FleetOp, HullId, Minefield, Planet, PlanetId, PlanetReportView, PlayerView,
-    Prt, QueueItemKind, RaceConfig, ScannedFleet, ShipDesign, TargetPriority, Waypoint,
-    WaypointTask,
+    BattleEvent, BattlePlan, BattleTactic, BuildQueueItem, Empire, EmpireOrders, Fleet, FleetId,
+    FleetOp, HullId, Minefield, Planet, PlanetId, PlanetReportView, PlayerView, Prt, QueueItemKind,
+    RaceConfig, ScannedFleet, ShipDesign, TargetPriority, Waypoint, WaypointTask,
 };
 use sim_core::turn::{
     fleet_cargo_capacity, fleet_free_warp, fleet_fuel_capacity, fleet_has_ramscoop, fleet_leg_fuel,
@@ -107,13 +106,17 @@ pub fn build_tactical_context(view: &PlayerView, hostile_mfs: &[&Minefield]) -> 
         let mut alive_cnt: BTreeMap<u32, u32> = rep
             .initial_stacks
             .iter()
-            .filter(|s| is_hostile_empire(view, s.empire_id) && !hull_spec(s.design.hull).is_starbase)
+            .filter(|s| {
+                is_hostile_empire(view, s.empire_id) && !hull_spec(s.design.hull).is_starbase
+            })
             .map(|s| (s.stack_id, s.count))
             .collect();
         let mut sb_alive: BTreeMap<u32, u32> = rep
             .initial_stacks
             .iter()
-            .filter(|s| is_hostile_empire(view, s.empire_id) && hull_spec(s.design.hull).is_starbase)
+            .filter(|s| {
+                is_hostile_empire(view, s.empire_id) && hull_spec(s.design.hull).is_starbase
+            })
             .map(|s| (s.stack_id, s.count))
             .collect();
         for ev in &rep.events {
@@ -189,18 +192,10 @@ pub fn build_tactical_context(view: &PlayerView, hostile_mfs: &[&Minefield]) -> 
 /// Estimates enemy planetary + orbital garrison threat strictly from `PlanetReportView`,
 /// `ScannedFleet`s, and decayed fog-honest `recent_replays` memory.
 pub fn estimate_enemy_planet_threat(pr: &PlanetReportView, ctx: &TacticalContext) -> u32 {
-    estimate_enemy_planet_threat_for_tier(pr, ctx, AiDifficulty::Hard)
-}
-
-pub fn estimate_enemy_planet_threat_for_tier(
-    pr: &PlanetReportView,
-    ctx: &TacticalContext,
-    difficulty: AiDifficulty,
-) -> u32 {
     let mut threat = 20u32;
     if let Some(intel) = &pr.intel {
         if intel.has_starbase {
-            let sb_threat = if difficulty >= AiDifficulty::Hard {
+            let sb_threat = {
                 let remembered_sb = ctx
                     .replay_starbases
                     .iter()
@@ -214,10 +209,6 @@ pub fn estimate_enemy_planet_threat_for_tier(
                         380u32 + ctx.year.saturating_sub(2420).min(65).saturating_mul(28);
                     ctx.seen_sb_power.max(era_prior)
                 }
-            } else if difficulty >= AiDifficulty::Standard {
-                600
-            } else {
-                420
             };
             threat = threat.saturating_add(sb_threat);
         }
@@ -332,13 +323,7 @@ pub(crate) fn append_ramscoop_overdrive_leg(
     task: WaypointTask,
 ) -> Vec<Waypoint> {
     if try_stargate_shortcut_t3(f, emp, dest, gated_planets).is_some() {
-        let w = ai_t1::safe_fuel_warp_t1(
-            f,
-            emp,
-            &[],
-            dest,
-            ai_t1::fleet_ideal_warp(f, emp).max(7),
-        );
+        let w = ai_t1::safe_fuel_warp_t1(f, emp, &[], dest, ai_t1::fleet_ideal_warp(f, emp).max(7));
         return append_stargate_and_leg(
             f,
             emp,
@@ -600,7 +585,10 @@ pub fn apply_cheese_orders_t4(
                         *warships += cnt;
                     } else if st.cargo_capacity > 0 && st.mining_rate == 0 {
                         *freighters += cnt;
-                    } else if st.scanner_range > 0.0 || st.pen_scanner_range > 0.0 || d.hull == HullId::Scout {
+                    } else if st.scanner_range > 0.0
+                        || st.pen_scanner_range > 0.0
+                        || d.hull == HullId::Scout
+                    {
                         *scouts += cnt;
                         if st.is_ramscoop {
                             *lr_scouts += cnt;
@@ -640,17 +628,16 @@ pub fn apply_cheese_orders_t4(
                 }
             }
 
-            let frigate_cap = if !emp.race.has_lrt(sim_core::state::Lrt::Nrse)
-                && !f_stats.is_ramscoop
-            {
-                if enemy_nearby {
-                    16
+            let frigate_cap =
+                if !emp.race.has_lrt(sim_core::state::Lrt::Nrse) && !f_stats.is_ramscoop {
+                    if enemy_nearby {
+                        16
+                    } else {
+                        8
+                    }
                 } else {
-                    8
-                }
-            } else {
-                48
-            };
+                    48
+                };
             if warships_total >= frigate_cap || (emp.tech.construction >= 9 && warships_total >= 20)
             {
                 return;
@@ -959,14 +946,13 @@ pub fn try_troop_invasion_t4(
     ctx: &TacticalContext,
     hostile_mfs: &[&Minefield],
     claimed_targets: &mut BTreeSet<PlanetId>,
-    is_expert: bool,
     orders: &mut EmpireOrders,
 ) -> bool {
     let emp = &view.empire;
     if emp.race.prt == Prt::Ar || view.owned_planets.is_empty() {
         return false;
     }
-    let max_pop_target = if is_expert { 130_000 } else { 85_000 };
+    let max_pop_target = 130_000;
     let free_kt = fleet_cargo_capacity(f, emp).saturating_sub(fleet_used_cargo(f));
     let can_defeat_pop = |ew: &PlanetReportView, troops: u32| -> bool {
         let def = ew
@@ -997,7 +983,7 @@ pub fn try_troop_invasion_t4(
                 })
                 && !area_has_armed_enemy(ctx, ew.x, ew.y, 25.0)
                 && if f.cargo_colonists >= 2_500 {
-                    !is_expert || can_defeat_pop(ew, f.cargo_colonists)
+                    can_defeat_pop(ew, f.cargo_colonists)
                 } else {
                     can_defeat_pop(ew, free_kt.saturating_mul(100))
                 }
@@ -1078,33 +1064,12 @@ pub fn find_colony_defender_target_t4<'a>(
     f: &Fleet,
     view: &'a PlayerView,
     ctx: &TacticalContext,
-    is_expert: bool,
 ) -> Option<&'a ScannedFleet> {
     let emp = &view.empire;
     let own_fleet_pwr = estimate_owned_fleet_power(f, emp);
     let is_ar = emp.race.prt == Prt::Ar;
-    let threat_r = if is_ar {
-        if is_expert {
-            165.0
-        } else {
-            130.0
-        }
-    } else if is_expert {
-        155.0
-    } else {
-        120.0
-    };
-    let intercept_r = if is_ar {
-        if is_expert {
-            220.0
-        } else {
-            175.0
-        }
-    } else if is_expert {
-        210.0
-    } else {
-        165.0
-    };
+    let threat_r = if is_ar { 165.0 } else { 155.0 };
+    let intercept_r = if is_ar { 220.0 } else { 210.0 };
     let mut best: Option<(i32, &'a ScannedFleet)> = None;
     let mut scan_def_colony = |cx: f32, cy: f32, radius: f32, score_bias: i32| {
         ctx.fleet_grid
@@ -1243,14 +1208,13 @@ struct AssignedTargetLoads {
 fn compute_assigned_target_loads_t4(
     self_fleet_id: FleetId,
     view: &PlayerView,
-    profile: &AiProfile,
     didx: &DesignIndex<'_>,
     enemy_worlds_len: usize,
     merged_away: &BTreeSet<FleetId>,
     orders: &EmpireOrders,
 ) -> AssignedTargetLoads {
     let mut loads = AssignedTargetLoads::default();
-    if profile.difficulty < AiDifficulty::Standard || enemy_worlds_len < 2 {
+    if enemy_worlds_len < 2 {
         return loads;
     }
     for other in &view.owned_fleets {
@@ -1305,17 +1269,14 @@ fn try_defensive_scramble_t4(
     orders: &mut EmpireOrders,
 ) -> bool {
     let emp = &view.empire;
-    if profile.difficulty < AiDifficulty::Standard
-        || !args.is_armed
+    if !args.is_armed
         || args.has_bombs
         || f.total_ships() == 0
         || (profile.archetype == AiArchetype::FrigateRushCheese && view.year <= 2450)
     {
         return false;
     }
-    let Some(threat_sf) =
-        find_colony_defender_target_t4(f, view, ctx, profile.difficulty == AiDifficulty::Expert)
-    else {
+    let Some(threat_sf) = find_colony_defender_target_t4(f, view, ctx) else {
         return false;
     };
     let threat_pwr = estimate_scanned_fleet_power(threat_sf, emp);
@@ -1374,11 +1335,10 @@ fn try_defensive_scramble_t4(
     }
     let desired_w = ai_t1::fleet_ideal_warp(f, emp);
     let mut effective_tactic = tactic;
-    let mut should_anchor_sb = (emp.race.prt == Prt::Ar
-        || (profile.difficulty >= AiDifficulty::Hard && view.year >= 2425))
+    let mut should_anchor_sb = (emp.race.prt == Prt::Ar || (view.year >= 2425))
         && def_own_pwr.saturating_add(already_pwr).saturating_mul(10)
             < threat_pwr.saturating_mul(8);
-    if emp.race.prt == Prt::Ar && profile.difficulty >= AiDifficulty::Hard {
+    if emp.race.prt == Prt::Ar {
         let mut my_mobile: Vec<(ShipDesign, u32, u32)> = Vec::new();
         let mut push_fleet = |fl: &Fleet| {
             for (&did, &cnt) in &fl.ships {
@@ -1520,11 +1480,7 @@ fn try_defensive_scramble_t4(
             },
             secondary: TargetPriority::Any,
             tactic: effective_tactic,
-            disengage_round: if profile.difficulty == AiDifficulty::Expert {
-                7
-            } else {
-                5
-            },
+            disengage_round: 7,
             allow_mine_sweep: true,
         },
     );
@@ -1554,18 +1510,10 @@ pub fn dispatch_combat_fleet_t4_with_index(
         hostile_mfs,
     } = *args;
     let tactic = choose_fleet_battle_tactic_for_view(f, view, didx);
-    let rush_alarm = profile.difficulty >= AiDifficulty::Standard
-        && ai_t1::early_rush_alarm_radius(
-            view,
-            if profile.difficulty == AiDifficulty::Expert {
-                180.0
-            } else {
-                160.0
-            },
-        );
+    let rush_alarm = ai_t1::early_rush_alarm_radius(view, 180.0);
     let min_def_ships = if rush_alarm && view.year < 2425 {
         1
-    } else if profile.difficulty >= AiDifficulty::Hard && view.year >= 2450 && !rush_alarm {
+    } else if view.year >= 2450 && !rush_alarm {
         6
     } else {
         2
@@ -1690,27 +1638,17 @@ pub fn dispatch_combat_fleet_t4_with_index(
     // capital SS battlefleets (>10 ships) must siege enemy starbase hubs to finish games.
     let stealth_raider = sim_core::visibility::fleet_cloak_pct(f, emp) >= 50.0
         && (f.total_ships() <= 10 || !is_armed);
-    let assigned = compute_assigned_target_loads_t4(
-        f.id,
-        view,
-        profile,
-        didx,
-        enemy_worlds.len(),
-        merged_away,
-        orders,
-    );
+    let assigned =
+        compute_assigned_target_loads_t4(f.id, view, didx, enemy_worlds.len(), merged_away, orders);
     let assigned_power_by_planet = assigned.power;
     let assigned_warships_by_planet = assigned.warships;
     let assigned_bombers_by_planet = assigned.bombers;
-    let packet_senders: BTreeSet<u32> = if profile.difficulty == AiDifficulty::Expert {
-        view.visible_packets
-            .iter()
-            .filter(|pk| is_hostile_empire(view, pk.owner))
-            .map(|pk| pk.owner)
-            .collect()
-    } else {
-        BTreeSet::new()
-    };
+    let packet_senders: BTreeSet<u32> = view
+        .visible_packets
+        .iter()
+        .filter(|pk| is_hostile_empire(view, pk.owner))
+        .map(|pk| pk.owner)
+        .collect();
     let cloak_pct = sim_core::visibility::fleet_cloak_pct(f, emp);
     let is_stealth_bomber = cloak_pct >= 75.0;
     let has_free_bomber = view.owned_fleets.iter().any(|of| {
@@ -1752,7 +1690,7 @@ pub fn dispatch_combat_fleet_t4_with_index(
         } else {
             0
         };
-        let raw_threat = estimate_enemy_planet_threat_for_tier(ew, ctx, profile.difficulty);
+        let raw_threat = estimate_enemy_planet_threat(ew, ctx);
         let threat = raw_threat as i32;
         let def_ew = ew
             .intel
@@ -1779,31 +1717,27 @@ pub fn dispatch_combat_fleet_t4_with_index(
                 && estimate_scanned_fleet_power(sf, emp) > 0
         });
         let siege_ready_sb = is_armed && has_sb && own_power >= raw_threat.saturating_mul(13) / 10;
-        let siege_ready_pkt = profile.difficulty == AiDifficulty::Expert
-            && !packet_senders.is_empty()
-            && has_sb
-            && own_power >= raw_threat.saturating_mul(12) / 10;
+        let siege_ready_pkt =
+            !packet_senders.is_empty() && has_sb && own_power >= raw_threat.saturating_mul(12) / 10;
         let sb_pen = if has_sb {
-            let base = if profile.archetype == AiArchetype::FrigateRushCheese
-                && is_armed
-                && !has_bombs
-            {
-                if f.total_ships() >= 16 {
-                    -300
+            let base =
+                if profile.archetype == AiArchetype::FrigateRushCheese && is_armed && !has_bombs {
+                    if f.total_ships() >= 16 {
+                        -300
+                    } else {
+                        1200 + if stealth_raider { 920 } else { 480 }
+                    }
+                } else if stealth_raider {
+                    920
+                } else if siege_ready_sb {
+                    if is_armed && !has_bombs {
+                        -150
+                    } else {
+                        220
+                    }
                 } else {
-                    1200 + if stealth_raider { 920 } else { 480 }
-                }
-            } else if stealth_raider {
-                920
-            } else if siege_ready_sb {
-                if is_armed && !has_bombs {
-                    -150
-                } else {
-                    220
-                }
-            } else {
-                480
-            };
+                    480
+                };
             if siege_ready_pkt {
                 let owner_match = ew
                     .intel
@@ -1839,18 +1773,18 @@ pub fn dispatch_combat_fleet_t4_with_index(
             } else {
                 raw_threat.saturating_mul(15) / 10 + 180
             };
-            let min_overkill_ships = if profile.archetype == AiArchetype::FrigateRushCheese && !has_sb
-            {
-                8
-            } else if emp.race.prt == Prt::Ar {
-                if has_sb {
-                    48
+            let min_overkill_ships =
+                if profile.archetype == AiArchetype::FrigateRushCheese && !has_sb {
+                    8
+                } else if emp.race.prt == Prt::Ar {
+                    if has_sb {
+                        48
+                    } else {
+                        32
+                    }
                 } else {
-                    32
-                }
-            } else {
-                24
-            };
+                    24
+                };
             if assigned_ships >= min_overkill_ships && assigned_pwr >= overkill_thresh {
                 1400
             } else {
@@ -1870,45 +1804,43 @@ pub fn dispatch_combat_fleet_t4_with_index(
         //   unsafe/SB targets (+3000) so one close guarded world never freezes all bombers at home.
         // - Pure warships already sitting over an undefended empty enemy world with no inbound
         //   bomber (or duplicate guard) move on when real hostile targets exist.
-        let bomber_safety_adj =
-            if !is_armed && has_bombs && profile.difficulty >= AiDifficulty::Standard {
-                let safe_here = !has_sb
-                    && space_ew <= 25
-                    && if is_stealth_bomber {
-                        ew_has_guard || !area_has_armed_enemy(ctx, ew.x, ew.y, 20.0)
-                    } else if emp.race.prt == Prt::Ar {
-                        ew_has_guard
-                            || !area_has_armed_enemy(ctx, ew.x, ew.y, 90.0)
-                            || (assigned_esc >= 6 && !area_has_armed_enemy(ctx, ew.x, ew.y, 45.0))
-                    } else {
-                        ew_has_guard
-                            || !area_has_armed_enemy(ctx, ew.x, ew.y, 95.0)
-                            || (assigned_esc >= 4 && !area_has_armed_enemy(ctx, ew.x, ew.y, 50.0))
-                    };
-                if !safe_here {
-                    3000
-                } else if ew_has_guard && assigned_bmb == 0 {
-                    -700
+        let bomber_safety_adj = if !is_armed && has_bombs {
+            let safe_here = !has_sb
+                && space_ew <= 25
+                && if is_stealth_bomber {
+                    ew_has_guard || !area_has_armed_enemy(ctx, ew.x, ew.y, 20.0)
+                } else if emp.race.prt == Prt::Ar {
+                    ew_has_guard
+                        || !area_has_armed_enemy(ctx, ew.x, ew.y, 90.0)
+                        || (assigned_esc >= 6 && !area_has_armed_enemy(ctx, ew.x, ew.y, 45.0))
                 } else {
-                    0
-                }
-            } else if is_armed && !has_bombs && !has_sb && space_ew <= 25 {
-                let at_ew = (f.x - ew.x).abs() < 0.5 && (f.y - ew.y).abs() < 0.5;
-                if ew_has_guard {
-                    2200
-                } else if at_ew
-                    && enemy_worlds.len() > 1
-                    && ((assigned_bmb == 0 && (!has_free_bomber || f.total_ships() >= 8))
-                        || (!area_has_armed_enemy(ctx, ew.x, ew.y, 95.0)
-                            && f.total_ships() >= 12))
-                {
-                    6000
-                } else {
-                    0
-                }
+                    ew_has_guard
+                        || !area_has_armed_enemy(ctx, ew.x, ew.y, 95.0)
+                        || (assigned_esc >= 4 && !area_has_armed_enemy(ctx, ew.x, ew.y, 50.0))
+                };
+            if !safe_here {
+                3000
+            } else if ew_has_guard && assigned_bmb == 0 {
+                -700
             } else {
                 0
-            };
+            }
+        } else if is_armed && !has_bombs && !has_sb && space_ew <= 25 {
+            let at_ew = (f.x - ew.x).abs() < 0.5 && (f.y - ew.y).abs() < 0.5;
+            if ew_has_guard {
+                2200
+            } else if at_ew
+                && enemy_worlds.len() > 1
+                && ((assigned_bmb == 0 && (!has_free_bomber || f.total_ships() >= 8))
+                    || (!area_has_armed_enemy(ctx, ew.x, ew.y, 95.0) && f.total_ships() >= 12))
+            {
+                6000
+            } else {
+                0
+            }
+        } else {
+            0
+        };
         // Prioritize high-population core worlds once undefended by a starbase (or when siege-ready)
         // so fleets cripple enemy production instead of playing whack-a-mole with 3k-pop outposts.
         let est_pop = ew.intel.as_ref().and_then(|i| i.estimated_pop).unwrap_or(0);
@@ -1941,7 +1873,7 @@ pub fn dispatch_combat_fleet_t4_with_index(
     let target = sticky_ew.unwrap_or(best_ew);
 
     let target_has_sb = target.intel.as_ref().is_some_and(|i| i.has_starbase);
-    let target_threat = estimate_enemy_planet_threat_for_tier(target, ctx, profile.difficulty);
+    let target_threat = estimate_enemy_planet_threat(target, ctx);
     let own_power = estimate_owned_fleet_power_with_index(f, didx);
     let at_friendly_hub = view
         .owned_planets
@@ -1954,7 +1886,7 @@ pub fn dispatch_combat_fleet_t4_with_index(
     let mut companion_warships: Vec<(FleetId, bool)> = Vec::new();
     let mut co_power = 0u32;
     let mut co_ships = 0u32;
-    if profile.difficulty >= AiDifficulty::Standard && is_armed && at_friendly_planet {
+    if is_armed && at_friendly_planet {
         let f_cell = ((f.x * 2.0).round() as i32, (f.y * 2.0).round() as i32);
         let needed_siege_power = target_threat.saturating_mul(15) / 10;
         for other in &view.owned_fleets {
@@ -2027,7 +1959,7 @@ pub fn dispatch_combat_fleet_t4_with_index(
             }
         }
     }
-    let is_ar_hard = emp.race.prt == Prt::Ar && profile.difficulty >= AiDifficulty::Hard;
+    let is_ar_hard = emp.race.prt == Prt::Ar;
     let is_ar_armed = is_ar_hard && is_armed;
     let mut tactic = if is_ar_armed {
         crate::ar_vcr::choose_ar_fleet_battle_tactic_for_target(
@@ -2042,7 +1974,7 @@ pub fn dispatch_combat_fleet_t4_with_index(
     };
     let stack_power = own_power.saturating_add(co_power);
     let stack_ships = f.total_ships().saturating_add(co_ships);
-    let eff_target_threat = if target_has_sb && profile.difficulty >= AiDifficulty::Hard {
+    let eff_target_threat = if target_has_sb {
         let allow_kite_sb_discount = if is_ar_armed {
             if tactic != BattleTactic::Kite {
                 false
@@ -2080,7 +2012,7 @@ pub fn dispatch_combat_fleet_t4_with_index(
     } else {
         target_threat
     };
-    let req_ratio = if target_has_sb && profile.difficulty >= AiDifficulty::Hard {
+    let req_ratio = if target_has_sb {
         profile.aggression_power_ratio.max(1.38)
     } else {
         profile.aggression_power_ratio
@@ -2098,7 +2030,7 @@ pub fn dispatch_combat_fleet_t4_with_index(
         })
         .map(|(_, &c)| c)
         .sum();
-    let mut min_strike_ships = if profile.difficulty >= AiDifficulty::Hard && is_armed {
+    let mut min_strike_ships = if is_armed {
         if ctx.year >= 2475 && total_own_warships >= 60 {
             profile
                 .min_warship_stack_size
@@ -2338,9 +2270,8 @@ pub fn dispatch_combat_fleet_t4_with_index(
         .get(&target.id)
         .copied()
         .unwrap_or(0);
-    let unescorted_bomber_ok =
-        if !is_armed && has_bombs && profile.difficulty >= AiDifficulty::Standard {
-            !target_has_sb
+    let unescorted_bomber_ok = if !is_armed && has_bombs {
+        !target_has_sb
                 && space_threat <= 25
                 && f.total_ships() >= 2
                 // With merged strike fleets, lone bombers wait at base for warships to join.
@@ -2361,9 +2292,9 @@ pub fn dispatch_combat_fleet_t4_with_index(
                         || (assigned_escorts >= 4
                             && !area_has_armed_enemy(ctx, target.x, target.y, 50.0))
                 }
-        } else {
-            profile.difficulty < AiDifficulty::Standard && has_bombs && f.total_ships() >= 2
-        };
+    } else {
+        false
+    };
 
     let at_enemy_orbit = enemy_worlds
         .iter()
@@ -2373,8 +2304,7 @@ pub fn dispatch_combat_fleet_t4_with_index(
         && ((target.x - f.x).abs() >= 0.5 || (target.y - f.y).abs() >= 0.5)
         && !area_has_armed_enemy(ctx, f.x, f.y, 1.0);
     // Rally & consolidate at frontier hub instead of feeding 1-ship/sub-threshold stacks into starbases (Standard+ & Cheeses).
-    if profile.difficulty >= AiDifficulty::Standard
-        && !ready_to_strike
+    if !ready_to_strike
         && !unescorted_bomber_ok
         && (!at_enemy_orbit
             || ar_rally_away_from_clear_orbit
@@ -2478,7 +2408,8 @@ pub fn dispatch_combat_fleet_t4_with_index(
                     for pr in &view.planet_reports {
                         if pr.id != hub.id
                             && pr.intel.as_ref().is_some_and(|i| {
-                                i.has_starbase && i.owner.is_some_and(|o| is_teammate_empire(view, o))
+                                i.has_starbase
+                                    && i.owner.is_some_and(|o| is_teammate_empire(view, o))
                             })
                         {
                             hop_cands.push((
@@ -2530,11 +2461,7 @@ pub fn dispatch_combat_fleet_t4_with_index(
                             primary: TargetPriority::ArmedShips,
                             secondary: TargetPriority::Any,
                             tactic,
-                            disengage_round: if profile.difficulty == AiDifficulty::Expert {
-                                6
-                            } else {
-                                4
-                            },
+                            disengage_round: 6,
                             allow_mine_sweep: true,
                         },
                     );
@@ -2549,11 +2476,7 @@ pub fn dispatch_combat_fleet_t4_with_index(
                         primary: TargetPriority::ArmedShips,
                         secondary: TargetPriority::Any,
                         tactic,
-                        disengage_round: if profile.difficulty == AiDifficulty::Expert {
-                            6
-                        } else {
-                            4
-                        },
+                        disengage_round: 6,
                         allow_mine_sweep: true,
                     },
                 );
@@ -2576,7 +2499,7 @@ pub fn dispatch_combat_fleet_t4_with_index(
     let mut co_launched: Vec<(FleetId, u8, bool)> = Vec::new();
     let mut co_warships: Vec<(FleetId, bool)> = Vec::new();
     let at_hub = at_friendly_hub;
-    if profile.difficulty >= AiDifficulty::Standard && at_friendly_planet && is_armed {
+    if at_friendly_planet && is_armed {
         for (cid, already_merged) in companion_warships {
             if let Some(other) = view.owned_fleets.iter().find(|fl| fl.id == cid) {
                 let ow = ai_t1::safe_fuel_warp_t1(
@@ -2665,11 +2588,7 @@ pub fn dispatch_combat_fleet_t4_with_index(
         },
         secondary: TargetPriority::Any,
         tactic,
-        disengage_round: if profile.difficulty == AiDifficulty::Expert {
-            6
-        } else {
-            4
-        },
+        disengage_round: 6,
         allow_mine_sweep: true,
     };
     orders.fleet_battle_plans.insert(f.id, bp);

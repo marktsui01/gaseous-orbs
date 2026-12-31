@@ -4,10 +4,11 @@
 mod raid;
 mod thief;
 
-use bot_kit::sim_core::state::{EmpireOrders, PlayerView, QueueItemKind, ShipDesign};
+use bot_kit::sim_ai::ai_common::without_designs;
+use bot_kit::sim_core::state::{EmpireOrders, PlayerView};
 use bot_kit::{rhythm, Turn};
 pub use raid::{Memory, Style};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 pub use thief::is_thief;
 
 pub fn plan(turn: &Turn, state: Option<&str>) -> (EmpireOrders, Option<String>) {
@@ -32,19 +33,4 @@ pub fn wanted_orders(turn: &Turn, memory: &mut Memory, style: Style) -> EmpireOr
 /// The view Expert plans from. It must not count, command or scrap the thieves.
 fn without_thieves(view: &PlayerView) -> PlayerView {
     without_designs(view, thief::is_thief)
-}
-
-/// The view with some designs hidden, along with the fleets and queue items that use them.
-pub fn without_designs(view: &PlayerView, hide: fn(&ShipDesign) -> bool) -> PlayerView {
-    let designs = view.empire.designs.iter().filter(|d| hide(d));
-    let hidden: BTreeSet<_> = designs.map(|d| d.id).collect();
-    let mut v = view.clone();
-    v.owned_fleets
-        .retain(|f| !f.ships.keys().any(|id| hidden.contains(id)));
-    v.empire.designs.retain(|d| !hidden.contains(&d.id));
-    for p in &mut v.owned_planets {
-        p.queue
-            .retain(|q| !matches!(q.kind, QueueItemKind::Ship(id) if hidden.contains(&id)));
-    }
-    v
 }

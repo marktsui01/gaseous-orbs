@@ -15,8 +15,8 @@ use sim_core::rules::{
     starbase_upgrade_cost_for_race, HullSpec,
 };
 use sim_core::state::{
-    AiDifficulty, BuildQueueItem, ComputedShipStats, Cost, DesignId, Empire, EmpireOrders, HullId,
-    Lrt, Minerals, Planet, PlanetId, PlanetReportView, PlayerView, Prt, QueueItemKind, ShipDesign,
+    BuildQueueItem, ComputedShipStats, Cost, DesignId, Empire, EmpireOrders, HullId, Lrt, Minerals,
+    Planet, PlanetId, PlanetReportView, PlayerView, Prt, QueueItemKind, ShipDesign,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -149,27 +149,17 @@ impl<'a> EmpirePlan<'a> {
                 .sum()
         };
         let is_design = |c: &CachedDesign<'_>, id: Option<DesignId>| id == Some(c.design.id);
-        let allow_rush_alarm = profile.difficulty >= AiDifficulty::Standard;
-        let rush_alarm = allow_rush_alarm
-            && early_rush_alarm_radius(
-                view,
-                if profile.difficulty == AiDifficulty::Expert {
-                    180.0
-                } else {
-                    160.0
-                },
-            );
-        let under_packet_threat = profile.difficulty == AiDifficulty::Expert
-            && (view
-                .visible_packets
-                .iter()
-                .any(|pk| is_hostile_empire(view, pk.owner))
-                || view.log_history.iter().rev().take(24).any(|e| {
-                    matches!(
-                        e.event,
-                        sim_core::state::TurnEvent::PacketStruckOwnPlanet { .. }
-                    )
-                }));
+        let rush_alarm = early_rush_alarm_radius(view, 180.0);
+        let under_packet_threat = view
+            .visible_packets
+            .iter()
+            .any(|pk| is_hostile_empire(view, pk.owner))
+            || view.log_history.iter().rev().take(24).any(|e| {
+                matches!(
+                    e.event,
+                    sim_core::state::TurnEvent::PacketStruckOwnPlanet { .. }
+                )
+            });
         let mut incoming_pkt_by_planet: BTreeMap<PlanetId, u8> = BTreeMap::new();
         for pk in &view.visible_packets {
             if is_hostile_empire(view, pk.owner) {
@@ -214,7 +204,7 @@ impl<'a> EmpirePlan<'a> {
             inv: count_fleet_inventory_with_index(view, didx),
             threats: crate::ai_t2::analyze_seen_threats_from_view(
                 view,
-                profile.enable_counter_design,
+                profile.counters_enemy_designs(),
             ),
             fortress_sb_id,
             light_sb_id,
@@ -316,12 +306,10 @@ fn outermost_planets(view: &PlayerView) -> BTreeSet<PlanetId> {
 }
 
 fn scout_cap(view: &PlayerView, profile: &AiProfile, unvisited_count: usize) -> u32 {
-    let max_scouts = if view.width >= 1800.0 && profile.difficulty >= AiDifficulty::Standard {
+    let max_scouts = if view.width >= 1800.0 {
         24
-    } else if view.width >= 1200.0 && profile.difficulty >= AiDifficulty::Standard {
-        12
     } else if view.width >= 1200.0 {
-        8
+        12
     } else {
         4
     };
@@ -358,14 +346,10 @@ fn freighter_cap(view: &PlayerView, profile: &AiProfile) -> u32 {
         return 0;
     }
     let cols_u32 = view.owned_planets.len() as u32;
-    let max_fr = if view.width >= 1800.0 && profile.difficulty >= AiDifficulty::Standard {
+    let max_fr = if view.width >= 1800.0 {
         cols_u32.clamp(36, 72)
     } else if view.width >= 1200.0 {
-        if profile.difficulty >= AiDifficulty::Standard {
-            cols_u32.clamp(30, 60)
-        } else {
-            22
-        }
+        cols_u32.clamp(30, 60)
     } else if view.empire.race.prt == Prt::Ar {
         if cols_u32 >= 22 {
             22
@@ -524,7 +508,6 @@ impl<'a> Yard<'a> {
     fn new(ctx: &EmpirePlan<'a>, p: &'a Planet, orders: &EmpireOrders) -> Self {
         let EmpirePlan {
             view,
-            profile,
             emp,
             ref incoming_pkt_by_planet,
             ..
@@ -550,11 +533,7 @@ impl<'a> Yard<'a> {
             is_ar_col,
             max_dock_mass: starbase.and_then(|sb| hull_spec(sb.hull).dock_capacity),
             frontier: ctx.is_frontier(p),
-            incoming_pkt_warp: if profile.difficulty == AiDifficulty::Expert {
-                incoming_pkt_by_planet.get(&p.id).copied().unwrap_or(0)
-            } else {
-                0
-            },
+            incoming_pkt_warp: incoming_pkt_by_planet.get(&p.id).copied().unwrap_or(0),
             cur_sb_driver: starbase
                 .map(|sd| compute_design_stats_for_race(sd, &emp.tech, &emp.race).driver_warp)
                 .unwrap_or(0),
@@ -612,7 +591,6 @@ fn plan_yard_queue(
     yard: &Yard,
     queued: &mut QueuedBuilds,
 ) -> Option<Vec<BuildQueueItem>> {
-    let profile = ctx.profile;
     let Yard {
         p,
         is_ar_col,
@@ -657,8 +635,7 @@ fn plan_yard_queue(
 
     // Only update queue if manual ships/buildings were added OR standing Auto* orders are not yet configured,
     // except mature (>=20f) colonies missing AutoDefense hardening (Standard+).
-    let need_passive_def = profile.difficulty >= AiDifficulty::Standard
-        && !is_ar_col
+    let need_passive_def = !is_ar_col
         && ((p.factories >= 16 && p.defenses < 18) || (incoming_pkt_warp > 0 && p.defenses < 22))
         && !p
             .queue
@@ -703,14 +680,13 @@ struct ArHeadFix {
 
 fn ar_warship_head_fix(ctx: &EmpirePlan, yard: &Yard) -> ArHeadFix {
     let EmpirePlan {
-        profile,
         didx,
         warship_design_id,
         ar_secondary_beam_id,
         ..
     } = *ctx;
     let Yard { p, is_ar_col, .. } = *yard;
-    if !is_ar_col || profile.difficulty < AiDifficulty::Standard {
+    if !is_ar_col {
         return ArHeadFix::default();
     }
     let Some(it) = p.queue.first() else {
@@ -765,10 +741,9 @@ fn ar_warship_head_fix(ctx: &EmpirePlan, yard: &Yard) -> ArHeadFix {
 
 /// True when an AR yard's manual order has made no progress and cannot make any.
 fn ar_manual_queue_stalled(ctx: &EmpirePlan, yard: &Yard, head: &ArHeadFix) -> bool {
-    let EmpirePlan { profile, emp, .. } = *ctx;
+    let EmpirePlan { emp, .. } = *ctx;
     let Yard { p, is_ar_col, .. } = *yard;
     is_ar_col
-        && profile.difficulty >= AiDifficulty::Standard
         && (head.replan
             || p.queue.first().is_some_and(|it| {
                 if it.partial_paid.resources > 0 {
@@ -805,7 +780,7 @@ fn ar_manual_queue_stalled(ctx: &EmpirePlan, yard: &Yard, head: &ArHeadFix) -> b
 
 /// True when a packet is inbound faster than this starbase can catch and nothing queued fixes it.
 fn needs_urgent_packet_catcher(ctx: &EmpirePlan, yard: &Yard) -> bool {
-    let EmpirePlan { profile, emp, .. } = *ctx;
+    let EmpirePlan { emp, .. } = *ctx;
     let Yard {
         p,
         is_ar_col,
@@ -818,8 +793,7 @@ fn needs_urgent_packet_catcher(ctx: &EmpirePlan, yard: &Yard) -> bool {
             compute_design_stats_for_race(sd, &emp.tech, &emp.race).driver_warp > cur_sb_driver
         })
     };
-    profile.difficulty == AiDifficulty::Expert
-        && incoming_pkt_warp > cur_sb_driver
+    incoming_pkt_warp > cur_sb_driver
         && !is_ar_col
         && p.queue.first().is_some_and(|it| {
             !(it.partial_paid.resources > 0 && matches!(it.kind, QueueItemKind::Starbase(_)))
@@ -870,9 +844,7 @@ fn repair_manual_queue(
 
 /// True when the ship or starbase being built waits on minerals this yard could make itself.
 fn head_needs_alchemy(ctx: &EmpirePlan, yard: &Yard) -> bool {
-    let EmpirePlan {
-        profile, emp, didx, ..
-    } = *ctx;
+    let EmpirePlan { emp, didx, .. } = *ctx;
     let Yard {
         p,
         is_ar_col,
@@ -884,8 +856,7 @@ fn head_needs_alchemy(ctx: &EmpirePlan, yard: &Yard) -> bool {
     // AR shipyards ONLY when a ship/SB is literally at 0 surface minerals (avoiding 100-res Alchemy
     // draining AR's Research spill). Lower HE factory threshold (45) so 500k-cap HE yards unblock.
     let fac_min = if emp.race.prt == Prt::He { 45 } else { 80 };
-    profile.difficulty >= AiDifficulty::Standard
-        && p.starbase.is_some()
+    p.starbase.is_some()
         && if is_ar_col {
             avail_prod_res >= alch_cost.saturating_mul(3)
         } else {
@@ -949,12 +920,7 @@ fn ar_wants_alchemy(ctx: &EmpirePlan, yard: &Yard) -> bool {
 
 /// Alchemy and planetary scanners worth building ahead of starbases and ships.
 fn utility_builds(ctx: &EmpirePlan, yard: &Yard) -> Vec<BuildQueueItem> {
-    let EmpirePlan {
-        profile,
-        emp,
-        ref inv,
-        ..
-    } = *ctx;
+    let EmpirePlan { emp, ref inv, .. } = *ctx;
     let Yard {
         p,
         is_ar_col,
@@ -965,8 +931,7 @@ fn utility_builds(ctx: &EmpirePlan, yard: &Yard) -> Vec<BuildQueueItem> {
     let mut manual: Vec<BuildQueueItem> = Vec::new();
     if !is_ar_col {
         if (emp.race.has_lrt(Lrt::Ma) && p.surface.germanium < 12 && p.factories >= 6)
-            || (profile.difficulty >= AiDifficulty::Standard
-                && p.starbase.is_some()
+            || (p.starbase.is_some()
                 && p.factories >= 120
                 && p.surface.germanium < 25
                 && avail_prod_res >= alch_cost.saturating_mul(2))
@@ -989,7 +954,6 @@ fn utility_builds(ctx: &EmpirePlan, yard: &Yard) -> Vec<BuildQueueItem> {
 fn choose_new_starbase(ctx: &EmpirePlan, yard: &Yard, queued: &QueuedBuilds) -> Option<DesignId> {
     let EmpirePlan {
         view,
-        profile,
         emp,
         light_sb_id,
         catcher_sb_id,
@@ -1006,7 +970,7 @@ fn choose_new_starbase(ctx: &EmpirePlan, yard: &Yard, queued: &QueuedBuilds) -> 
     if is_ar_col {
         return light_sb_id;
     }
-    if packet_threatens(ctx, yard) {
+    if packet_threatens(yard) {
         if let Some(cid) = catcher_sb_id.or(light_sb_id) {
             return ctx
                 .design(cid)
@@ -1017,26 +981,19 @@ fn choose_new_starbase(ctx: &EmpirePlan, yard: &Yard, queued: &QueuedBuilds) -> 
     if p.factories < 10 && p.population < 45_000 {
         return None;
     }
-    if profile.difficulty < AiDifficulty::Standard {
-        return light_sb_id;
-    }
+
     let design = light_sb_id.and_then(|sbid| ctx.design(sbid))?;
     let c = starbase_upgrade_cost_for_race(None, design, &emp.tech, &emp.race);
-    let ge_save_up = profile.difficulty == AiDifficulty::Expert
-        && p.factories >= 24
+    let ge_save_up = p.factories >= 24
         && p.surface.ironium >= c.minerals.ironium
         && p.surface.boranium >= c.minerals.boranium
         && p.surface.germanium >= c.minerals.germanium / 2
         && c.resources <= p_res_est.saturating_mul(6).max(200);
     let minerals_ready = ge_save_up || yard.has_minerals(&c.minerals);
-    let fac_thresh = if profile.difficulty == AiDifficulty::Expert {
-        if emp.race.prt == Prt::He && owned_sb_count >= 8 {
-            96
-        } else {
-            18
-        }
+    let fac_thresh = if emp.race.prt == Prt::He && owned_sb_count >= 8 {
+        96
     } else {
-        22
+        18
     };
     let eco_ready = p.is_homeworld
         || owned_sb_count == 0
@@ -1079,10 +1036,8 @@ fn yard_mines_starved(ctx: &EmpirePlan, yard: &Yard) -> bool {
             || (emp.race.prt == Prt::Wm && p.mines < 15 && p.surface.germanium < 35))
 }
 
-fn packet_threatens(ctx: &EmpirePlan, yard: &Yard) -> bool {
-    ctx.profile.difficulty == AiDifficulty::Expert
-        && yard.incoming_pkt_warp > yard.cur_sb_driver
-        && !yard.is_ar_col
+fn packet_threatens(yard: &Yard) -> bool {
+    yard.incoming_pkt_warp > yard.cur_sb_driver && !yard.is_ar_col
 }
 
 /// The current starbase and what it can do.
@@ -1108,7 +1063,7 @@ fn choose_starbase_upgrade(
     } = *ctx;
     let Yard { p, is_ar_col, .. } = *yard;
     let current = p.starbase.and_then(|cid| ctx.design(cid));
-    if packet_threatens(ctx, yard) {
+    if packet_threatens(yard) {
         if let Some(pkt_sb_id) = light_sb_id {
             let ready = ctx
                 .design(pkt_sb_id)
@@ -1320,11 +1275,7 @@ fn upgrade_worthwhile(ctx: &EmpirePlan, yard: &Yard, base: &CurrentBase, bd: &Sh
     let urgent_dock = !catcher_fort_hold
         && (cur_hs.dock_capacity == Some(0)
             || (cur_hs.dock_capacity.is_some() && best_hs.dock_capacity.is_none()));
-    let hub_fac_min = if profile.difficulty == AiDifficulty::Expert {
-        28
-    } else {
-        35
-    };
+    let hub_fac_min = 28;
     let ar_hab_pct = profile.tuning.ar_habitat_up_pct.unwrap_or(30).clamp(15, 90);
     let ar_pop_upgrade = is_ar_col
         && best_hs.req_construction > cur_hs.req_construction
@@ -1414,7 +1365,6 @@ fn arm_ar_fort<'a>(
     base: &CurrentBase,
 ) -> Option<&'a ShipDesign> {
     let EmpirePlan {
-        profile,
         emp,
         armed_dock_id,
         rush_alarm,
@@ -1425,7 +1375,6 @@ fn arm_ar_fort<'a>(
         cur_d, ref cur_st, ..
     } = *base;
     if !(is_ar_col
-        && profile.difficulty >= AiDifficulty::Hard
         && (rush_alarm || !crate::ai_t2::hull_unlocked(emp, HullId::OrbitalStarbase))
         && cur_d.hull == HullId::OrbitalFort
         && !cur_st.is_armed())
@@ -1446,7 +1395,6 @@ fn refit_ar_packet_spoke<'a>(
 ) -> Option<&'a ShipDesign> {
     let EmpirePlan {
         view,
-        profile,
         emp,
         didx,
         ref inv,
@@ -1467,7 +1415,6 @@ fn refit_ar_packet_spoke<'a>(
                     .is_some_and(|c| c.stats.driver_warp > 0)
         });
     if !(is_ar_col
-        && profile.difficulty >= AiDifficulty::Hard
         && inv.raw_miners >= 1
         && ar_has_catcher_hub
         && cur_d.hull == HullId::OrbitalFort
@@ -1729,7 +1676,6 @@ fn ar_goals(ctx: &EmpirePlan, yard: &Yard, designs: &YardDesigns) -> ArGoals {
 fn next_economy_ship(ctx: &EmpirePlan, yard: &Yard, queued: &QueuedBuilds) -> Option<ShipOrder> {
     let EmpirePlan {
         view,
-        profile,
         emp,
         ref inv,
         warship_design_id,
@@ -1754,7 +1700,7 @@ fn next_economy_ship(ctx: &EmpirePlan, yard: &Yard, queued: &QueuedBuilds) -> Op
         fac_ready,
         ..
     } = *yard;
-    if profile.difficulty >= AiDifficulty::Standard && !is_ar_col && yard_mines_starved(ctx, yard) {
+    if !is_ar_col && yard_mines_starved(ctx, yard) {
         // Order nothing, so zero-mineral AutoMine breaks mineral starvation first.
         return None;
     }
@@ -1793,18 +1739,14 @@ fn next_economy_ship(ctx: &EmpirePlan, yard: &Yard, queued: &QueuedBuilds) -> Op
         (ar_unlim_sbs_est * 2 + 4)
             .min(colonizer_cap)
             .min(if view.year >= 2450 { 8 } else { 12 })
-    } else if profile.difficulty >= AiDifficulty::Standard {
-        (owned_sb_count as u32 * 3 + 2).min(colonizer_cap)
     } else {
-        colonizer_cap
+        (owned_sb_count as u32 * 3 + 2).min(colonizer_cap)
     };
-    let need_first_fr = profile.difficulty >= AiDifficulty::Standard
-        && view.owned_planets.len() >= 2
+    let need_first_fr = view.owned_planets.len() >= 2
         && inv.freighters + queued.freighters == 0
         && planet_freighter_id.is_some_and(fits_dock)
         && (fac_ready || (is_ar_col && (inv.raw_miners >= 1 || planet_miner_id.is_none())));
-    let need_garrison = profile.difficulty >= AiDifficulty::Standard
-        && inv.warships + queued.warships < 3
+    let need_garrison = inv.warships + queued.warships < 3
         && (view.year >= 2414 || rush_alarm || owned_sb_count >= 2)
         && ((is_ar_col && p.population >= 50_000) || (!is_ar_col && p.factories >= 16))
         && warship_design_id.is_some_and(fits_dock)
@@ -1879,12 +1821,7 @@ fn next_economy_ship(ctx: &EmpirePlan, yard: &Yard, queued: &QueuedBuilds) -> Op
     {
         buildable(ShipRole::Freighter, planet_freighter_id, 1)
     } else if view.width >= 1200.0
-        && tankers_owned + queued.tankers
-            < if profile.difficulty >= AiDifficulty::Standard && view.width >= 1800.0 {
-                4
-            } else {
-                2
-            }
+        && tankers_owned + queued.tankers < if view.width >= 1800.0 { 4 } else { 2 }
         && (fac_ready || (is_ar_col && ar_yard_ready && inv.raw_miners >= 1))
     {
         buildable(ShipRole::Tanker, tanker_design_id, 1)
@@ -2068,17 +2005,9 @@ fn bomber_cap(ctx: &EmpirePlan, yard: &Yard) -> u32 {
     } else {
         20
     };
-    let base_b = if profile.difficulty >= AiDifficulty::Hard {
-        (inv.warships / 3)
-            .max((view.owned_planets.len() as u32 / 3).min(inv.warships / 2))
-            .clamp(4, max_b)
-    } else if profile.difficulty == AiDifficulty::Standard {
-        (inv.warships / 4)
-            .min((view.owned_planets.len() as u32 / 2).max(4))
-            .clamp(3, 12)
-    } else {
-        3
-    };
+    let base_b = (inv.warships / 3)
+        .max((view.owned_planets.len() as u32 / 3).min(inv.warships / 2))
+        .clamp(4, max_b);
     let default_b_scale = if is_ar_col { 85 } else { 100 };
     let b_scale = profile
         .tuning
@@ -2138,7 +2067,6 @@ fn choose_bomber(ctx: &EmpirePlan, yard: &Yard) -> Option<DesignId> {
 fn next_support_ship(ctx: &EmpirePlan, yard: &Yard, queued: &QueuedBuilds) -> Option<ShipOrder> {
     let EmpirePlan {
         view,
-        profile,
         emp,
         didx,
         ref inv,
@@ -2160,7 +2088,7 @@ fn next_support_ship(ctx: &EmpirePlan, yard: &Yard, queued: &QueuedBuilds) -> Op
         && support_dd_id.is_some_and(|sid| {
             fits_dock(sid) && didx.get(sid).is_some_and(|c| c.stats.tachyon_detectors > 0)
         });
-    if profile.difficulty < AiDifficulty::Hard || queued.support > 0 || inv.warships < 4 {
+    if queued.support > 0 || inv.warships < 4 {
         return None;
     }
     if support_owned >= support_cap
@@ -2188,7 +2116,6 @@ fn next_support_ship(ctx: &EmpirePlan, yard: &Yard, queued: &QueuedBuilds) -> Op
 /// The oldest hull (by construction level) this yard should still build warships on.
 fn modern_hull_floor(ctx: &EmpirePlan, yard: &Yard, best_war_req: u8) -> u8 {
     let EmpirePlan {
-        profile,
         emp,
         didx,
         ref inv,
@@ -2210,7 +2137,6 @@ fn modern_hull_floor(ctx: &EmpirePlan, yard: &Yard, best_war_req: u8) -> u8 {
     let fits_cap_hull = best_war_req >= 13
         && inv.warships >= 10
         && warship_design_id.is_some_and(fits_dock)
-        && profile.difficulty >= AiDifficulty::Hard
         && unlim_sbs >= 2
         && didx.iter().any(|c| {
             c.is_main_warship
@@ -2221,7 +2147,6 @@ fn modern_hull_floor(ctx: &EmpirePlan, yard: &Yard, best_war_req: u8) -> u8 {
     let want_battleship_floor = best_war_req >= 13
         && inv.warships >= 12
         && warship_design_id.is_some_and(fits_dock)
-        && profile.difficulty >= AiDifficulty::Hard
         && unlim_sbs >= 2
         && (!rush_alarm || (is_ar_col && emp.tech.weapons >= 16))
         && p_res >= if is_ar_col { 100 } else { 150 }
@@ -2237,8 +2162,7 @@ fn modern_hull_floor(ctx: &EmpirePlan, yard: &Yard, best_war_req: u8) -> u8 {
     } else if best_war_req >= 9
         && inv.warships >= 6
         && warship_design_id.is_some_and(fits_dock)
-        && ((is_ar_col && ar_unlim_sbs >= 2)
-            || (profile.difficulty >= AiDifficulty::Hard && unlim_sbs >= 2))
+        && ((is_ar_col && ar_unlim_sbs >= 2) || (unlim_sbs >= 2))
     {
         9u8
     } else {
@@ -2321,7 +2245,7 @@ fn choose_warship(ctx: &EmpirePlan, yard: &Yard) -> Option<DesignId> {
 }
 
 fn warship_batch(ctx: &EmpirePlan, yard: &Yard, wid: DesignId) -> u32 {
-    let EmpirePlan { profile, didx, .. } = *ctx;
+    let EmpirePlan { didx, .. } = *ctx;
     let Yard {
         p,
         is_ar_col,
@@ -2332,17 +2256,11 @@ fn warship_batch(ctx: &EmpirePlan, yard: &Yard, wid: DesignId) -> u32 {
     let wid_fits_full = didx
         .get(wid)
         .is_some_and(|c| fits_budget(yard, &c.stats.cost));
-    let mut batch = if profile.difficulty == AiDifficulty::Expert {
-        if is_ar_col && p_res >= 800 {
-            5
-        } else if p.factories >= 48 || p_res >= 400 {
-            4
-        } else if p.factories >= 26 || (is_ar_col && p.population >= 150_000) {
-            3
-        } else {
-            2
-        }
-    } else if p.factories >= 32 {
+    let mut batch = if is_ar_col && p_res >= 800 {
+        5
+    } else if p.factories >= 48 || p_res >= 400 {
+        4
+    } else if p.factories >= 26 || (is_ar_col && p.population >= 150_000) {
         3
     } else {
         2
@@ -2356,20 +2274,13 @@ fn warship_batch(ctx: &EmpirePlan, yard: &Yard, wid: DesignId) -> u32 {
 /// Auto-build orders that keep factories, mines, terraforming and defenses growing.
 fn push_standing_orders(ctx: &EmpirePlan, yard: &Yard, q: &mut Vec<BuildQueueItem>) {
     let EmpirePlan {
-        profile,
-        emp,
-        report_by_id,
-        ..
+        emp, report_by_id, ..
     } = *ctx;
     let Yard { p, mine_cap, .. } = *yard;
-    let germ_min = if profile.difficulty >= AiDifficulty::Standard {
-        if emp.race.prt == Prt::Wm || p.mines < mine_cap.min(20) {
-            36
-        } else {
-            26
-        }
+    let germ_min = if emp.race.prt == Prt::Wm || p.mines < mine_cap.min(20) {
+        36
     } else {
-        16
+        26
     };
     let germ_tight = p.surface.germanium < germ_min && p.mines < mine_cap;
     if germ_tight {
@@ -2388,18 +2299,8 @@ fn push_standing_orders(ctx: &EmpirePlan, yard: &Yard, q: &mut Vec<BuildQueueIte
             }
         }
     }
-    let def_target = if emp.race.prt == Prt::Is {
-        40
-    } else if profile.difficulty >= AiDifficulty::Standard {
-        22
-    } else {
-        20
-    };
-    let def_batch = if profile.difficulty >= AiDifficulty::Standard {
-        6
-    } else {
-        4
-    };
+    let def_target = if emp.race.prt == Prt::Is { 40 } else { 22 };
+    let def_batch = 6;
     if p.defenses < def_target && p.factories >= 12 {
         q.push(BuildQueueItem::new(QueueItemKind::AutoDefense, def_batch));
     }

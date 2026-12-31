@@ -57,6 +57,21 @@ Another 48 pairs, for Heist:
 - **Bigger mineral raids work.** Six convoys that also count what the enemy loses gained 9 ± 3, 5 ± 3 and
   7 ± 4 on three sets of 48 pairs. Ten convoys, a stronger bonus, larger stocks at home or rushing the
   Robber Baron did not help further.
+- **Corsairs rob freighters in flight.** There is one for each enemy freighter under way, from 12 to 36. A
+  fixed 24 did as well against Expert and Verdant. Against Gatecrasher and Magpie, which fly fewer
+  freighters, it added little and took shipyard time from raiders and convoys.
+- **Enemies that haul more get robbed more.** Expert with our own Haul on top had twice the cargo in flight.
+  Twelve corsairs robbed it no more often than plain Expert, a crew that grows 84 times a game against 50.
+  Haul also made Expert stronger: 75% ± 9 against plain Expert at the same pace, over 8 pairs.
+- **Limits of corsairs.** Keeping them away from minefields or starbases saved few and gained
+  nothing. Riding along with an empty freighter stole about as much as hit-and-run, and suits the bot better.
+- **Ride at warp 6.** Our race has Cheap Engines, which fail one year in ten above that. It was the main
+  reason freighters slipped away.
+- **`heading_dx` and `heading_dy` are last year's whole move,** not a direction. Do not multiply them by speed.
+- **Spies come after convoys.** Eight cloaked Frigates sit in empty space, where they see further than they
+  are seen. Built before the first convoys they cost up to half the convoy thefts, and points too. Built
+  after 12 convoy ships are out (or from year 150) they did no harm we could measure. The earliest spy a
+  tech allows would be noticed before it saw anything, so the bot waits for a better one.
 - **Haul settings:** leaving only 40 kT behind (200 at a base) beat keeping more. More barges, or feeding 3
   or 8 yards instead of 5, did not help. Avoiding a guarded world for 8 years did as well as 25.
 
@@ -147,17 +162,22 @@ WASM sandbox.
 | **Heist** | A cloaked Rogue with a Robber Baron, leading Large Freighters that rob rich, unguarded worlds. |
 | **Veil** | Sends attacks by way of a dark spot one jump from the target. |
 | **Caution** | Warcaster's battle forecast, now in `bot_kit`. Calls off attacks the main fleet should lose. |
+| **Corsair** | Cloaked Rogues with a Pick Pocket scanner that rob enemy freighters in flight. |
+| **Spies** | Cloaked Frigates with penetrating scanners that watch enemy worlds from the dark. |
 | Eyes (dropped) | Early scouts that find enemy colonies and keep watching them. |
 | Ambush (dropped) | Sends the main fleet from out of sight, only into fights it wins. |
 
 **Code layout**
 
-- `bots/wraith/src/`: `lib.rs` (`plan`), `haul.rs`, `heist.rs`, `shroud.rs`, `veil.rs`, `freight.rs`.
+- `bots/wraith/src/`: `lib.rs` (`plan`), `heist.rs`, `corsair.rs`, `spies.rs`, `shroud.rs`,
+  `veil.rs`, `freight.rs`.
 - Magpie's `raid` and `thief` become public and take a `Style`. Magpie's own style must keep today's
   behaviour exactly, so there is one copy of the raiding code.
 - `bot_kit::forecast` and `bot_kit::caution` came from Warcaster, which still uses them.
 
 **Haul**
+
+Haul now lives in `crates/sim_ai/src/barges.rs`, and the house Expert uses it too.
 
 - Send minerals to the five worlds with the most factories. Take them from the others, leaving each enough
   for its own queue. Load the mineral the target lacks; skip Boranium unless it is short.
@@ -215,8 +235,7 @@ Do them in order, one commit each. Compare every step with the previous one on t
 8. **Finish.** Run `check.sh`, the held-out seeds and a full league. Update `RESULTS.md` and `README.md`.
 
 **Try later, if time allows:** a gun Rogue with four sweepers and four minelayers, an old favourite of `Ss`
-players. It clears enemy fields and leaves its own behind enemy lines. Pick Pocket Rogues that rob
-freighters in deep space are another.
+players. It clears enemy fields and leaves its own behind enemy lines.
 
 ## Measuring
 
@@ -235,7 +254,7 @@ Wraith is accepted when, on held-out seeds:
 | No worse elsewhere | Platinum score not below Magpie's by more than the error | Yes: 96 to 84 |
 | Not one-sided | Wins at least 25% against every other bot | Yes: 69 or more |
 | Human pace | Stays within the `rhythm` allowance | Yes |
-| Safe | No faults, and peak fuel under 50% | Yes: 17% |
+| Safe | No faults, and peak fuel under 50% | Yes: 30% |
 
 ## Risks
 

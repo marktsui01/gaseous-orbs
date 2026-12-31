@@ -3,9 +3,9 @@
 use sim_core::rules::{compute_design_stats_for_race, hull_spec, same_team_map, HullSpec};
 use sim_core::state::{
     ComponentId, ComputedShipStats, DesignId, Empire, EmpireId, Fleet, HullId, PlanetId,
-    PlanetReportView, PlayerView, ShipDesign,
+    PlanetReportView, PlayerView, QueueItemKind, ShipDesign,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Canonical single-source-of-truth role for a ship or starbase blueprint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -350,6 +350,21 @@ pub fn at_same_pos(ax: f32, ay: f32, bx: f32, by: f32) -> bool {
 #[inline]
 pub fn dist_sq_i32(ax: f32, ay: f32, bx: f32, by: f32) -> i32 {
     ((ax - bx).powi(2) + (ay - by).powi(2)) as i32
+}
+
+/// The view with some designs hidden, along with the fleets and queue items that use them.
+pub fn without_designs(view: &PlayerView, hide: fn(&ShipDesign) -> bool) -> PlayerView {
+    let designs = view.empire.designs.iter().filter(|d| hide(d));
+    let hidden: BTreeSet<_> = designs.map(|d| d.id).collect();
+    let mut v = view.clone();
+    v.owned_fleets
+        .retain(|f| !f.ships.keys().any(|id| hidden.contains(id)));
+    v.empire.designs.retain(|d| !hidden.contains(&d.id));
+    for p in &mut v.owned_planets {
+        p.queue
+            .retain(|q| !matches!(q.kind, QueueItemKind::Ship(id) if hidden.contains(&id)));
+    }
+    v
 }
 
 /// Returns true if `other` belongs to the viewing empire's team (including self).
