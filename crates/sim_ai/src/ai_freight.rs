@@ -7,7 +7,7 @@ use crate::ai_t1::{
 };
 use sim_core::rules::{compute_design_stats_for_race, starbase_upgrade_cost_for_race};
 use sim_core::state::{
-    AiDifficulty, CargoAction, Empire, EmpireOrders, Fleet, FleetOp, Minefield, Planet, PlanetId,
+    CargoAction, Empire, EmpireOrders, Fleet, FleetOp, Minefield, Planet, PlanetId,
     PlanetReportView, PlayerView, Prt, QueueItemKind, TransportOrder, Waypoint, WaypointTask,
 };
 use sim_core::turn::{
@@ -52,7 +52,6 @@ struct Hauler<'a> {
     report_by_id: &'a BTreeMap<PlanetId, &'a PlanetReportView>,
     hostile_mfs: &'a [&'a Minefield],
     is_ar: bool,
-    is_expert: bool,
     freighter_warp: u8,
     cap_kt: u32,
     used_kt: u32,
@@ -177,16 +176,11 @@ impl<'a> Hauler<'a> {
             report_by_id,
             hostile_mfs,
             is_ar,
-            is_expert: profile.difficulty == AiDifficulty::Expert,
             freighter_warp,
             cap_kt: fleet_cargo_capacity(f, emp),
             used_kt: fleet_used_cargo(f),
             starved_fe_lim,
-            claims: if profile.difficulty >= AiDifficulty::Standard {
-                FreightClaims::collect(f, view, orders)
-            } else {
-                FreightClaims::default()
-            },
+            claims: FreightClaims::collect(f, view, orders),
         }
     }
 
@@ -207,11 +201,7 @@ impl<'a> Hauler<'a> {
 
     /// Travel distance as a scoring penalty; only Expert weighs it.
     fn detour_penalty(&self, p: &Planet) -> i32 {
-        if self.is_expert {
-            ((p.x - self.f.x).hypot(p.y - self.f.y) / 4.0) as i32
-        } else {
-            0
-        }
+        ((p.x - self.f.x).hypot(p.y - self.f.y) / 4.0) as i32
     }
 
     /// The fastest warp the freighter's fuel allows, loaded as in `f`.
@@ -255,13 +245,11 @@ impl<'a> Hauler<'a> {
         let Hauler {
             f,
             view,
-            profile,
             emp,
             hostile_mfs,
             ..
         } = *self;
-        let stranded = profile.difficulty >= AiDifficulty::Standard
-            && !fleet_has_ramscoop(f, emp)
+        let stranded = !fleet_has_ramscoop(f, emp)
             && f.fuel * 6 < fleet_fuel_capacity(f, emp)
             && !view
                 .owned_planets
@@ -286,7 +274,6 @@ impl<'a> Hauler<'a> {
         let Hauler {
             f,
             view,
-            profile,
             emp,
             is_ar,
             ..
@@ -316,8 +303,7 @@ impl<'a> Hauler<'a> {
             } else {
                 0
             };
-        profile.difficulty >= AiDifficulty::Standard
-            && f.cargo_colonists == 0
+        f.cargo_colonists == 0
             && stranded_spoke_count > 0
             && if is_ar {
                 (starved_sb_count >= 3 && view.year >= 2435)
@@ -376,7 +362,7 @@ impl<'a> Hauler<'a> {
         else {
             return false;
         };
-        if profile.difficulty >= AiDifficulty::Standard && fleet_has_radiating(f, emp) {
+        if fleet_has_radiating(f, emp) {
             return false;
         }
         let at_donor = (donor.x - f.x).abs() < 0.5 && (donor.y - f.y).abs() < 0.5;
@@ -476,7 +462,6 @@ impl<'a> Hauler<'a> {
     ) -> Option<ColonistNeed<'a>> {
         let Hauler {
             f,
-            profile,
             report_by_id,
             is_ar,
             ref claims,
@@ -485,7 +470,7 @@ impl<'a> Hauler<'a> {
         let iter = breeders
             .iter()
             .filter(|b| allow_claimed || !claims.claimed_breeder_dsts.contains(&b.0.id));
-        if profile.difficulty == AiDifficulty::Expert {
+        {
             iter.max_by_key(|b| {
                 let hab = report_by_id
                     .get(&b.0.id)
@@ -509,9 +494,6 @@ impl<'a> Hauler<'a> {
                 }
             })
             .copied()
-        } else {
-            iter.min_by_key(|b| ((b.0.x - f.x).powi(2) + (b.0.y - f.y).powi(2)) as i32)
-                .copied()
         }
     }
 
@@ -571,16 +553,8 @@ impl<'a> Hauler<'a> {
 
     /// Hauls minerals from well-stocked spokes to a shipyard that is short of them.
     fn balance_minerals(&self, orders: &mut EmpireOrders) -> bool {
-        let Hauler {
-            f,
-            profile,
-            used_kt,
-            ..
-        } = *self;
-        if profile.difficulty < AiDifficulty::Standard
-            || f.waypoints.len() >= 2
-            || f.cargo_colonists != 0
-        {
+        let Hauler { f, used_kt, .. } = *self;
+        if f.waypoints.len() >= 2 || f.cargo_colonists != 0 {
             return false;
         }
         let Some(dst_sb) = self.neediest_hub() else {
@@ -693,7 +667,6 @@ impl<'a> Hauler<'a> {
             f,
             view,
             is_ar,
-            is_expert,
             ref claims,
             ..
         } = *self;
@@ -708,7 +681,7 @@ impl<'a> Hauler<'a> {
                     && p.surface.germanium < 160
                     && claims.inbound(p.id) < 2
             });
-        if !is_expert || (unbased_ge_needy && f.id.is_multiple_of(3)) {
+        if unbased_ge_needy && f.id.is_multiple_of(3) {
             return None;
         }
         view.owned_planets
@@ -736,7 +709,6 @@ impl<'a> Hauler<'a> {
         let Hauler {
             f,
             view,
-            profile,
             is_ar,
             cap_kt,
             ref claims,
@@ -749,18 +721,14 @@ impl<'a> Hauler<'a> {
             .owned_planets
             .iter()
             .filter(|p| {
-                p.surface.germanium >= 500
-                    && (profile.difficulty < AiDifficulty::Standard
-                        || !claims.claimed_freight_srcs.contains(&p.id))
+                p.surface.germanium >= 500 && (!claims.claimed_freight_srcs.contains(&p.id))
             })
             .max_by_key(|p| p.surface.germanium)
             .or_else(|| {
                 view.owned_planets
                     .iter()
                     .filter(|p| {
-                        p.surface.germanium >= 75
-                            && (profile.difficulty < AiDifficulty::Standard
-                                || !claims.claimed_freight_srcs.contains(&p.id))
+                        p.surface.germanium >= 75 && (!claims.claimed_freight_srcs.contains(&p.id))
                     })
                     .max_by_key(|p| p.surface.germanium)
             })
@@ -778,8 +746,7 @@ impl<'a> Hauler<'a> {
                     && p.starbase.is_none()
                     && p.population >= 40_000
                     && p.surface.germanium < 160;
-                (ge_sb_seed || p.surface.germanium < 30)
-                    && (profile.difficulty < AiDifficulty::Standard || claims.inbound(p.id) < 2)
+                (ge_sb_seed || p.surface.germanium < 30) && (claims.inbound(p.id) < 2)
             })
             .max_by_key(|p| {
                 let ge_sb_seed = !is_ar && p.starbase.is_none() && p.population >= 40_000;
@@ -800,9 +767,7 @@ impl<'a> Hauler<'a> {
                 .max(60)
         };
         let w = self.warp_to(f, (dst_p.x, dst_p.y));
-        if profile.difficulty < AiDifficulty::Standard {
-            orders.fleet_repeat_orders.insert(f.id, true);
-        }
+
         let germanium_only = |germanium: CargoAction| {
             WaypointTask::Transport(TransportOrder {
                 germanium,
@@ -864,7 +829,6 @@ impl<'a> HubNeed<'a> {
             view,
             emp,
             is_ar,
-            is_expert,
             ..
         } = *ctx;
         let (dst_stalled_any, dst_stalled_on_fe) = yard_head_stalled_minerals(dst_sb, emp);
@@ -917,11 +881,7 @@ impl<'a> HubNeed<'a> {
             }
         }
         let max_r = if view.width >= 1200.0 && fleet_has_ramscoop(f, emp) {
-            if is_expert {
-                750.0f32
-            } else {
-                view.width
-            }
+            750.0f32
         } else if view.width >= 1200.0 {
             700.0f32
         } else {
@@ -1049,7 +1009,6 @@ impl<'a> HubNeed<'a> {
         let Hauler {
             f,
             view,
-            is_expert,
             cap_kt,
             ref claims,
             ..
@@ -1086,11 +1045,7 @@ impl<'a> HubNeed<'a> {
                 };
                 let sb_pen = self.yard_penalty(p);
                 let dist_pickup = (p.x - f.x).hypot(p.y - f.y);
-                let dist_haul = if is_expert {
-                    (p.x - dst_sb.x).hypot(p.y - dst_sb.y) * 1.5
-                } else {
-                    0.0
-                };
+                let dist_haul = (p.x - dst_sb.x).hypot(p.y - dst_sb.y) * 1.5;
                 let dist = (dist_pickup * 2.0 + dist_haul) as i32;
                 surplus as i32 - sb_pen - dist
             })

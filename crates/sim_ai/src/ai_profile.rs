@@ -1,3 +1,4 @@
+use crate::rhythm::Attention;
 use serde::{Deserialize, Serialize};
 use sim_core::state::{AiDifficulty, Prt};
 
@@ -101,6 +102,48 @@ impl AiArchetype {
     }
 }
 
+/// How well a player designs ships.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DesignSkill {
+    /// Sound designs, but slow to replace them when better parts arrive.
+    Basic,
+    /// Up-to-date designs, with cheaper ships for yards that are short of ironium.
+    General,
+    /// Also answers the enemy designs it has seen.
+    Counter,
+}
+
+/// What separates the difficulty levels. Anything that is plain good sense belongs to all of them.
+struct Skill {
+    designs: DesignSkill,
+    /// Worlds fuller than this send colonists to growing ones.
+    ferry_threshold_pct: u8,
+    attention: Attention,
+}
+
+impl Skill {
+    fn of(level: AiDifficulty) -> Self {
+        // Skill, ferry threshold, then actions in a busy year, a quiet one, and a quiet one while
+        // expanding. The caps make most of the difference.
+        let (designs, ferry_threshold_pct, busy, quiet, expansion) = match level {
+            AiDifficulty::Passive | AiDifficulty::Easy => (DesignSkill::Basic, 85, 20, 4, 9),
+            AiDifficulty::Standard => (DesignSkill::General, 60, 46, 8, 20),
+            AiDifficulty::Hard => (DesignSkill::Counter, 50, 56, 10, 24),
+            AiDifficulty::Expert => (DesignSkill::Counter, 46, 90, 15, 40),
+        };
+        let attention = Attention {
+            busy,
+            quiet,
+            expansion,
+        };
+        Self {
+            designs,
+            ferry_threshold_pct,
+            attention,
+        }
+    }
+}
+
 /// Interpretable strategy & operational-cap knobs governing AI decision making.
 #[derive(Debug, Clone)]
 pub struct AiProfile {
@@ -124,7 +167,7 @@ pub struct AiProfile {
     pub max_micro_ops_late: usize,
     pub aggression_power_ratio: f32,
     pub in_character_bias: f32,
-    pub enable_counter_design: bool,
+    pub design_skill: DesignSkill,
     pub enable_siege_escort: bool,
     /// Keep bombers working until the enemy is gone: more of them, sent to nearby worlds, re-targeted
     /// every year, flown at full speed while fuel lasts, and never recalled mid-flight for scrap.
@@ -132,11 +175,23 @@ pub struct AiProfile {
     /// Bombers join a warship stack at base and strike as one fleet, instead of flying separately
     /// and hoping to find a guarded world.
     pub merged_strike_fleets: bool,
+    /// Build an ironium-light battleship where the usual one is out of reach.
+    pub lean_battleships: bool,
+    /// Build a cheap fort over every colony near the enemy.
+    pub frontier_forts: bool,
+    /// Send fleets through chains of stargates.
+    pub gate_routes: bool,
+    /// How much this player gets done in a year. `None` is no limit.
+    pub attention: Option<Attention>,
     /// Optional runtime overrides for zero-recompile parameter exploration (default: all `None`).
     pub tuning: AiTuningOverrides,
 }
 
 impl AiProfile {
+    pub fn counters_enemy_designs(&self) -> bool {
+        self.design_skill >= DesignSkill::Counter
+    }
+
     pub fn apply_overrides(&mut self, ov: AiTuningOverrides) {
         if let Some(v) = ov.research_boom_years {
             self.research_boom_years = v;
@@ -187,10 +242,14 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             max_micro_ops_late: 256,
             aggression_power_ratio: 1.0,
             in_character_bias: 0.5,
-            enable_counter_design: false,
+            design_skill: DesignSkill::General,
             enable_siege_escort: false,
             sustained_bombing: false,
             merged_strike_fleets: false,
+            lean_battleships: false,
+            frontier_forts: false,
+            gate_routes: false,
+            attention: None,
             tuning: AiTuningOverrides::default(),
         },
         AiArchetype::Standard(AiDifficulty::Passive) => AiProfile {
@@ -212,89 +271,19 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             max_micro_ops_late: 0,
             aggression_power_ratio: 99.0,
             in_character_bias: 0.0,
-            enable_counter_design: false,
+            design_skill: DesignSkill::General,
             enable_siege_escort: false,
             sustained_bombing: false,
             merged_strike_fleets: false,
+            lean_battleships: false,
+            frontier_forts: false,
+            gate_routes: false,
+            attention: None,
             tuning: AiTuningOverrides::default(),
         },
-        AiArchetype::Standard(AiDifficulty::Easy) => AiProfile {
-            difficulty: AiDifficulty::Easy,
-            archetype,
-            is_legacy: false,
-            research_boom_years: 0,
-            base_research_pct: 25,
-            catchup_research_pct: 25,
-            min_colonize_hab: 45,
-            max_terraform_reach_hab: 20,
-            breeder_ferry_threshold_pct: 120,
-            scout_target_ratio: 0.7,
-            colonizer_target_ratio: 0.65,
-            freighter_target_ratio: 0.5,
-            max_active_fleets_scale: 2.8,
-            min_warship_stack_size: 2,
-            max_micro_ops_early: 8,
-            max_micro_ops_late: 22,
-            aggression_power_ratio: 0.90,
-            in_character_bias: 0.75,
-            enable_counter_design: false,
-            enable_siege_escort: false,
-            sustained_bombing: false,
-            merged_strike_fleets: false,
-            tuning: AiTuningOverrides::default(),
-        },
-        AiArchetype::Standard(AiDifficulty::Standard) => AiProfile {
-            difficulty: AiDifficulty::Standard,
-            archetype,
-            is_legacy: false,
-            research_boom_years: 4,
-            base_research_pct: 25,
-            catchup_research_pct: 40,
-            min_colonize_hab: 30,
-            max_terraform_reach_hab: 12,
-            breeder_ferry_threshold_pct: 120,
-            scout_target_ratio: 1.1,
-            colonizer_target_ratio: 1.0,
-            freighter_target_ratio: 0.8,
-            max_active_fleets_scale: 3.4,
-            min_warship_stack_size: 3,
-            max_micro_ops_early: 14,
-            max_micro_ops_late: 42,
-            aggression_power_ratio: 1.15,
-            in_character_bias: 0.90,
-            enable_counter_design: true,
-            enable_siege_escort: false,
-            sustained_bombing: false,
-            merged_strike_fleets: false,
-            tuning: AiTuningOverrides::default(),
-        },
-        AiArchetype::Standard(AiDifficulty::Hard) => AiProfile {
-            difficulty: AiDifficulty::Hard,
-            archetype,
-            is_legacy: false,
-            research_boom_years: 6,
-            base_research_pct: 28,
-            catchup_research_pct: 55,
-            min_colonize_hab: 26,
-            max_terraform_reach_hab: 10,
-            breeder_ferry_threshold_pct: 48,
-            scout_target_ratio: 1.5,
-            colonizer_target_ratio: 1.15,
-            freighter_target_ratio: 1.0,
-            max_active_fleets_scale: 4.0,
-            min_warship_stack_size: 4,
-            max_micro_ops_early: 24,
-            max_micro_ops_late: 72,
-            aggression_power_ratio: 1.22,
-            in_character_bias: 0.95,
-            enable_counter_design: true,
-            enable_siege_escort: true,
-            sustained_bombing: false,
-            merged_strike_fleets: false,
-            tuning: AiTuningOverrides::default(),
-        },
-        AiArchetype::Standard(AiDifficulty::Expert) => AiProfile {
-            difficulty: AiDifficulty::Expert,
+        // Every level knows how to play. They differ only in the settings from `Skill`.
+        AiArchetype::Standard(level) => AiProfile {
+            difficulty: level,
             archetype,
             is_legacy: false,
             research_boom_years: 6,
@@ -302,7 +291,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             catchup_research_pct: 60,
             min_colonize_hab: 26,
             max_terraform_reach_hab: 10,
-            breeder_ferry_threshold_pct: 46,
+            breeder_ferry_threshold_pct: Skill::of(level).ferry_threshold_pct,
             scout_target_ratio: 1.6,
             colonizer_target_ratio: 1.15,
             freighter_target_ratio: 1.0,
@@ -312,10 +301,14 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             max_micro_ops_late: 110,
             aggression_power_ratio: 1.18,
             in_character_bias: 0.95,
-            enable_counter_design: true,
+            design_skill: Skill::of(level).designs,
             enable_siege_escort: true,
             sustained_bombing: true,
             merged_strike_fleets: false,
+            lean_battleships: Skill::of(level).designs >= DesignSkill::General,
+            frontier_forts: true,
+            gate_routes: true,
+            attention: Some(Skill::of(level).attention),
             tuning: AiTuningOverrides::default(),
         },
         AiArchetype::FrigateRushCheese => AiProfile {
@@ -337,10 +330,14 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             max_micro_ops_late: 56,
             aggression_power_ratio: 0.95,
             in_character_bias: 0.7,
-            enable_counter_design: false,
+            design_skill: DesignSkill::General,
             enable_siege_escort: true,
             sustained_bombing: true,
             merged_strike_fleets: true,
+            lean_battleships: false,
+            frontier_forts: false,
+            gate_routes: false,
+            attention: None,
             tuning: AiTuningOverrides::default(),
         },
         AiArchetype::PureEcoTurtle => AiProfile {
@@ -362,10 +359,14 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             max_micro_ops_late: 56,
             aggression_power_ratio: 1.55,
             in_character_bias: 0.8,
-            enable_counter_design: false,
+            design_skill: DesignSkill::General,
             enable_siege_escort: false,
             sustained_bombing: false,
             merged_strike_fleets: false,
+            lean_battleships: false,
+            frontier_forts: false,
+            gate_routes: false,
+            attention: None,
             tuning: AiTuningOverrides::default(),
         },
         AiArchetype::PacketSpamCheese => AiProfile {
@@ -387,10 +388,14 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             max_micro_ops_late: 68,
             aggression_power_ratio: 1.15,
             in_character_bias: 1.0,
-            enable_counter_design: false,
+            design_skill: DesignSkill::General,
             enable_siege_escort: true,
             sustained_bombing: false,
             merged_strike_fleets: false,
+            lean_battleships: false,
+            frontier_forts: false,
+            gate_routes: false,
+            attention: None,
             tuning: AiTuningOverrides::default(),
         },
         AiArchetype::MineWallCheese => AiProfile {
@@ -412,24 +417,28 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             max_micro_ops_late: 68,
             aggression_power_ratio: 1.24,
             in_character_bias: 1.0,
-            enable_counter_design: true,
+            design_skill: DesignSkill::Counter,
             enable_siege_escort: true,
             sustained_bombing: false,
             merged_strike_fleets: false,
+            lean_battleships: false,
+            frontier_forts: false,
+            gate_routes: false,
+            attention: None,
             tuning: AiTuningOverrides::default(),
         },
     };
 
     // PRT-specific character tuning while respecting difficulty ladder.
+    let on_ladder = matches!(archetype, AiArchetype::Standard(_));
     if !base.is_legacy && base.difficulty != AiDifficulty::Passive {
         match prt {
             Prt::He => {
                 base.min_colonize_hab = base.min_colonize_hab.min(20);
                 base.base_research_pct = 24;
-                if base.difficulty >= AiDifficulty::Hard {
+                if on_ladder {
                     base.research_boom_years = 8;
                     base.catchup_research_pct = 58;
-                    base.breeder_ferry_threshold_pct = 50;
                     base.colonizer_target_ratio = 1.45;
                     base.aggression_power_ratio = 1.12;
                     base.min_warship_stack_size = 5;
@@ -442,9 +451,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             }
             Prt::Wm => {
                 base.aggression_power_ratio = (base.aggression_power_ratio * 0.85).max(0.8);
-                if base.difficulty < AiDifficulty::Hard
-                    && base.archetype != AiArchetype::FrigateRushCheese
-                {
+                if !on_ladder && base.archetype != AiArchetype::FrigateRushCheese {
                     base.min_warship_stack_size = base.min_warship_stack_size.min(3);
                 }
             }
@@ -454,7 +461,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             }
             Prt::Pp => {
                 base.min_colonize_hab = base.min_colonize_hab.min(24);
-                if base.difficulty >= AiDifficulty::Hard {
+                if on_ladder {
                     base.catchup_research_pct = 62;
                 }
             }
@@ -463,7 +470,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
                 base.base_research_pct = base.base_research_pct.max(35);
                 base.colonizer_target_ratio *= 1.45;
                 base.freighter_target_ratio = 0.90;
-                if base.difficulty >= AiDifficulty::Hard {
+                if on_ladder {
                     base.min_warship_stack_size = 5;
                     base.aggression_power_ratio = 1.40;
                 }
@@ -477,7 +484,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
                 }
                 base.max_terraform_reach_hab = base.max_terraform_reach_hab.max(12);
                 base.colonizer_target_ratio *= 1.08;
-                if base.difficulty >= AiDifficulty::Hard {
+                if on_ladder {
                     base.catchup_research_pct = 62;
                 }
             }
@@ -486,4 +493,28 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
     }
 
     base
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_level_does_more_than_the_one_below() {
+        let ladder = [
+            AiDifficulty::Easy,
+            AiDifficulty::Standard,
+            AiDifficulty::Hard,
+            AiDifficulty::Expert,
+        ]
+        .map(Skill::of);
+        for pair in ladder.windows(2) {
+            let (low, high) = (&pair[0], &pair[1]);
+            assert!(low.designs <= high.designs);
+            assert!(low.ferry_threshold_pct > high.ferry_threshold_pct);
+            assert!(low.attention.busy < high.attention.busy);
+            assert!(low.attention.quiet < high.attention.quiet);
+            assert!(low.attention.expansion < high.attention.expansion);
+        }
+    }
 }

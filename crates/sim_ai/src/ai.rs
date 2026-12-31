@@ -172,13 +172,12 @@ pub(crate) fn ar_secondary_beam_capital_id(
 /// the Classic 16-ship design limit even with 24 slots available.
 fn compute_retiring_ship_designs(
     view: &PlayerView,
-    profile: &AiProfile,
     didx: &DesignIndex<'_>,
     warship_design_id: Option<DesignId>,
     bomber_design_id: Option<DesignId>,
 ) -> BTreeSet<DesignId> {
     let mut retiring = BTreeSet::new();
-    if profile.difficulty < AiDifficulty::Standard || didx.ship_design_count() < 10 {
+    if didx.ship_design_count() < 10 {
         return retiring;
     }
 
@@ -391,12 +390,27 @@ pub fn plan_turn_with_profile(
     if profile.is_legacy {
         return sim_core::plan_turn_legacy(view, rng);
     }
-    plan_turn_modern(view, profile, rng)
+    let mut orders = if profile.frontier_forts {
+        let mut orders = plan_turn_modern(&crate::forts::hide_forts(view), profile, rng);
+        crate::forts::build_forts(view, &mut orders);
+        orders
+    } else {
+        plan_turn_modern(view, profile, rng)
+    };
+    if profile.lean_battleships {
+        crate::lean_battleship::modernise(view, &mut orders);
+    }
+    if profile.gate_routes {
+        crate::gates::route_fleets(view, &mut orders);
+    }
+    match profile.attention {
+        Some(attention) => crate::rhythm::pace(view, attention, orders, &BTreeMap::new()),
+        None => orders,
+    }
 }
 
 fn prune_unused_ship_designs(
     view: &PlayerView,
-    profile: &AiProfile,
     didx: &DesignIndex<'_>,
     retiring_designs: &BTreeSet<DesignId>,
     warship_design_id: Option<DesignId>,
@@ -473,13 +487,7 @@ fn prune_unused_ship_designs(
             in_use.insert(sm_fr_id);
         }
     }
-    let max_prune = if profile.difficulty == AiDifficulty::Expert {
-        8usize
-    } else if profile.difficulty >= AiDifficulty::Standard {
-        5usize
-    } else {
-        2usize
-    };
+    let max_prune = 8usize;
     let mut pruned = 0usize;
     for cd in didx.iter() {
         if pruned >= max_prune {
@@ -490,8 +498,7 @@ fn prune_unused_ship_designs(
         }
         let st = &cd.stats;
         let is_retiring = retiring_designs.contains(&cd.design.id);
-        let is_superseded_utility = profile.difficulty >= AiDifficulty::Standard
-            && !st.can_colonize
+        let is_superseded_utility = !st.can_colonize
             && (cd.design.hull == HullId::Scout
                 || st.cargo_capacity >= 50
                 || st.fuel_capacity >= 700
@@ -584,15 +591,12 @@ fn prune_unused_starbase_designs(
 
 fn collect_claimed_targets(
     view: &PlayerView,
-    profile: &AiProfile,
     didx: &DesignIndex<'_>,
     report_by_id: &BTreeMap<PlanetId, &PlanetReportView>,
     merged_away: &BTreeSet<FleetId>,
 ) -> BTreeSet<PlanetId> {
     let mut claimed_targets: BTreeSet<PlanetId> = BTreeSet::new();
-    if profile.difficulty < AiDifficulty::Standard {
-        return claimed_targets;
-    }
+
     for f in &view.owned_fleets {
         if merged_away.contains(&f.id) || f.waypoints.is_empty() {
             continue;
@@ -700,7 +704,6 @@ fn prioritize_owned_fleets<'a>(
 fn dispatch_colonizer_fleet(
     f: &Fleet,
     view: &PlayerView,
-    profile: &AiProfile,
     colonizable: &[&PlanetReportView],
     no_more_colonization: bool,
     gated_planets: &[crate::ai_t3::GatedPlanet],
@@ -711,11 +714,7 @@ fn dispatch_colonizer_fleet(
     micro_left: &mut usize,
 ) {
     let emp = &view.empire;
-    let enemy_guard_r = if profile.difficulty >= AiDifficulty::Standard {
-        60.0
-    } else {
-        25.0
-    };
+    let enemy_guard_r = 60.0;
     let best_target = colonizable
         .iter()
         .filter(|pr| {
@@ -731,10 +730,7 @@ fn dispatch_colonizer_fleet(
             dist - hab_score * 4
         });
     let mut loaded_now = 0u32;
-    if f.cargo_colonists < 100
-        && !no_more_colonization
-        && (profile.difficulty < AiDifficulty::Standard || !fleet_has_radiating(f, emp))
-    {
+    if f.cargo_colonists < 100 && !no_more_colonization && (!fleet_has_radiating(f, emp)) {
         let free_kt = fleet_cargo_capacity(f, emp).saturating_sub(fleet_used_cargo(f));
         let orbit_own = view
             .owned_planets
@@ -824,8 +820,7 @@ fn dispatch_colonizer_fleet(
         f_loaded.cargo_colonists = f.cargo_colonists.saturating_add(loaded_now);
         let desired_w = ai_t1::fleet_ideal_warp(&f_loaded, emp).min(8);
         let w = ai_t1::safe_fuel_warp_t1(&f_loaded, emp, hostile_mfs, (best.x, best.y), desired_w);
-        if profile.difficulty >= AiDifficulty::Standard
-            && !fleet_has_ramscoop(&f_loaded, emp)
+        if !fleet_has_ramscoop(&f_loaded, emp)
             && w <= 2
             && !view
                 .owned_planets
@@ -874,11 +869,7 @@ fn dispatch_colonizer_fleet(
         });
         orders.fleet_waypoints.insert(f.id, wps);
         *micro_left = micro_left.saturating_sub(1);
-    } else if profile.difficulty >= AiDifficulty::Standard
-        && no_more_colonization
-        && f.cargo_colonists > 0
-        && loaded_now == 0
-    {
+    } else if no_more_colonization && f.cargo_colonists > 0 && loaded_now == 0 {
         if let Some(own_here) = view
             .owned_planets
             .iter()
@@ -959,11 +950,7 @@ fn dispatch_pure_scout_fleet(
     rng: &mut ChaCha8Rng,
 ) {
     let emp = &view.empire;
-    if profile.difficulty >= AiDifficulty::Standard
-        && fleet_free_warp(f, emp) < 4
-        && f.fuel <= 8
-        && !at_owned_sb
-    {
+    if fleet_free_warp(f, emp) < 4 && f.fuel <= 8 && !at_owned_sb {
         if let Some(sb_p) = view
             .owned_planets
             .iter()
@@ -1007,10 +994,7 @@ fn dispatch_pure_scout_fleet(
             || (has_long_recon && f.fuel >= 180)
             || (f.fuel >= 35 && scout_ordinal % 2 == 1));
     let frontier_scout = frigate_deep_scout
-        || (view.width >= 1200.0
-            && profile.difficulty >= AiDifficulty::Standard
-            && fc.has_free_warp_scout
-            && f.id.is_multiple_of(2));
+        || (view.width >= 1200.0 && fc.has_free_warp_scout && f.id.is_multiple_of(2));
     let chosen_star = if frontier_scout {
         let mut scout_dests: Vec<(f32, f32)> = view
             .planet_reports
@@ -1151,10 +1135,7 @@ fn dispatch_pure_scout_fleet(
             } else {
                 ai_t1::fleet_ideal_warp(f, emp).min(8)
             };
-        if profile.difficulty >= AiDifficulty::Standard
-            && fc.has_free_warp_scout
-            && !fleet_has_ramscoop(f, emp)
-        {
+        if fc.has_free_warp_scout && !fleet_has_ramscoop(f, emp) {
             let dist = (next_star.x - f.x).hypot(next_star.y - f.y);
             let burn = sim_core::turn::fleet_leg_fuel(f, emp, desired_w, dist);
             if f.fuel < burn.saturating_add(15) {
@@ -1209,14 +1190,13 @@ fn dispatch_combat_or_bomber_fleet(
     let low_combat_fuel = !fc.has_free_warp_scout
         && !sim_core::turn::fleet_has_ramscoop(f, emp)
         && !at_enemy_orbit
-        && ((profile.difficulty >= AiDifficulty::Standard && !fc.is_pure_scout && f.fuel <= 12)
+        && ((!fc.is_pure_scout && f.fuel <= 12)
             || (!near_enemy_with_fuel
                 && ((view.width >= 1200.0
                     && !fc.is_pure_scout
                     && f.fuel * 3 < fleet_fuel_capacity(f, emp))
                     || f.fuel * 4 < fleet_fuel_capacity(f, emp))));
-    let needs_repair_retreat = profile.difficulty == AiDifficulty::Expert
-        && fc.role == FleetRole::CombatWarship
+    let needs_repair_retreat = fc.role == FleetRole::CombatWarship
         && if emp.race.prt == sim_core::state::Prt::Ar {
             (fc.armor_damage_pct >= 42 && !at_enemy_orbit)
                 || (fc.armor_damage_pct >= 50 && at_enemy_orbit)
@@ -1247,8 +1227,7 @@ fn dispatch_combat_or_bomber_fleet(
         );
         *micro_left = micro_left.saturating_sub(1);
     } else if needs_repair_retreat || low_combat_fuel {
-        if let Some((sb_id, sb_x, sb_y)) =
-            nearest_friendly_starbase(view, f, !needs_repair_retreat)
+        if let Some((sb_id, sb_x, sb_y)) = nearest_friendly_starbase(view, f, !needs_repair_retreat)
         {
             if (sb_x - f.x).hypot(sb_y - f.y) >= 0.5 {
                 let desired_w = if needs_repair_retreat {
@@ -1392,11 +1371,9 @@ fn dispatch_combat_or_bomber_fleet(
     {
         let needs_round_trip = fleet_free_warp(f, emp) < 4;
         let round_trip_ok = |pr: &PlanetReportView| -> Option<(Option<Waypoint>, u8)> {
-            let gwp =
-                crate::ai_t3::try_stargate_shortcut_t3(f, emp, (pr.x, pr.y), gated_planets);
+            let gwp = crate::ai_t3::try_stargate_shortcut_t3(f, emp, (pr.x, pr.y), gated_planets);
             let desired_w = ai_t1::fleet_ideal_warp(f, emp);
-            let w_out =
-                ai_t1::safe_fuel_warp_t1(f, emp, hostile_mfs, (pr.x, pr.y), desired_w);
+            let w_out = ai_t1::safe_fuel_warp_t1(f, emp, hostile_mfs, (pr.x, pr.y), desired_w);
             if !needs_round_trip {
                 return Some((gwp, w_out));
             }
@@ -1450,9 +1427,9 @@ fn dispatch_combat_or_bomber_fleet(
                 }
                 let is_armed_of = of.ships.iter().any(|(&did, &c)| {
                     c > 0
-                        && didx
-                            .get(did)
-                            .is_some_and(|cd| cd.stats.is_armed() && cd.stats.mine_layers.is_empty())
+                        && didx.get(did).is_some_and(|cd| {
+                            cd.stats.is_armed() && cd.stats.mine_layers.is_empty()
+                        })
                 });
                 if !is_armed_of {
                     continue;
@@ -1578,13 +1555,8 @@ fn dispatch_combat_or_bomber_fleet(
                 if let Some((sb_id, sb_x, sb_y)) = nearest_friendly_starbase(view, f, true) {
                     if (sb_x - f.x).hypot(sb_y - f.y) >= 0.5 {
                         let desired_w = ai_t1::fleet_ideal_warp(f, emp).max(4);
-                        let w = ai_t1::safe_fuel_warp_t1(
-                            f,
-                            emp,
-                            hostile_mfs,
-                            (sb_x, sb_y),
-                            desired_w,
-                        );
+                        let w =
+                            ai_t1::safe_fuel_warp_t1(f, emp, hostile_mfs, (sb_x, sb_y), desired_w);
                         orders.fleet_waypoints.insert(
                             f.id,
                             vec![Waypoint {
@@ -1636,10 +1608,9 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
 
     // 3b-3c. Proactive ship design retirement & unused ship/starbase design pruning.
     let retiring_designs =
-        compute_retiring_ship_designs(view, profile, &didx, warship_design_id, bomber_design_id);
+        compute_retiring_ship_designs(view, &didx, warship_design_id, bomber_design_id);
     prune_unused_ship_designs(
         view,
-        profile,
         &didx,
         &retiring_designs,
         warship_design_id,
@@ -1649,11 +1620,7 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
     prune_unused_starbase_designs(view, &didx, &mut orders);
 
     // 4. T1 Human-Like Fleet Consolidation (preserve minimum merge budget on Standard+ empires)
-    let mut merge_budget = if profile.difficulty >= AiDifficulty::Standard {
-        micro_left.max(6)
-    } else {
-        micro_left
-    };
+    let mut merge_budget = micro_left.max(6);
     let start_merge_budget = merge_budget;
     let mut merged_away = ai_t1::consolidate_idle_fleets_t1_with_index(
         view,
@@ -1666,8 +1633,7 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
     micro_left = micro_left.saturating_sub(merge_spent);
 
     // 5. Expansion, Breeder/Freight Logistics, Scouting & Combat Dispatch
-    let mut claimed_targets =
-        collect_claimed_targets(view, profile, &didx, &report_by_id, &merged_away);
+    let mut claimed_targets = collect_claimed_targets(view, &didx, &report_by_id, &merged_away);
     let colonizable: Vec<_> = view
         .planet_reports
         .iter()
@@ -1683,14 +1649,11 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
                 .is_some_and(|o| is_hostile_empire(view, o))
         })
         .collect();
-    let hostile_mfs: Vec<&Minefield> = if profile.difficulty <= AiDifficulty::Easy {
-        Vec::new()
-    } else {
-        view.visible_minefields
-            .iter()
-            .filter(|mf| is_hostile_empire(view, mf.owner) && mf.mines > 0)
-            .collect()
-    };
+    let hostile_mfs: Vec<&Minefield> = view
+        .visible_minefields
+        .iter()
+        .filter(|mf| is_hostile_empire(view, mf.owner) && mf.mines > 0)
+        .collect();
 
     // 4.5 T3 All-10-PRT Signature Playbooks & Stargate Grid & T4 Tactical Context
     if emp.race.prt == sim_core::state::Prt::Ar {
@@ -1716,7 +1679,9 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
             })
             .collect();
         if !queued_designs.is_empty() {
-            orders.delete_designs.retain(|id| !queued_designs.contains(id));
+            orders
+                .delete_designs
+                .retain(|id| !queued_designs.contains(id));
         }
     }
     let specialist_handled = crate::ai_t3::plan_prt_signatures_t3_with_index(
@@ -1799,8 +1764,7 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
             .owned_planets
             .iter()
             .any(|p| ai_t1::planet_can_refuel(p, emp) && at_same_pos(p.x, p.y, f.x, f.y));
-        let scrap_obsolete_freighter = profile.difficulty == AiDifficulty::Expert
-            && fc.role == FleetRole::Freighter
+        let scrap_obsolete_freighter = fc.role == FleetRole::Freighter
             && (at_owned_sb || ship_design_pressure)
             && f.cargo_colonists == 0
             && f.cargo_minerals.total() == 0
@@ -1816,10 +1780,8 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
         // A bomber wing in flight or over its target finishes the job; only idle ones are recycled.
         let bomber_on_campaign = profile.sustained_bombing
             && fc.has_bombs
-            && (fleet_is_moving(f)
-                || f.waypoints.iter().any(|w| w.task == WaypointTask::Bombard));
-        let scrap_obsolete_bomber = profile.difficulty == AiDifficulty::Expert
-            && ship_design_pressure
+            && (fleet_is_moving(f) || f.waypoints.iter().any(|w| w.task == WaypointTask::Bombard));
+        let scrap_obsolete_bomber = ship_design_pressure
             && !bomber_on_campaign
             && has_heavy_bomber_design
             && fc.role == FleetRole::Bomber
@@ -1834,8 +1796,7 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
             });
         // Under 16-slot design pressure on Expert, scrap obsolete Destroyer/Frigate detachments once Cruiser+ fleet is active
         // so AR (and miner-heavy empires) always keep free ship design slots for late-game Cruisers & Battleships.
-        let scrap_slot_pressure_warship = profile.difficulty == AiDifficulty::Expert
-            && ship_design_pressure
+        let scrap_slot_pressure_warship = ship_design_pressure
             && best_war_req >= 9
             && modern_warships >= 12
             && fc.role == FleetRole::CombatWarship
@@ -1861,8 +1822,7 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
             && f.ships
                 .iter()
                 .all(|(&did, &cnt)| cnt == 0 || retiring_designs.contains(&did));
-        let scrap_dry_nonram_utility = profile.difficulty >= AiDifficulty::Standard
-            && !already_scrapping
+        let scrap_dry_nonram_utility = !already_scrapping
             && !fleet_has_ramscoop(f, emp)
             && match fc.role {
                 FleetRole::Freighter => {
@@ -1884,8 +1844,7 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
                 }
                 _ => false,
             };
-        let moving_slot_pressure_scrap = (profile.difficulty == AiDifficulty::Expert
-            && ship_design_pressure
+        let moving_slot_pressure_scrap = (ship_design_pressure
             && !already_scrapping
             && (scrap_obsolete_freighter
                 || scrap_obsolete_bomber
@@ -1897,8 +1856,7 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
             || scrap_retired_design;
         let moving_dry_crawler_scrap = scrap_dry_nonram_utility
             && (f.fuel == 0 || (f.fuel <= 5 && f.waypoints.first().is_some_and(|w| w.warp <= 2)));
-        let scrap_surplus_ar_colonizer = profile.difficulty >= AiDifficulty::Standard
-            && !already_scrapping
+        let scrap_surplus_ar_colonizer = !already_scrapping
             && fc.role == FleetRole::Colonizer
             && colonizable.is_empty()
             && ((emp.race.prt == sim_core::state::Prt::Ar
@@ -1965,20 +1923,18 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
 
         let is_moving = fleet_is_moving(f) && !stale_bombard;
         if is_moving && !moving_slot_pressure_scrap && !moving_dry_crawler_scrap {
-            let stale_colonize = profile.difficulty >= AiDifficulty::Standard
-                && f.waypoints.last().is_some_and(|w| {
-                    w.task == WaypointTask::Colonize
-                        && (f.cargo_colonists < 100
-                            || w.planet_id.is_some_and(|pid| {
-                                report_by_id
-                                    .get(&pid)
-                                    .and_then(|pr| pr.intel.as_ref())
-                                    .and_then(|i| i.owner)
-                                    .is_some()
-                            }))
-                });
-            let pen_scout_done = profile.difficulty >= AiDifficulty::Standard
-                && fc.role == FleetRole::PureScout
+            let stale_colonize = f.waypoints.last().is_some_and(|w| {
+                w.task == WaypointTask::Colonize
+                    && (f.cargo_colonists < 100
+                        || w.planet_id.is_some_and(|pid| {
+                            report_by_id
+                                .get(&pid)
+                                .and_then(|pr| pr.intel.as_ref())
+                                .and_then(|i| i.owner)
+                                .is_some()
+                        }))
+            });
+            let pen_scout_done = fc.role == FleetRole::PureScout
                 && f.waypoints.len() == 1
                 && f.waypoints.first().is_some_and(|w| {
                     w.task == WaypointTask::None
@@ -1996,8 +1952,7 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
                             .get(did)
                             .is_some_and(|c| c.stats.pen_scanner_range > 0.0)
                 });
-            let stale_combat_target = profile.difficulty >= AiDifficulty::Standard
-                && (fc.is_armed || fc.has_bombs)
+            let stale_combat_target = (fc.is_armed || fc.has_bombs)
                 && !enemy_worlds.is_empty()
                 && f.waypoints.last().is_some_and(|w| {
                     w.planet_id.is_some_and(|pid| {
@@ -2064,8 +2019,7 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
                             }
                     })
                 };
-            let orphaned_intercept = profile.difficulty >= AiDifficulty::Standard
-                && (fc.is_armed || fc.has_bombs)
+            let orphaned_intercept = (fc.is_armed || fc.has_bombs)
                 && f.waypoints.len() == 1
                 && f.waypoints.first().is_some_and(|w| {
                     w.planet_id.is_none()
@@ -2097,8 +2051,7 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
                                 .is_some_and(|o| is_teammate_empire(view, o))
                         })
                 });
-            let empty_unload_freight = profile.difficulty >= AiDifficulty::Standard
-                && fc.role == FleetRole::Freighter
+            let empty_unload_freight = fc.role == FleetRole::Freighter
                 && f.waypoints.len() == 1
                 && f.cargo_colonists == 0
                 && f.cargo_minerals.total() == 0
@@ -2118,12 +2071,10 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
                 .and_then(|w| w.planet_id)
                 .is_some_and(|pid| is_friendly_starbase_planet(view, &report_by_id, pid));
             let ar_damaged_in_transit = emp.race.prt == sim_core::state::Prt::Ar
-                && profile.difficulty == AiDifficulty::Expert
                 && fc.role == FleetRole::CombatWarship
                 && fc.armor_damage_pct >= 42
                 && !ar_heading_owned;
             let ar_trap_abort = emp.race.prt == sim_core::state::Prt::Ar
-                && profile.difficulty >= AiDifficulty::Hard
                 && fc.role == FleetRole::CombatWarship
                 && !ar_heading_owned
                 && f.total_ships() < 36
@@ -2183,9 +2134,7 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
             && fc.is_pure_scout
             && !fc.has_free_warp_scout
             && ((surveyed_pct >= 0.75 || (view.year >= 2445 && surveyed_pct >= 0.70))
-                || (profile.difficulty >= AiDifficulty::Standard
-                    && has_lr_scout_design
-                    && (f.fuel <= 10 || at_owned_sb || ship_design_pressure)))
+                || (has_lr_scout_design && (f.fuel <= 10 || at_owned_sb || ship_design_pressure)))
             && {
                 if kept_scouts < 3
                     && !(has_lr_scout_design
@@ -2309,7 +2258,6 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
                 dispatch_colonizer_fleet(
                     f,
                     view,
-                    profile,
                     &colonizable,
                     no_more_colonization,
                     &gated_planets,
@@ -2321,18 +2269,15 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
                 );
             }
             FleetRole::Freighter => {
-                if (profile.enable_siege_escort || profile.difficulty >= AiDifficulty::Hard)
-                    && crate::ai_t4::try_troop_invasion_t4(
-                        f,
-                        view,
-                        &enemy_worlds,
-                        &tac_ctx,
-                        &hostile_mfs,
-                        &mut claimed_targets,
-                        profile.difficulty == AiDifficulty::Expert,
-                        &mut orders,
-                    )
-                {
+                if crate::ai_t4::try_troop_invasion_t4(
+                    f,
+                    view,
+                    &enemy_worlds,
+                    &tac_ctx,
+                    &hostile_mfs,
+                    &mut claimed_targets,
+                    &mut orders,
+                ) {
                     micro_left = micro_left.saturating_sub(1);
                     continue;
                 }
@@ -2463,11 +2408,7 @@ fn plan_turn_modern(view: &PlayerView, profile: &AiProfile, rng: &mut ChaCha8Rng
                             primary: TargetPriority::ArmedShips,
                             secondary: TargetPriority::Any,
                             tactic: desired,
-                            disengage_round: if profile.difficulty == AiDifficulty::Expert {
-                                6
-                            } else {
-                                4
-                            },
+                            disengage_round: 6,
                             allow_mine_sweep: true,
                         },
                     );

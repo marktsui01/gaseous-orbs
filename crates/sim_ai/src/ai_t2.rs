@@ -1,12 +1,12 @@
 use crate::ai_common::{is_hostile_empire, seen_design_is_hostile};
-use crate::ai_profile::AiProfile;
+use crate::ai_profile::{AiProfile, DesignSkill};
 use sim_core::rules::{
     component_spec, component_trait_req, compute_design_stats_for_race, hull_spec, hull_trait_req,
     trait_req_satisfied, validate_design_strict_for_race, ComponentKind,
 };
 use sim_core::state::{
-    AiDifficulty, ComponentId, DesignId, Empire, HullId, Lrt, PlayerView, Prt, ShipDesign,
-    SlotAssignment, SlotType, TechCostMod, TechField,
+    ComponentId, DesignId, Empire, HullId, Lrt, PlayerView, Prt, ShipDesign, SlotAssignment,
+    SlotType, TechCostMod, TechField,
 };
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -94,28 +94,17 @@ pub enum StarbaseRole {
 
 /// PRT & LRT weighted research selector with `TechCostMod` awareness.
 pub fn choose_research_field_t2(emp: &Empire, year: u32) -> TechField {
-    choose_research_field_t2_for_profile(emp, year, AiDifficulty::Hard)
-}
-
-/// Difficulty-aware weighted research selector (Expert prioritizes Battleship Con 13 + high Weapons).
-pub fn choose_research_field_t2_for_profile(
-    emp: &Empire,
-    year: u32,
-    difficulty: AiDifficulty,
-) -> TechField {
-    choose_research_field_t2_with_threats(emp, year, difficulty, false)
+    choose_research_field_t2_with_threats(emp, year, false)
 }
 
 pub fn choose_research_field_t2_with_threats(
     emp: &Empire,
     year: u32,
-    difficulty: AiDifficulty,
     enemy_has_packets: bool,
 ) -> TechField {
     choose_research_field_t2_with_tuning(
         emp,
         year,
-        difficulty,
         enemy_has_packets,
         &crate::ai_profile::AiTuningOverrides::default(),
     )
@@ -124,17 +113,15 @@ pub fn choose_research_field_t2_with_threats(
 pub fn choose_research_field_t2_with_tuning(
     emp: &Empire,
     year: u32,
-    difficulty: AiDifficulty,
     enemy_has_packets: bool,
     tuning: &crate::ai_profile::AiTuningOverrides,
 ) -> TechField {
-    choose_research_field_t2_full(emp, year, difficulty, enemy_has_packets, false, tuning)
+    choose_research_field_t2_full(emp, year, enemy_has_packets, false, tuning)
 }
 
 pub fn choose_research_field_t2_full(
     emp: &Empire,
     year: u32,
-    difficulty: AiDifficulty,
     enemy_has_packets: bool,
     enemy_has_cloak: bool,
     tuning: &crate::ai_profile::AiTuningOverrides,
@@ -282,7 +269,7 @@ pub fn choose_research_field_t2_full(
                     && (emp.tech.weapons < 18 || emp.tech.energy < 18 || emp.tech.construction < 16)
             };
 
-        if difficulty == AiDifficulty::Expert {
+        {
             if f == TechField::Construction && lvl < 8 {
                 score += 10;
             }
@@ -1310,7 +1297,7 @@ pub fn build_warship_design_t2_with_map(
     map_width: f32,
     name: String,
 ) -> Option<ShipDesign> {
-    build_warship_design_t2_inner(emp, hull, threats, map_width, false, false, name)
+    build_warship_design_t2_inner(emp, hull, threats, map_width, false, name)
 }
 
 fn build_warship_design_t2_inner(
@@ -1318,7 +1305,6 @@ fn build_warship_design_t2_inner(
     hull: HullId,
     threats: &SeenThreatProfile,
     map_width: f32,
-    expert_mode: bool,
     allow_wm_torp_counter: bool,
     name: String,
 ) -> Option<ShipDesign> {
@@ -1337,9 +1323,7 @@ fn build_warship_design_t2_inner(
         && hs.req_construction >= 9
         && emp.tech.propulsion >= 4
         && (threats.enemy_shields > threats.enemy_armor || threats.enemy_torps > 0);
-    let prefer_beam = hull == HullId::Frigate
-        || (emp.race.prt == Prt::Wm && !wm_torp_counter)
-        || (!expert_mode && emp.tech.weapons >= 6 && threats.enemy_torps > threats.enemy_beams);
+    let prefer_beam = hull == HullId::Frigate || (emp.race.prt == Prt::Wm && !wm_torp_counter);
     // Match Electrical/General synergy (Capacitors vs Computers) to the weapon type actually picked
     // for this hull rather than only `prefer_beam` so pure-beam Battleships mount Capacitors, not BattleNexus.
     let actual_weapon_is_beam = if wm_torp_counter {
@@ -2270,6 +2254,11 @@ fn build_chaff_or_sapper_t2(
     }
 }
 
+/// Beginners get their first ships right, then only rethink their designs once a decade.
+fn basic_redesign_year(year: u32) -> bool {
+    year < 2420 || year.is_multiple_of(10)
+}
+
 /// Ensures the empire maintains up-to-date Warship, Bomber, Starbase, and PRT specialist designs,
 /// incorporating fog-honest `PlayerView` log alerts (cloak/theft detection).
 pub fn ensure_modern_designs_for_view_t2(
@@ -2277,7 +2266,10 @@ pub fn ensure_modern_designs_for_view_t2(
     profile: &AiProfile,
     new_designs: &mut Vec<ShipDesign>,
 ) {
-    let threats = analyze_seen_threats_from_view(view, profile.enable_counter_design);
+    if profile.design_skill == DesignSkill::Basic && !basic_redesign_year(view.year) {
+        return;
+    }
+    let threats = analyze_seen_threats_from_view(view, profile.counters_enemy_designs());
     let starved_yards = view
         .owned_planets
         .iter()
@@ -2324,7 +2316,7 @@ pub fn ensure_modern_designs_t2(
     map_width: f32,
     new_designs: &mut Vec<ShipDesign>,
 ) {
-    let threats = analyze_seen_threats(emp, profile.enable_counter_design);
+    let threats = analyze_seen_threats(emp, profile.counters_enemy_designs());
     ensure_modern_designs_inner(
         emp,
         profile,
@@ -2361,14 +2353,10 @@ fn ensure_modern_designs_inner(
     {
         return;
     }
-    let mut budget = if profile.difficulty >= AiDifficulty::Standard {
-        if emp.race.prt == Prt::Ar {
-            8usize
-        } else {
-            6usize
-        }
+    let mut budget = if emp.race.prt == Prt::Ar {
+        8usize
     } else {
-        4usize
+        6usize
     };
 
     let push_if_missing = |candidate: Option<ShipDesign>,
@@ -2487,8 +2475,7 @@ fn ensure_modern_designs_inner(
     }
 
     // 1. Primary Warship hull across all unlocked eras (avoid churning ship slots for minor armor tweaks)
-    let is_frigate_rush =
-        profile.archetype == crate::ai_profile::AiArchetype::FrigateRushCheese;
+    let is_frigate_rush = profile.archetype == crate::ai_profile::AiArchetype::FrigateRushCheese;
     let warship_candidates: &[HullId] = if is_frigate_rush {
         &[
             HullId::Dreadnought,
@@ -2540,18 +2527,14 @@ fn ensure_modern_designs_inner(
                     && compute_design_stats_for_race(d, &emp.tech, &emp.race).is_armed()
             });
         let is_capital_hull = hull_spec(best_war_hull).req_construction >= 13;
-        let is_expert = profile.difficulty == AiDifficulty::Expert;
-        let war_slot_cap = if is_expert { 22 } else { 20 };
+        let war_slot_cap = 22;
         // Reserve final ship design slots for late-game Capitals/Bombers while letting Expert upgrade midgame hulls.
         let headroom_ok = !skip_early_dd_for_rush
             && !skip_throwaway_dll7_frigate
-            && (profile.difficulty < AiDifficulty::Standard
-                || ship_slots_used < war_slot_cap
-                || is_capital_hull);
-        let allow_wm_torp_counter =
-            profile.difficulty >= AiDifficulty::Hard && profile.enable_counter_design;
+            && (ship_slots_used < war_slot_cap || is_capital_hull);
+        let allow_wm_torp_counter = profile.counters_enemy_designs();
         if headroom_ok {
-            if emp.race.prt == Prt::Ar && profile.difficulty >= AiDifficulty::Hard {
+            if emp.race.prt == Prt::Ar {
                 // Stagger and cadence-gate cold VCR design tournaments so stateless WASM
                 // turns never run both primary + beam fallback tournaments on the same turn.
                 let has_primary_on_hull = emp.designs.iter().any(|d| {
@@ -2617,7 +2600,6 @@ fn ensure_modern_designs_inner(
                 best_war_hull,
                 threats,
                 map_width,
-                is_expert,
                 allow_wm_torp_counter,
                 format!("{:?} {}", best_war_hull, year),
             ) {
@@ -2642,12 +2624,9 @@ fn ensure_modern_designs_inner(
                         .iter()
                         .map(|w| w.damage_per_shot * w.count)
                         .sum();
-                    let ex_max_range: u8 =
-                        ex_st.weapons.iter().map(|w| w.range).max().unwrap_or(0);
-                    let comp_same =
-                        !is_expert || (cand_st.computer_bonus - ex_st.computer_bonus).abs() < 0.01;
-                    let def_balance_ok =
-                        !is_expert || (cand_st.shields == 0) == (ex_st.shields == 0);
+                    let ex_max_range: u8 = ex_st.weapons.iter().map(|w| w.range).max().unwrap_or(0);
+                    let comp_same = (cand_st.computer_bonus - ex_st.computer_bonus).abs() < 0.01;
+                    let def_balance_ok = (cand_st.shields == 0) == (ex_st.shields == 0);
                     let engine_ok = ex_e == cand_e
                         || (ship_slots_used >= 10
                             && ex_st.is_ramscoop
@@ -2675,10 +2654,7 @@ fn ensure_modern_designs_inner(
     }
 
     // 1b. P1 Chaff screen & Sapper/Gatling support craft on Hard/Expert when facing torpedoes/shields.
-    if profile.enable_counter_design
-        && profile.difficulty >= AiDifficulty::Hard
-        && ship_slots_used < 18
-    {
+    if profile.counters_enemy_designs() && ship_slots_used < 18 {
         if threats.enemy_torps > 0
             && hull_unlocked(emp, HullId::Destroyer)
             && !emp.designs.iter().any(|d| d.name.starts_with("Chaff "))
@@ -2745,13 +2721,9 @@ fn ensure_modern_designs_inner(
         HullId::SpaceDock,
     ];
     let (best_drv_warp, best_gate_mass, best_gate_rng) = best_unlocked_driver_and_gate(emp);
-    let is_expert_tier = profile.difficulty == AiDifficulty::Expert;
-    let is_hard_plus = profile.difficulty >= AiDifficulty::Hard;
-    let is_standard_plus = profile.difficulty >= AiDifficulty::Standard;
-    let under_packet_threat = is_expert_tier && threats.enemy_has_packets;
+    let under_packet_threat = threats.enemy_has_packets;
     let want_driver = emp.race.prt == Prt::Pp || under_packet_threat;
-    let want_gate_sb = emp.race.prt == Prt::It
-        || (emp.race.prt != Prt::Pp && best_gate_rng > 0 && (map_width >= 1200.0 || is_hard_plus));
+    let want_gate_sb = emp.race.prt == Prt::It || (emp.race.prt != Prt::Pp && best_gate_rng > 0);
 
     let sb_orbital_ok = |d: &ShipDesign, hull_id: HullId| -> bool {
         let sb_orbital_slots = hull_spec(hull_id)
@@ -2769,7 +2741,7 @@ fn ensure_modern_designs_inner(
     };
 
     // 2a. Fortress Starbase first (scaled combat slots + mixed Beam/Torp + Tachyon when cloaks seen)
-    if is_standard_plus {
+    {
         if let Some(&best_sb_hull) = sb_candidates.iter().find(|&&h| hull_unlocked(emp, h)) {
             let cand = build_starbase_design_t2(
                 emp,
@@ -2963,7 +2935,7 @@ fn ensure_modern_designs_inner(
         } else {
             None
         };
-        if is_hard_plus && emp.race.prt == Prt::Ar {
+        if emp.race.prt == Prt::Ar {
             if let Some(armed_hull) = ar_armed_hull {
                 let cand = build_starbase_design_t2(
                     emp,
@@ -3036,8 +3008,7 @@ fn ensure_modern_designs_inner(
             }
         }
 
-        if is_hard_plus
-            && emp.race.prt == Prt::Ar
+        if emp.race.prt == Prt::Ar
             && component_unlocked(emp, ComponentId::MassDriver5, SlotType::Orbital)
             && hull_unlocked(emp, HullId::OrbitalFort)
             && sb_slots_used < 7
@@ -3066,29 +3037,6 @@ fn ensure_modern_designs_inner(
                 );
             }
         }
-    } else if let Some(&best_sb_hull) = sb_candidates.iter().find(|&&h| hull_unlocked(emp, h)) {
-        // Keep Easy tier on simple basic LightHub starbases (never mega Fortresses).
-        let has_matching_sb = emp
-            .designs
-            .iter()
-            .any(|d| d.hull == best_sb_hull && sb_orbital_ok(d, best_sb_hull));
-        if !has_matching_sb {
-            let cand = build_starbase_design_t2(
-                emp,
-                best_sb_hull,
-                StarbaseRole::LightHub,
-                threats,
-                false,
-                format!("Basic {:?} {}", best_sb_hull, year),
-            );
-            push_if_missing(
-                cand,
-                new_designs,
-                &mut budget,
-                &mut ship_slots_used,
-                &mut sb_slots_used,
-            );
-        }
     }
 
     // 3. Multi-era Bomber (require actual bomb slots unlocked; modernize to ramscoop + stronger bombs)
@@ -3116,9 +3064,7 @@ fn ensure_modern_designs_inner(
                     let st = compute_design_stats_for_race(d, &emp.tech, &emp.race);
                     let bpow = st.bomb_power + st.bomb_smart_pop;
                     let ram_ok = !c_st.is_ramscoop || st.is_ramscoop;
-                    bpow > 0
-                        && (profile.difficulty < AiDifficulty::Standard
-                            || (ram_ok && bpow * 10 >= c_bpow * 6))
+                    bpow > 0 && (ram_ok && bpow * 10 >= c_bpow * 6)
                 }
             });
             if c_bpow > 0 && !has_modern_bomber {
@@ -3139,10 +3085,7 @@ fn ensure_modern_designs_inner(
     } else {
         HullId::ColonyShip
     };
-    if profile.difficulty >= AiDifficulty::Standard
-        && ship_slots_used < 20
-        && hull_unlocked(emp, col_hull)
-    {
+    if ship_slots_used < 20 && hull_unlocked(emp, col_hull) {
         if let Some(cand) = build_utility_design_t2(
             emp,
             col_hull,
@@ -3206,7 +3149,6 @@ fn ensure_modern_designs_inner(
         let has_matching_fr = emp.designs.iter().any(|d| {
             d.hull == best_fr_hull
                 && (best_fr_hull == HullId::MediumFreighter
-                    || profile.difficulty < AiDifficulty::Standard
                     || !best_fr_is_ram
                     || compute_design_stats_for_race(d, &emp.tech, &emp.race).is_ramscoop)
         });
@@ -3291,11 +3233,7 @@ fn ensure_modern_designs_inner(
         let should_add_lr_scout = best_is_long
             && match existing_best_long_warp {
                 None => true,
-                Some(old_w) => {
-                    profile.difficulty >= AiDifficulty::Standard
-                        && ship_slots_used < 18
-                        && best_warp >= old_w + 2
-                }
+                Some(old_w) => ship_slots_used < 18 && best_warp >= old_w + 2,
             }
             && !emp.designs.iter().any(|d| {
                 d.hull == HullId::Scout && d.slots.iter().any(|s| s.component == best_eng)

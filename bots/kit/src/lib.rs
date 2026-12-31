@@ -7,16 +7,39 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sim_ai::ai::{plan_turn_with_profile, profile_for, AiArchetype};
 use sim_ai::ai_profile::AiProfile;
-use sim_core::state::{AiDifficulty, EmpireId, EmpireOrders, FleetId, PlayerView, ScannedFleet};
+use sim_core::state::{EmpireId, EmpireOrders, FleetId, PlayerView, ScannedFleet};
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 
 pub mod caution;
 pub mod forecast;
-pub mod rhythm;
+
+/// Plays at a human pace. Bots pass Expert's unpaced orders plus their own.
+pub mod rhythm {
+    use crate::Turn;
+    use sim_ai::rhythm::Attention;
+    use sim_core::state::{EmpireOrders, MinefieldId};
+    use std::collections::BTreeMap;
+
+    pub fn pace(
+        turn: &Turn,
+        mut orders: EmpireOrders,
+        worth: &BTreeMap<MinefieldId, f32>,
+    ) -> EmpireOrders {
+        orders.detonate_minefields = worth.keys().copied().collect();
+        // The same as the house Expert's.
+        let attention = Attention {
+            busy: 90,
+            quiet: 15,
+            expansion: 40,
+        };
+        sim_ai::rhythm::pace(&turn.view, attention, orders, worth)
+    }
+}
 
 pub use sim_ai;
 pub use sim_core;
+pub use sim_core::state::AiDifficulty;
 
 /// Hard protocol limit on `bot_state`, in bytes. Going over it is a fault.
 pub const MAX_STATE_BYTES: usize = 65_536;
@@ -91,26 +114,41 @@ pub fn turn_rng(turn: &Turn) -> ChaCha8Rng {
     ChaCha8Rng::seed_from_u64((u64::from(turn.turn_index) << 8) | u64::from(turn.view.empire.id))
 }
 
-/// The house Expert profile for this bot's race. Adjust it and pass it to [`orders_with_profile`].
+/// A house AI's profile for this bot's race. Adjust it and pass it to [`orders_with_profile`].
+pub fn house_profile(turn: &Turn, level: AiDifficulty) -> AiProfile {
+    profile_for(AiArchetype::Standard(level), turn.view.empire.race.prt)
+}
+
+/// Expert's profile without its yearly limit on actions: a bot adds its own orders first, then calls
+/// [`rhythm::pace`] on all of them.
 pub fn expert_profile(turn: &Turn) -> AiProfile {
-    profile_for(
-        AiArchetype::Standard(AiDifficulty::Expert),
-        turn.view.empire.race.prt,
-    )
+    AiProfile {
+        attention: None,
+        // Bots that want these have their own.
+        frontier_forts: false,
+        gate_routes: false,
+        lean_battleships: false,
+        ..house_profile(turn, AiDifficulty::Expert)
+    }
 }
 
 pub fn orders_with_profile(turn: &Turn, profile: &AiProfile) -> EmpireOrders {
     plan_turn_with_profile(&turn.view, profile, &mut turn_rng(turn))
 }
 
-/// Exactly what the house Expert would do this turn.
+/// Exactly what a house AI does this turn.
+pub fn house_orders(turn: &Turn, level: AiDifficulty) -> EmpireOrders {
+    orders_with_profile(turn, &house_profile(turn, level))
+}
+
+/// What Expert would do this turn with no limit on actions. See [`expert_profile`].
 pub fn expert_orders(turn: &Turn) -> EmpireOrders {
     orders_with_profile(turn, &expert_profile(turn))
 }
 
 /// Plain Expert as a bot: the baseline every bot has to beat.
 pub fn plan_expert(turn: &Turn, _state: Option<&str>) -> (EmpireOrders, Option<String>) {
-    (expert_orders(turn), None)
+    (house_orders(turn, AiDifficulty::Expert), None)
 }
 
 /// A tunable number. Native lab runs can override it with `KNOB_<name>=<value>` without a rebuild.

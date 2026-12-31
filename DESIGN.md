@@ -143,6 +143,17 @@ Every buildable item costs `Cost { resources, minerals: { ironium, boranium, ger
 ### 5.4 Non-Cheating Tiered AI
 `crates/sim_ai` (`ai.rs`, `ai_t1..t4.rs`, `ai_yards.rs`, `ai_freight.rs`) consumes strictly `PlayerView` across `Passive`, `Easy`, `Standard`, `Hard`, and `Expert` (plus frozen `sim_core::ai_legacy` and 4 single-strategy sparring bots).
 
+All four playing levels share the same logic, so a lower level never makes mistakes a higher one has been taught to avoid. `Skill::of` in `ai_profile.rs` holds everything that separates them:
+
+| Level | Ship designs | Ferries colonists from worlds at | Actions: busy / quiet / quiet while expanding |
+|---|---|---|---|
+| Easy | Basic, rarely updated | 85% full | 20 / 4 / 9 |
+| Standard | Up to date, with a cheap battleship when ironium is short | 60% | 46 / 8 / 20 |
+| Hard | Also answers enemy designs it has seen | 50% | 56 / 10 / 24 |
+| Expert | As Hard | 46% | 90 / 15 / 40 |
+
+An action is one order that changes something. Every fifth year is busy. `rhythm.rs` keeps the most pressing orders and drops the rest, which the AI plans again the next year. The caps make most of the difference in strength. Every level also builds a cheap fort over colonies within 150 ly of an enemy (`forts.rs`) and sends fleets through chains of stargates (`gates.rs`). The sparring bots have no cap, forts or chained gates.
+
 ---
 
 ## 6. Chunk 5 Sub-Specifications & Phase-Insertion Contracts

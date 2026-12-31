@@ -1,5 +1,5 @@
 [workspace]
-members = ["kit", "lab", "warcaster", "verdant", "magpie", "gatecrasher", "locust", "tripwire", "wraith", "house_expert"]
+members = ["kit", "lab", "warcaster", "verdant", "magpie", "gatecrasher", "locust", "tripwire", "wraith", "house"]
 resolver = "2"
 
 [workspace.package]
