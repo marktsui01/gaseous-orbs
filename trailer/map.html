@@ -1,0 +1,11 @@
+<!doctype html><html data-theme="classic"><head><link rel="stylesheet" href="/styles.css"><style>html,body{margin:0;background:#000;overflow:hidden}#c{position:fixed;inset:0;width:100vw;height:100vh}@font-face{font-family:M;src:url(/tr/font/m.woff2)}#yr{position:fixed;right:90px;top:70px;text-align:right;font:44px M;color:#fff;text-shadow:0 0 24px #000,0 0 8px #000}#yr small{display:block;font-size:15px;letter-spacing:.5em;color:#8fc6d8;margin:0 -.5em 10px 0}</style></head><body><canvas id="c"></canvas><div id="yr" hidden><small>YEAR</small><b id="yn" style="font-weight:400">2400</b></div><div id="tt" hidden></div><div id="co" hidden></div>
+<script type="module">
+import {StarmapView} from "/src/starmap.js";
+const q=new URLSearchParams(location.search);const seed=q.get('seed')||42;document.documentElement.dataset.theme=q.get('theme')||'classic';
+const cat=await (await fetch('/tr/catalog.json')).json();const Y=new Map();
+const load=async y=>{if(!Y.has(y)){const s=await (await fetch(`/tr/years/${seed}/${y}.json`)).json();Y.set(y,s)}return Y.get(y)};
+const m=new StarmapView(document.getElementById('c'),document.getElementById('tt'),document.getElementById('co'),new Proxy({},{get:()=>()=>null}));window.m=m;m.setCatalog?.(cat);
+window.frame=async(o)=>{const y0=Math.floor(o.year),u=o.year-y0;const a=await load(y0),b=await load(Math.min(110,y0+1));const next=new Map([...b.view.owned_fleets,...b.view.scanned_fleets].map(f=>[f.id,f]));
+const glide=f=>{const n=next.get(f.id);return n&&u>0?{...f,x:f.x+(n.x-f.x)*u,y:f.y+(n.y-f.y)*u}:f};
+m.gameState={...a,view:{...a.view,owned_fleets:a.view.owned_fleets.map(glide),scanned_fleets:a.view.scanned_fleets.map(glide)}};Object.assign(m,{camX:o.x,camY:o.y,scale:o.scale},o.set||{});if(o.layers)Object.assign(m.layers,o.layers);if(o.sizes)m.setMapSizes(o.sizes);m.render();document.getElementById('yn').textContent=2400+y0;return [a.view.width,a.view.height,a.view.year]};window.ready=1;
+</script></body></html>
