@@ -28,6 +28,8 @@ Platinum is 8 map pairs; 3 reps take about 30 seconds on 4 cores.
 - `--final` uses seeds that are kept for the last check. Do not tune against them.
 - `duel <bot> <bot>` and `league` play the bots against each other. Add `--against <bot>` to a duel to
   compare two bots with the same opponent on the same maps.
+- `royale` puts every bot and `--experts joat,pp,...` on one map, everyone for themselves. It prints places,
+  shares of the total score, and who took planets from whom. A large game takes about 3 minutes on one core.
 - `--eyes` prints the share of a bot's warships in deep space that the opponent saw.
 - `KNOB_NAME=0.7 cargo run ...` overrides a `bot_kit::knob("NAME", ...)` without a rebuild.
 
