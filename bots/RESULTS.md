@@ -268,3 +268,27 @@ Mean actions a year: Easy 8, Standard 14, Hard 16, Expert 23.
 
 `Ar` lost ground at every level. The likely cause is the action limit: on practice maps Expert without
 one scored 45% against the old Expert, and 25-30% with one.
+
+### Barges for Expert
+
+Expert now flies the barges Wraith started with (`crates/sim_ai/src/barges.rs`). The table above is from before that.
+Same race on both sides. No faults.
+
+| Race | Expert against itself without barges (8 pairs) | Expert against Hard (4 pairs) |
+| :--- | ---: | ---: |
+| He | 62.5% | 75% |
+| Ss | 71.9% | 100% |
+| Wm | 62.5% | 75% |
+| Ca | 71.9% | 100% |
+| Is | 75.0% | 100% |
+| Sd | 75.0% | 100% |
+| Pp | 75.0% | 100% |
+| It | 62.5% | 100% |
+| Joat | 81.2% | 100% |
+| Ar | 50.0%, never flies them | 100% |
+
+A single race's score can be off by 8 to 14 points. The other levels are unchanged: Hard against Standard gave the
+same scores before and after on four races.
+
+Expert's fuller lanes also give Wraith more to rob. Robberies a game, over 6 pairs each: 218 to 296 against `He`,
+and 78 to 150 against `Is`. Wraith still wins: 100% and 91.7%.

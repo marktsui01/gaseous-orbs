@@ -6,13 +6,13 @@
 
 mod corsair;
 mod freight;
-mod haul;
 mod heist;
 mod shroud;
 mod spies;
 mod veil;
 
 use bot_kit::forecast::Forecaster;
+use bot_kit::sim_ai::{ai_common::without_designs, barges};
 use bot_kit::sim_core::state::{EmpireOrders, ShipDesign};
 use bot_kit::{caution, rhythm, Turn};
 use magpie::Style;
@@ -39,7 +39,7 @@ struct Memory {
 
 /// Ships that only Wraith's own code may command.
 fn is_special(d: &ShipDesign) -> bool {
-    haul::is_barge(d) || heist::is_heist(d) || corsair::is_corsair(d) || spies::is_spy(d)
+    barges::is_barge(d) || heist::is_heist(d) || corsair::is_corsair(d) || spies::is_spy(d)
 }
 
 pub fn plan(turn: &Turn, state: Option<&str>) -> (EmpireOrders, Option<String>) {
@@ -47,16 +47,16 @@ pub fn plan(turn: &Turn, state: Option<&str>) -> (EmpireOrders, Option<String>) 
     let view = &turn.view;
     let common = Turn {
         turn_index: turn.turn_index,
-        view: magpie::without_designs(view, is_special),
+        view: without_designs(view, is_special),
     };
     let mut orders = magpie::wanted_orders(&common, &mut memory.raid, RAIDERS);
-    haul::plan(view, &mut orders);
+    barges::plan(view, &mut orders);
     heist::plan(view, &mut memory.heist, &mut orders);
     corsair::plan(view, &mut memory.corsair, &mut orders);
     spies::plan(view, &mut orders);
     shroud::cover(&view.empire, SHROUD, &mut orders);
     // Judge the war fleet's attacks. Raiders slip in where a fair fight would fail.
-    let war_fleet = magpie::without_designs(view, |d| is_special(d) || magpie::is_thief(d));
+    let war_fleet = without_designs(view, |d| is_special(d) || magpie::is_thief(d));
     let forecaster = Forecaster::new(&view.empire, FORECAST_BUDGET);
     caution::review(&war_fleet, &mut orders, &forecaster);
     // Expert's fleets and the raiders attack out of the dark. Convoys are hidden well enough already.

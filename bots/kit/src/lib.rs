@@ -128,6 +128,7 @@ pub fn expert_profile(turn: &Turn) -> AiProfile {
         frontier_forts: false,
         gate_routes: false,
         lean_battleships: false,
+        barges: false,
         ..house_profile(turn, AiDifficulty::Expert)
     }
 }

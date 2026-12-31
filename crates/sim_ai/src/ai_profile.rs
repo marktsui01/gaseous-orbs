@@ -25,6 +25,8 @@ pub struct AiTuningOverrides {
     pub bio_tech_bias: Option<i32>,
     // --- Production pacing knobs ---
     pub bomber_cap_scale_pct: Option<u32>,
+    /// Turns the barges on or off at any level.
+    pub barges: Option<bool>,
     // --- AR-specific macro & orbital-habitat knobs ---
     pub ar_early_research_pct: Option<u8>,
     pub ar_late_research_pct: Option<u8>,
@@ -118,6 +120,7 @@ struct Skill {
     designs: DesignSkill,
     /// Worlds fuller than this send colonists to growing ones.
     ferry_threshold_pct: u8,
+    barges: bool,
     attention: Attention,
 }
 
@@ -139,6 +142,7 @@ impl Skill {
         Self {
             designs,
             ferry_threshold_pct,
+            barges: level == AiDifficulty::Expert,
             attention,
         }
     }
@@ -181,6 +185,8 @@ pub struct AiProfile {
     pub frontier_forts: bool,
     /// Send fleets through chains of stargates.
     pub gate_routes: bool,
+    /// Fly barges that keep the busiest shipyards supplied, on top of the usual freighters.
+    pub barges: bool,
     /// How much this player gets done in a year. `None` is no limit.
     pub attention: Option<Attention>,
     /// Optional runtime overrides for zero-recompile parameter exploration (default: all `None`).
@@ -217,6 +223,9 @@ impl AiProfile {
         if let Some(v) = ov.aggression_power_ratio {
             self.aggression_power_ratio = v.clamp(0.5, 3.0);
         }
+        if let Some(v) = ov.barges {
+            self.barges = v;
+        }
         self.tuning = ov;
     }
 }
@@ -249,6 +258,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             lean_battleships: false,
             frontier_forts: false,
             gate_routes: false,
+            barges: false,
             attention: None,
             tuning: AiTuningOverrides::default(),
         },
@@ -278,6 +288,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             lean_battleships: false,
             frontier_forts: false,
             gate_routes: false,
+            barges: false,
             attention: None,
             tuning: AiTuningOverrides::default(),
         },
@@ -308,6 +319,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             lean_battleships: Skill::of(level).designs >= DesignSkill::General,
             frontier_forts: true,
             gate_routes: true,
+            barges: Skill::of(level).barges,
             attention: Some(Skill::of(level).attention),
             tuning: AiTuningOverrides::default(),
         },
@@ -337,6 +349,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             lean_battleships: false,
             frontier_forts: false,
             gate_routes: false,
+            barges: false,
             attention: None,
             tuning: AiTuningOverrides::default(),
         },
@@ -366,6 +379,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             lean_battleships: false,
             frontier_forts: false,
             gate_routes: false,
+            barges: false,
             attention: None,
             tuning: AiTuningOverrides::default(),
         },
@@ -395,6 +409,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             lean_battleships: false,
             frontier_forts: false,
             gate_routes: false,
+            barges: false,
             attention: None,
             tuning: AiTuningOverrides::default(),
         },
@@ -424,6 +439,7 @@ pub fn profile_for(archetype: AiArchetype, prt: Prt) -> AiProfile {
             lean_battleships: false,
             frontier_forts: false,
             gate_routes: false,
+            barges: false,
             attention: None,
             tuning: AiTuningOverrides::default(),
         },
@@ -500,6 +516,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_expert_flies_barges_unless_told_to() {
+        let profile = |level| profile_for(AiArchetype::Standard(level), Prt::He);
+        assert!(profile(AiDifficulty::Expert).barges);
+        assert!(!profile(AiDifficulty::Standard).barges);
+        let mut hard = profile(AiDifficulty::Hard);
+        assert!(!hard.barges);
+        hard.apply_overrides(AiTuningOverrides {
+            barges: Some(true),
+            ..Default::default()
+        });
+        assert!(hard.barges);
+    }
+
+    #[test]
     fn each_level_does_more_than_the_one_below() {
         let ladder = [
             AiDifficulty::Easy,
@@ -512,6 +542,7 @@ mod tests {
             let (low, high) = (&pair[0], &pair[1]);
             assert!(low.designs <= high.designs);
             assert!(low.ferry_threshold_pct > high.ferry_threshold_pct);
+            assert!(low.barges <= high.barges);
             assert!(low.attention.busy < high.attention.busy);
             assert!(low.attention.quiet < high.attention.quiet);
             assert!(low.attention.expansion < high.attention.expansion);

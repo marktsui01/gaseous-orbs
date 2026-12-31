@@ -9,11 +9,12 @@ use sim_core::turn::{
     fleet_cargo_capacity, fleet_free_warp, fleet_fuel_capacity, fleet_has_radiating,
     fleet_has_ramscoop, fleet_used_cargo,
 };
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ai_common::{
     at_same_pos, dist_sq_i32, fleet_is_moving, is_ally_empire, is_friendly_starbase_planet,
-    is_hostile_empire, is_teammate_empire, nearest_friendly_starbase, DesignIndex,
+    is_hostile_empire, is_teammate_empire, nearest_friendly_starbase, without_designs, DesignIndex,
 };
 pub use crate::ai_profile::{profile_for, AiArchetype, AiProfile, AiTuningOverrides};
 use crate::ai_t1;
@@ -390,18 +391,29 @@ pub fn plan_turn_with_profile(
     if profile.is_legacy {
         return sim_core::plan_turn_legacy(view, rng);
     }
-    let mut orders = if profile.frontier_forts {
-        let mut orders = plan_turn_modern(&crate::forts::hide_forts(view), profile, rng);
-        crate::forts::build_forts(view, &mut orders);
-        orders
+    // Forts and barges have their own code. The rest of the AI plans as if they were not there.
+    let fortless = if profile.frontier_forts {
+        Cow::Owned(crate::forts::hide_forts(view))
     } else {
-        plan_turn_modern(view, profile, rng)
+        Cow::Borrowed(view)
     };
+    let mut orders = if profile.barges {
+        let bargeless = without_designs(&fortless, crate::barges::is_barge);
+        plan_turn_modern(&bargeless, profile, rng)
+    } else {
+        plan_turn_modern(&fortless, profile, rng)
+    };
+    if profile.frontier_forts {
+        crate::forts::build_forts(view, &mut orders);
+    }
     if profile.lean_battleships {
         crate::lean_battleship::modernise(view, &mut orders);
     }
     if profile.gate_routes {
         crate::gates::route_fleets(view, &mut orders);
+    }
+    if profile.barges {
+        crate::barges::plan(&fortless, &mut orders);
     }
     match profile.attention {
         Some(attention) => crate::rhythm::pace(view, attention, orders, &BTreeMap::new()),

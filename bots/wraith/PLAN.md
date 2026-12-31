@@ -169,13 +169,15 @@ WASM sandbox.
 
 **Code layout**
 
-- `bots/wraith/src/`: `lib.rs` (`plan`), `haul.rs`, `heist.rs`, `corsair.rs`, `spies.rs`, `shroud.rs`,
+- `bots/wraith/src/`: `lib.rs` (`plan`), `heist.rs`, `corsair.rs`, `spies.rs`, `shroud.rs`,
   `veil.rs`, `freight.rs`.
 - Magpie's `raid` and `thief` become public and take a `Style`. Magpie's own style must keep today's
   behaviour exactly, so there is one copy of the raiding code.
 - `bot_kit::forecast` and `bot_kit::caution` came from Warcaster, which still uses them.
 
 **Haul**
+
+Haul now lives in `crates/sim_ai/src/barges.rs`, and the house Expert uses it too.
 
 - Send minerals to the five worlds with the most factories. Take them from the others, leaving each enough
   for its own queue. Load the mineral the target lacks; skip Boranium unless it is short.

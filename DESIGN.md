@@ -141,7 +141,7 @@ Every buildable item costs `Cost { resources, minerals: { ironium, boranium, ger
   - Weapons fire in descending Initiative order (ties broken via seeded `ChaCha8Rng`): beams hit shields first (`100%` hit rate, up to `10%` range falloff, sappers drain shields only, gatlings sweep all in-range enemies); torpedoes/missiles roll diminishing-returns accuracy from `(base_accuracy, computer_bonus - jammer)` (clamped `5%..99%`; misses deal `1/8` splash damage to shields) and split `50%` shield / `50%` armor per hit (`1` ship kill max per missile; once shields drop, standard torpedoes deal `100%` to armor while Capital Missiles deal `2×` damage).
 
 ### 5.4 Non-Cheating Tiered AI
-`crates/sim_ai` (`ai.rs`, `ai_t1..t4.rs`, `ai_yards.rs`, `ai_freight.rs`) consumes strictly `PlayerView` across `Passive`, `Easy`, `Standard`, `Hard`, and `Expert` (plus frozen `sim_core::ai_legacy` and 4 single-strategy sparring bots).
+`crates/sim_ai` (`ai.rs`, `ai_t1..t4.rs`, `ai_yards.rs`, `ai_freight.rs`, `barges.rs`) consumes strictly `PlayerView` across `Passive`, `Easy`, `Standard`, `Hard`, and `Expert` (plus frozen `sim_core::ai_legacy` and 4 single-strategy sparring bots).
 
 All four playing levels share the same logic, so a lower level never makes mistakes a higher one has been taught to avoid. `Skill::of` in `ai_profile.rs` holds everything that separates them:
 
@@ -151,6 +151,8 @@ All four playing levels share the same logic, so a lower level never makes mista
 | Standard | Up to date, with a cheap battleship when ironium is short | 60% | 46 / 8 / 20 |
 | Hard | Also answers enemy designs it has seen | 50% | 56 / 10 / 24 |
 | Expert | As Hard | 46% | 90 / 15 / 40 |
+
+Expert also flies barges (`barges.rs`): large freighters that loop from worlds with minerals to spare to its five busiest shipyards. A loop is one order, so it costs few actions. `Skill::barges` turns this on, and `AiTuningOverrides::barges` can set it at any level. `Ar` never flies them, because it has no factories.
 
 An action is one order that changes something. Every fifth year is busy. `rhythm.rs` keeps the most pressing orders and drops the rest, which the AI plans again the next year. The caps make most of the difference in strength. Every level also builds a cheap fort over colonies within 150 ly of an enemy (`forts.rs`) and sends fleets through chains of stargates (`gates.rs`). The sparring bots have no cap, forts or chained gates.
 
