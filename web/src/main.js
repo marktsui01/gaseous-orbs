@@ -38,7 +38,7 @@ import { ArenaModalController } from "./arena.js";
 import { DesignerController } from "./designer.js";
 import { describeMapHit } from "./map_touch.js";
 import { shipIconSvg, shipLegendHtml, SHIP_TYPES } from "./ship_icons.js";
-import { renderInspector } from "./planet_panel.js";
+import { renderInspector, spectatorColonies, spectatorFleets } from "./planet_panel.js";
 import { ReportsController } from "./reports.js";
 import { DEFAULT_MAP_LAYERS, formatCompactMass, formatCompactPop, StarmapView } from "./starmap.js";
 import { RaceWizardController } from "./race_wizard.js";
@@ -509,16 +509,22 @@ function applyMobileSheetState() {
 /** What the sheet's ‹ › buttons step through: your planets or your fleets, and the one showing. */
 function sheetPicker() {
   const view = state.gameState?.view;
-  if (!view || state.activeTab === "tech" || state.gameState.spectator_omniscient) return null;
+  if (!view || state.activeTab === "tech") return null;
   const { type, id } = state.selection;
   const isFleet = state.activeTab === "fleet";
-  const items = (isFleet ? view.owned_fleets : view.owned_planets) || [];
+  const omni = state.gameState.spectator_omniscient;
+  const listFilter = state.spectatorListFilter ?? "all";
+  const items = omni
+    ? isFleet
+      ? spectatorFleets(state.gameState, listFilter, state.fleetSearchQuery)
+      : spectatorColonies(state.gameState, listFilter, state.planetSearchQuery)
+    : (isFleet ? view.owned_fleets : view.owned_planets) || [];
   const isIdle = isFleet ? isFleetIdle : isPlanetIdle;
   return {
     items,
     // The panels show the first one when nothing of that type is selected
-    currentId: isFleet && state.scannedFleet ? null : type === state.activeTab ? id : items[0]?.id,
-    idle: items.filter((it) => isIdle(state.gameState, it)).length,
+    currentId: isFleet && state.scannedFleet ? (omni ? state.scannedFleet.id : null) : type === state.activeTab ? id : items[0]?.id,
+    idle: omni ? 0 : items.filter((it) => isIdle(state.gameState, it)).length,
     noun: isFleet ? ["fleet", "fleets"] : ["colony", "colonies"],
     select: isFleet ? (fid) => focusFleet(fid) : (pid) => focusPlanet(pid),
   };
@@ -530,7 +536,7 @@ function renderSheetHeader() {
   const picker = sheetPicker();
   let title = "Tech & Turn Log";
   if (state.activeTab === "fleet") {
-    title = state.scannedFleet?.name || view?.owned_fleets?.find((f) => f.id === picker?.currentId)?.name || "Fleets";
+    title = state.scannedFleet?.name || picker?.items.find((f) => f.id === picker.currentId)?.name || "Fleets";
   } else if (state.activeTab === "planet") {
     const pid = state.selection.type === "planet" ? state.selection.id : picker?.currentId ?? state.lastPlanetId;
     title = view?.planet_reports?.find((p) => p.id === pid)?.name || "Colonies";
@@ -587,6 +593,11 @@ function openMapChooser(hits, onPick, { forPlot = false } = {}) {
   if (!box || !list) return;
   // An open sheet would cover the list
   if (isPhoneLayout()) setMobileSheet("closed");
+  // It also takes the place of the replay controls, and the ships would move on under it
+  if (state.replayActive && !state.replayPaused) {
+    state.replayPaused = true;
+    syncTimelineControls();
+  }
   document.getElementById("map-chooser-title").textContent = forPlot ? "Send the fleet to…" : "Which one?";
   list.innerHTML = hits
     .map((hit, idx) => {
@@ -701,15 +712,19 @@ function syncToastBottom() {
     const replayBar = els.replayBar;
     const specVisible = Boolean(specBar && !specBar.classList.contains("hidden"));
     const specH = specVisible ? Math.ceil(specBar.getBoundingClientRect().height) : 0;
-    const replayBottom = specVisible && specH > 0 ? specH + 16 : 10;
+    const replayVisible = Boolean(replayBar && !replayBar.classList.contains("hidden"));
+    // Sideways the two stand side by side when there is room
+    const beside =
+      specVisible && replayVisible && specBar.getBoundingClientRect().right <= replayBar.getBoundingClientRect().left;
+    const replayBottom = specVisible && specH > 0 && !beside ? specH + 16 : 10;
     if (pane) {
       pane.style.setProperty("--mob-replay-bottom", `${replayBottom}px`);
     }
-    const replayVisible = Boolean(replayBar && !replayBar.classList.contains("hidden"));
     const replayH = replayVisible ? Math.ceil(replayBar.getBoundingClientRect().height) : 0;
     let stackH = 0;
     if (specVisible && specH > 0) stackH += specH + 10;
-    if (replayVisible && replayH > 0) stackH += replayH + 6 + (specVisible ? 0 : 4);
+    if (beside) stackH = Math.max(stackH, replayH + 10);
+    else if (replayVisible && replayH > 0) stackH += replayH + 6 + (specVisible ? 0 : 4);
     if (pane) {
       pane.style.setProperty("--mob-bottom-stack-h", `${stackH}px`);
     }
@@ -1119,6 +1134,7 @@ const starmap = new StarmapView(
       revealOnMap(state.gameState?.view?.owned_fleets?.find((f) => f.id === fleetId));
     },
     onInspectScannedFleet: (fl) => {
+      state.pickerOpen = false;
       setScannedFleet(fl);
       setTab("fleet");
       if (isPhoneLayout() && state.mobileSheet === "closed") setMobileSheet("half");
@@ -1403,6 +1419,10 @@ function isReplayBarVisible() {
     state.gameState &&
       (state.replayActive || (isSpectating() && getTimelineNav().branchPath.length >= 2))
   );
+}
+
+function spectatorYearLabel(year, latest) {
+  return isPhoneLayout() ? `${year}/${latest}` : `Yr ${year} / ${latest}`;
 }
 
 function syncBottomOverlayClasses() {
@@ -2317,8 +2337,8 @@ function syncTimelineControls() {
       const isPlaying = state.replayActive && !state.replayPaused;
       if (els.replayStatus && !state.replayScrubbing) {
         els.replayStatus.textContent = isSpec
-          ? `Yr ${gs.game_status.year} / ${latestYear}`
-          : `Yr ${gs.game_status.year} (${bName})`;
+          ? spectatorYearLabel(gs.game_status.year, latestYear)
+          : `Yr ${gs.game_status.year}${isPhoneLayout() ? "" : ` (${bName})`}`;
       }
       if (els.btnReplayPlay) {
         els.btnReplayPlay.textContent = isPlaying ? "||" : "▶";
@@ -5936,7 +5956,7 @@ function wireStaticControls() {
     if (node && els.replayStatus) {
       const hasB = Boolean(node.has_battles || Number(node.battle_count || 0) > 0);
       els.replayStatus.textContent = isSpectating()
-        ? `Yr ${node.year} / ${lastNode?.year ?? node.year}${hasB ? " ⚔" : ""}`
+        ? `${spectatorYearLabel(node.year, lastNode?.year ?? node.year)}${hasB ? " ⚔" : ""}`
         : `Yr ${node.year}${hasB ? " ⚔" : ""}`;
     }
   });

@@ -3275,6 +3275,16 @@ html[data-text-scale="130"] .toast-container {
     display: flex;
   }
 
+  /* The list takes the place of whatever stands at the foot of the map */
+  .starmap-pane:has(> .map-chooser:not(.hidden)) :is(.replay-bar, .mobile-spectator-bar, .past-turn-banner) {
+    visibility: hidden;
+  }
+
+  /* Menu has the scores too: this room is for the game's name and the year */
+  #btn-spectator-scores {
+    display: none;
+  }
+
   .sheet-head-row {
     display: flex;
     gap: 6px;
@@ -4237,6 +4247,44 @@ html[data-text-scale="130"] .toast-container {
     display: none;
   }
 
+  /* Turn controls in one row, beside the choice of empire where the screen is wide enough for both */
+  body.mobile-replay-active .replay-bar {
+    flex-wrap: nowrap;
+  }
+
+  body.mobile-replay-active .replay-bar .btn-icon {
+    flex-shrink: 0;
+    padding-inline: 4px;
+  }
+
+  body.mobile-replay-active .replay-scrubber {
+    flex: 1 1 60px;
+    width: auto;
+    min-width: 40px;
+  }
+
+  @media (min-width: 780px) {
+    body.mobile-spectating.mobile-replay-active:not(.mobile-sheet-open) .mobile-spectator-bar {
+      left: 8px;
+      right: auto;
+      width: 230px;
+    }
+
+    body.mobile-spectating.mobile-replay-active:not(.mobile-sheet-open) .replay-bar {
+      left: 244px;
+    }
+  }
+
+  /* With a panel open they keep to what is left of the map: just the steps, and the year */
+  body.mobile-sheet-open .replay-bar {
+    right: calc(min(48vw, 440px) + 8px);
+  }
+
+  body.mobile-sheet-open .mobile-spectator-bar,
+  body.mobile-sheet-open .replay-bar > :not(#btn-replay-prev, #btn-replay-play, #btn-replay-next, #replay-status) {
+    display: none !important;
+  }
+
   .mobile-plot-banner {
     top: 8px;
     right: 8px;
@@ -4613,6 +4661,11 @@ html[data-text-scale="130"] .toast-container {
     left: 84px !important;
     right: auto !important;
     width: min(340px, 52vw - 92px);
+  }
+
+  /* Above the turn controls beside the panel */
+  body.mobile-sheet-open.mobile-replay-active .toast-container {
+    bottom: 72px !important;
   }
 }
 

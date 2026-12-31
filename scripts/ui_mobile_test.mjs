@@ -1156,6 +1156,103 @@ async function main() {
     await cdp.waitFor(`document.getElementById("hud-year").textContent === "2401"`, "Mobile Solo 2v2 advanced to 2401", 12000);
     await cdp.screenshot(screenshotDir, "05_mobile_390_started_solo_2v2.png");
 
+    // Spectating: the list of things under the finger and the panels must not collide with the turn controls
+    await cdp.click("#btn-games-modal", "Open Sectors & Saves");
+    const soloToggle = `[...document.querySelectorAll("[data-toggle-spec-gid]")].find((b) => b.closest(".saved-game-row").textContent.includes("Mobile 2v2"))`;
+    await cdp.waitFor(`${soloToggle}?.dataset.specNext === "0"`, "The started game is listed, and public as new games are");
+    const soloGid = await cdp.eval(`Number(${soloToggle}.dataset.toggleSpecGid)`);
+    await cdp.click('[data-games-tab="public"]', "Public games");
+    await cdp.waitFor(`Boolean(document.querySelector('[data-pub-spectate="${soloGid}"]'))`, "Game listed as public");
+    await cdp.click(`[data-pub-spectate="${soloGid}"]`, "Spectate it");
+    await cdp.waitFor(
+      `document.body.classList.contains("mobile-spectating") && document.body.classList.contains("mobile-replay-active") && !document.querySelector(".modal-backdrop:not(.hidden)")`,
+      "Spectating with turn controls"
+    );
+    // The part of each control that something else covers, or that is off the screen
+    const covered = (selector) => `[...document.querySelectorAll(${JSON.stringify(selector)})].filter((el) => {
+      const r = el.getBoundingClientRect();
+      if (r.width < 1 || getComputedStyle(el).visibility === "hidden") return false;
+      return [[3, r.height / 2], [r.width - 3, r.height / 2], [r.width / 2, 3], [r.width / 2, r.height - 3]].some(([x, y]) => {
+        const hit = document.elementFromPoint(r.left + x, r.top + y);
+        // A disabled button lets the bar it stands on through
+        return !(hit && (el.contains(hit) || hit.contains(el)));
+      });
+    }).map((el) => el.id || el.textContent.trim())`;
+    for (const [w, h] of [[390, 844], [360, 560], [844, 390], [667, 342]]) {
+      const at = `spectating at ${w}x${h}`;
+      await setMobileViewport(cdp, w, h);
+      await new Promise((res) => setTimeout(res, 300));
+      await checkHudBarNoOverlap(at);
+      await checkTapTargets(at);
+      assert.deepEqual(await cdp.eval(covered(".replay-bar button, .replay-bar input, .mobile-spectator-bar select")), [], `Turn controls are clear, ${at}`);
+
+      // Fleets start in orbit of their homeworld, so tapping it must ask which one was meant
+      await cdp.eval(`document.querySelector('[data-mobile-nav="planet"]').click()`);
+      await cdp.eval(`document.querySelector('[data-mobile-nav="map"]').click(); document.getElementById("btn-zoom-fit").click()`);
+      let asked = false;
+      const spots = await cdp.eval(`(() => {
+        const r = document.getElementById("starmap-canvas").getBoundingClientRect();
+        const out = [];
+        for (let y = r.top + 12; y < r.bottom; y += 24) for (let x = r.left + 12; x < r.right; x += 24)
+          if (document.elementFromPoint(x, y)?.id === "starmap-canvas") out.push([x, y]);
+        return out;
+      })()`);
+      for (const [x, y] of spots) {
+        await cdp.touchTap(x, y);
+        asked = await cdp.eval(`(() => {
+          if (!document.getElementById("map-chooser").classList.contains("hidden") && document.querySelector("#map-chooser-list .map-choice-ship")) return true;
+          document.querySelector('[data-mobile-nav="map"]').click();
+          return false;
+        })()`);
+        if (asked) break;
+      }
+      assert(asked, `A crowded spot lists what is there, ${at}`);
+      const hiddenRows = await cdp.eval(`[...document.querySelectorAll("#btn-map-chooser-close, #map-chooser-list [data-choice]")].filter((el) => {
+        el.scrollIntoView({ block: "nearest" });
+        const r = el.getBoundingClientRect();
+        return [r.top + 4, r.bottom - 4].some((y) => !el.contains(document.elementFromPoint(r.left + r.width / 2, y)));
+      }).length`);
+      assert.equal(hiddenRows, 0, `Every row of the list can be tapped, ${at}`);
+
+      const picked = await cdp.eval(`(() => {
+        const row = document.querySelector("#map-chooser-list .map-choice-ship").closest("button");
+        const name = row.querySelector("strong").textContent;
+        row.click();
+        return name;
+      })()`);
+      await cdp.waitFor(`document.querySelector(".inspector-dock").getAnimations().length === 0`, "Panel has settled");
+      const first = await cdp.eval(`document.querySelector("#inspector-content .panel-box").textContent.trim()`);
+      assert(first.startsWith(picked.split(" #")[0]), `The ship that was tapped comes first, ${at}: ${picked} / ${first.slice(0, 60)}`);
+      if (w > h) {
+        assert.deepEqual(await cdp.eval(covered(".replay-bar button, .mobile-spectator-bar select")), [], `Turn controls stay clear of the panel, ${at}`);
+        const toastGap = await cdp.eval(`(() => {
+          const box = document.querySelector(".toast-container");
+          const probe = box.appendChild(Object.assign(document.createElement("div"), { className: "toast", textContent: "Test message" }));
+          const gap = document.getElementById("replay-bar").getBoundingClientRect().top - probe.getBoundingClientRect().bottom;
+          probe.remove();
+          return gap;
+        })()`);
+        assert(toastGap >= 0, `Messages stay above the turn controls, ${at}: ${toastGap}`);
+        assert(await cdp.eval(`document.getElementById("btn-replay-prev").getBoundingClientRect().width >= 43.5`), `Turns can be stepped beside the panel, ${at}`);
+      }
+      await cdp.click("#btn-sheet-picker", "Unfold the fleets");
+      const listed = `document.querySelectorAll("#inspector-content [data-pick-fleet]").length`;
+      const all = await cdp.eval(listed);
+      assert(all >= 2, `Fleets of every empire are listed, ${at}`);
+      await cdp.eval(`(() => {
+        const box = document.getElementById("fleet-quick-search");
+        box.value = "zzz";
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      assert.equal(await cdp.eval(listed), 0, `The filter box filters, ${at}`);
+      await cdp.eval(`(() => {
+        const box = document.getElementById("fleet-quick-search");
+        box.value = "";
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+        document.querySelector('[data-mobile-nav="map"]').click();
+      })()`);
+    }
+
     assert.deepEqual(cdp.consoleErrors, [], `Mobile console errors: ${cdp.consoleErrors.join(" | ")}`);
     assert.deepEqual(cdp.pageExceptions, [], `Mobile page exceptions: ${cdp.pageExceptions.join(" | ")}`);
 
