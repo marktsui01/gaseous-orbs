@@ -1,6 +1,6 @@
 # Turn Briefing: One Decision at a Time (TODO)
 
-**Status:** *Planned, not started.* This is a design note for later. Nothing here is in the game yet.
+**Status:** *Planned.* This is a design note for later. Only the new-colony template (§10) is in the game.
 
 The turn briefing replaces "hunt through the panels for what needs doing" with one button that hands
 you the next open decision, in plain words, with a suggested answer. When nothing is left, the same
@@ -203,7 +203,23 @@ playing the game, and should be cut back.
 2. **Early game:** should suggestions stay off for the first 20–30 years, when each choice matters most and
    there are few? That would be "automation earned at scale", literally.
 3. **Desktop:** the same button, or keep the warnings list there?
-4. **Memory:** should "always do this" exist (say, new colonies always start with the same queue)? Queue
-   templates cover part of this already.
+4. **Memory:** should "always do this" exist beyond the new-colony template (§10)?
 5. **Skip length:** is 10 years right, or should it run until something happens?
 6. **New players:** should the cards double as the tutorial?
+
+## 10. What exists so far
+
+**New-colony template** (`web/src/colony_template.js`). The player saves any build queue with *Use for new
+colonies*. When colonies have nothing built or queued, a card on the map offers it: use for all, choose,
+or not now. It is never applied unasked, and each colony is offered it once. It is kept in the browser
+(`localStorage`), per account and game, so it does not follow the player to another device; the server and
+the save format know nothing of it. A new game starts from the last template, without ship designs.
+
+## 11. Idle fleets by role (proposed)
+
+"Idle" means different things: an idle warship is waste, a parked freighter is fine, and a tanker beside
+the fleet it serves is doing its job. `fleetShipType()` already tells them apart.
+
+- **Warships and bombers:** always named one by one when idle.
+- **Freighters:** a *Reserve* state, apart from *Guard*, that leaves the idle count and the idle markers.
+- **Front line:** a list of the player's warships and tankers by place, with fuel, damage and enemies near.

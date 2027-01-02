@@ -167,6 +167,18 @@
           <div id="map-chooser-list" class="map-chooser-list"></div>
         </div>
 
+        <section id="colony-card" class="colony-card hidden" aria-labelledby="colony-card-title">
+          <div class="colony-card-text">
+            <strong id="colony-card-title"></strong>
+            <div id="colony-card-detail" class="muted"></div>
+          </div>
+          <div class="row-actions">
+            <button id="btn-colony-card-use" class="btn btn-sm btn-primary" type="button"></button>
+            <button id="btn-colony-card-choose" class="btn btn-sm" type="button"></button>
+            <button id="btn-colony-card-skip" class="btn btn-sm" type="button">Not now</button>
+          </div>
+        </section>
+
         <div id="mobile-plot-banner" class="mobile-plot-banner hidden mobile-only">
           <span id="mobile-plot-label">Tap stars or space to plot waypoint</span>
           <button id="btn-mobile-plot-done" class="btn btn-sm btn-primary">Done</button>
@@ -549,6 +561,16 @@
   </div>
 
   <!-- Jump Picker Modal (/) -->
+  <div id="modal-colonies" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="New Colony Template">
+    <div class="modal-card modal-md">
+      <div class="modal-header">
+        <h2>New Colony Template</h2>
+        <button class="btn-icon modal-close" data-close="modal-colonies" aria-label="Close">✕</button>
+      </div>
+      <div id="colonies-body" class="modal-body"></div>
+    </div>
+  </div>
+
   <div id="modal-jump" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Quick Jump Picker">
     <div class="modal-card modal-md">
       <div class="modal-header">

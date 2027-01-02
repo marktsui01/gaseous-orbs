@@ -2438,6 +2438,71 @@ async function main() {
       rimLabelBox,
       TOUCH_SLOP,
     } = await import(pathToFileURL(path.join(ROOT, "web", "src", "map_touch.js")).href);
+    // New-colony template: who is offered it, what goes in it, and what the browser remembers
+    {
+      const ct = await import(pathToFileURL(path.join(ROOT, "web", "src", "colony_template.js")).href);
+      const world = (id, extra = {}) => ({ id, name: `W${id}`, x: 0, y: 0, mines: 0, factories: 0, population: 2500, queue: [], ...extra });
+      const gs = {
+        view: {
+          empire: { designs: [{ id: 1, name: "Scout" }, { id: 2, name: "Fort" }], race: { prt: "Joat", lrts: [] } },
+          owned_planets: [
+            world(1, { is_homeworld: true }),
+            world(2),
+            world(3, { factories: 4 }),
+            world(4, { queue: [{ kind: "AutoMine", count: 5 }] }),
+            world(5, { has_scanner: true, starbase: { design_id: 2 } }),
+          ],
+          planet_reports: [],
+          owned_fleets: [],
+        },
+        staged_orders: {},
+      };
+      const ids = (list) => list.map((p) => p.id);
+      assert.deepEqual(ids(ct.newColonies(gs)), [2, 5], "Only worlds with nothing built or queued are new");
+      assert.deepEqual(ids(ct.newColonies(gs, [2])), [5], "A colony is offered the template once");
+      const staged = { ...gs, staged_orders: { planet_queues: { 2: [{ kind: "Mine", count: 1 }] } } };
+      assert.deepEqual(ids(ct.newColonies(staged)), [5], "Orders given this year count");
+
+      const queue = [
+        { kind: "AutoFactory", count: 10, partial_paid: { resources: 7 } },
+        { kind: "Scanner", count: 1 },
+        { kind: { Ship: 1 }, count: 2 },
+        { kind: { Starbase: 2 }, count: 1 },
+        { kind: "AutoPacketMixed", count: 1 },
+      ];
+      const items = ct.templateItemsFrom(queue, gs.view.empire.designs);
+      assert.deepEqual(items.map((i) => i.kind), ["Scanner", { Starbase: 2 }, "AutoFactory"], "Ships and packets are left out");
+      assert(!items[2].partial_paid.resources, "What was paid on one planet stays there");
+      assert.equal(ct.describeTemplate(items, gs.view.empire.designs), "Planetary Scanner, Fort, Auto Factory ×10");
+      assert.deepEqual(ct.templateForPlanet(gs, items, gs.view.owned_planets[4]).map((i) => i.kind), ["AutoFactory"], "Nothing it has already");
+      assert(ct.sameQueue(queue.slice(0, 1), [{ kind: "AutoFactory", count: 10 }]));
+
+      const box = new Map();
+      const store = { getItem: (k) => box.get(k) ?? null, setItem: (k, v) => box.set(k, v) };
+      const mem = new ct.ColonyTemplates(store);
+      assert.deepEqual(mem.items(1, 7), []);
+      mem.save(1, 7, items);
+      mem.markHandled(1, 7, [2, 99], [1, 2, 3]);
+      const again = new ct.ColonyTemplates(store);
+      assert.equal(again.items(1, 7).length, 3);
+      assert.deepEqual(again.handled(1, 7), [2], "Worlds no longer owned are forgotten");
+      assert.deepEqual(again.items(1, 8).map((i) => i.kind), ["Scanner", "AutoFactory"], "Another game starts from it, without this game's designs");
+      assert.deepEqual(again.handled(1, 8), []);
+      assert.deepEqual(again.items(2, 7), [], "Another account does not see it");
+      again.save(1, 7, []);
+      assert.deepEqual(again.items(1, 7), [], "Deleting sticks");
+      for (let g = 100; g < 140; g += 1) again.save(1, g, items);
+      assert.equal(again.items(1, 139).length, 3);
+      assert(JSON.parse([...box.values()][0]).order.length <= 30, "Old games are dropped");
+      box.set([...box.keys()][0], "not json");
+      assert.deepEqual(again.items(1, 139), [], "Damaged storage is ignored");
+
+      const quiet = computePreTurnAlerts(gs, null, [2, 5]).alerts;
+      assert.equal(quiet.filter((a) => a.target.type === "new_colonies").length, 1, "New colonies share one line");
+      const idleIds = quiet.filter((a) => /Idle build queue/.test(a.detail)).map((a) => a.target.id);
+      assert.deepEqual(idleIds, [1, 3], "And are not listed as idle too");
+    }
+
     const lblBounds = { x1: 0, y1: 0, x2: 390, y2: 500 };
     const rimOpts = { w: 80, h: 16, bounds: lblBounds };
     const rimAlone = rimLabelBox([{ sx: 200, sy: 200, r: 50 }], rimOpts);

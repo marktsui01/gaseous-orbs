@@ -1253,6 +1253,76 @@ async function main() {
       })()`);
     }
 
+    // New colonies: make a template on one, use it on the rest, and keep it after a reload
+    const colonyGame = await cdp.eval(`(async () => {
+      const call = async (path, body) => {
+        const res = await fetch(path, {
+          method: body ? "POST" : "GET",
+          headers: { "Content-Type": "application/json", Authorization: "Bearer " + sessionStorage.getItem("stars_active_token_v1") },
+          body: body && JSON.stringify(body),
+        });
+        if (!res.ok) throw new Error(path + " " + res.status + " " + (await res.text()));
+        return res.json();
+      };
+      const solo = await call("/api/games", { name: "Colonies", seed: 11, num_planets: 16, num_empires: 2 });
+      const save = await call("/api/games/" + solo.game_id + "/export");
+      const free = Object.values(save.universe.planets).filter((p) => p.owner == null).slice(0, 3);
+      for (const p of free) Object.assign(p, { owner: save.human_empire_id, population: 2500 });
+      const made = await call("/api/games/import", save);
+      for (const key of Object.keys(localStorage)) if (key.startsWith("stars_last_game_id")) localStorage.setItem(key, made.game_id);
+      return { id: made.game_id, colonies: free.length };
+    })()`);
+    assert.equal(colonyGame.colonies, 3);
+    const openColonyGame = async () => {
+      await cdp.send("Page.navigate", { url: baseUrl });
+      await cdp.waitFor(`document.getElementById("colony-card")?.offsetHeight > 0`, "New colony card", 12000);
+    };
+    const cardText = `document.getElementById("colony-card").textContent.replace(/\\s+/g, " ").trim()`;
+    await setMobileViewport(cdp, 390, 844);
+    await openColonyGame();
+    for (const [w, h] of [[390, 844], [360, 560], [844, 390], [667, 342]]) {
+      const at = `new colonies at ${w}x${h}`;
+      await setMobileViewport(cdp, w, h);
+      await new Promise((res) => setTimeout(res, 300));
+      await checkTapTargets(at);
+      assert.deepEqual(await cdp.eval(covered(".colony-card button, .map-zoom-group button")), [], `Card and map buttons are clear, ${at}`);
+      const overlap = await cdp.eval(`(() => {
+        const box = document.querySelector(".toast-container");
+        const probe = box.appendChild(Object.assign(document.createElement("div"), { className: "toast", textContent: "Test message" }));
+        const gap = document.getElementById("colony-card").getBoundingClientRect().top - probe.getBoundingClientRect().bottom;
+        probe.remove();
+        return gap;
+      })()`);
+      assert(overlap >= 0, `Messages stay off the card, ${at}: ${overlap}`);
+    }
+    await setMobileViewport(cdp, 390, 844);
+    assert.match(await cdp.eval(cardText), /^3 new colonies.*Make a template/);
+    await cdp.click("#btn-colony-card-use", "Make a template");
+    await cdp.click("[data-open-colony]", "Open the first colony");
+    await cdp.waitFor(`Boolean(document.querySelector('[data-add-q="AutoFactory:10"]'))`, "Build queue shown");
+    assert.equal(await cdp.eval(`document.getElementById("colony-card").offsetHeight`), 0, "The card makes way for the panel");
+    await cdp.eval(`document.querySelector('[data-add-q="AutoFactory:10"]').click()`);
+    await cdp.eval(`document.querySelector('[data-add-q="AutoMine:10"]').click()`);
+    await cdp.eval(`document.getElementById("btn-colony-template-save").click()`);
+    assert.equal(await cdp.eval(`Boolean(document.getElementById("btn-colony-template-save"))`), false, "Saved");
+    await cdp.eval(`document.querySelector('[data-mobile-nav="map"]').click()`);
+    assert.match(await cdp.eval(cardText), /^2 new colonies.*Auto Factory ×10, Auto Mine ×10.*Use for all/);
+    await cdp.click("#btn-colony-card-choose", "Choose colonies");
+    await cdp.eval(`document.querySelector("[data-colony]").click()`);
+    await cdp.click("#btn-colonies-apply", "Use it on one");
+    assert.match(await cdp.eval(cardText), /^New colony: /);
+    await cdp.waitFor(
+      `(async () => {
+        const res = await fetch("/api/games/${colonyGame.id}", { headers: { Authorization: "Bearer " + sessionStorage.getItem("stars_active_token_v1") } });
+        return Object.keys((await res.json()).staged_orders.planet_queues).length === 2;
+      })()`,
+      "Both queues saved on the server"
+    );
+    await openColonyGame();
+    assert.match(await cdp.eval(cardText), /^New colony: .*Auto Factory ×10/, "The template survives a reload");
+    await cdp.click("#btn-colony-card-skip", "Not now");
+    assert.equal(await cdp.eval(`document.getElementById("colony-card").offsetHeight`), 0, "Not now puts it away");
+
     assert.deepEqual(cdp.consoleErrors, [], `Mobile console errors: ${cdp.consoleErrors.join(" | ")}`);
     assert.deepEqual(cdp.pageExceptions, [], `Mobile page exceptions: ${cdp.pageExceptions.join(" | ")}`);
 

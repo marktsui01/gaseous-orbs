@@ -35,6 +35,7 @@ import {
   upsertSavedAccount,
 } from "./api.js";
 import { ArenaModalController } from "./arena.js";
+import { ColonyTemplates, describeTemplate, newColonies, templateForPlanet, templateItemsFrom } from "./colony_template.js";
 import { DesignerController } from "./designer.js";
 import { describeMapHit } from "./map_touch.js";
 import { shipIconSvg, shipLegendHtml, SHIP_TYPES } from "./ship_icons.js";
@@ -648,6 +649,8 @@ function handleAlertTargetClick(alertItem) {
   if (t.type === "vcr") {
     openModal("modal-vcr");
     vcrViewer.open(state.gameState?.view?.recent_replays || [], t.index || 0, state.catalog, empireNames());
+  } else if (t.type === "new_colonies") {
+    openColoniesModal();
   } else if (t.type === "planet") {
     focusPlanet(t.id, { center: true, openSheetHalf: true });
   } else if (t.type === "planet_idle_filter") {
@@ -656,6 +659,151 @@ function handleAlertTargetClick(alertItem) {
   } else if (t.type === "fleet") {
     focusFleet(t.id, { center: true, openSheetHalf: true });
   }
+}
+
+const colonyTemplates = new ColonyTemplates(localStorage);
+const colonyTemplateKey = () => [state.authUser?.id ?? 0, state.gameState?.game_id];
+const colonyTemplateItems = () => colonyTemplates.items(...colonyTemplateKey());
+
+/** New colonies still waiting for a first build queue. */
+function waitingColonies() {
+  const gs = state.gameState;
+  if (!gs || gs.spectator) return [];
+  return newColonies(gs, colonyTemplates.handled(...colonyTemplateKey()));
+}
+
+function markColoniesHandled(ids) {
+  const owned = state.gameState.view.owned_planets.map((p) => p.id);
+  colonyTemplates.markHandled(...colonyTemplateKey(), ids, owned);
+}
+
+function saveColonyTemplate(queue) {
+  const emp = state.gameState?.view?.empire;
+  const items = templateItemsFrom(queue, emp?.designs, emp?.race?.prt === "Ar");
+  if (!items.length) return;
+  if (!colonyTemplates.save(...colonyTemplateKey(), items)) {
+    toast("This browser would not save the template.", true);
+    return;
+  }
+  renderHud();
+  renderCurrentInspector();
+  const leftOut = items.length < queue.length ? " Ships and packets were left out: a new colony can't build them." : "";
+  toast(`Saved for new colonies.${leftOut}`);
+}
+
+/** Fills the empty queues among these planets from the template. */
+function applyColonyTemplate(planetIds) {
+  if (isServerBusy() || isSpectating()) return;
+  const gs = state.gameState;
+  const queues = gs.view.owned_planets
+    .filter((p) => planetIds.includes(p.id) && isPlanetIdle(gs, p))
+    .map((p) => [p, templateForPlanet(gs, colonyTemplateItems(), p)])
+    .filter(([, queue]) => queue.length);
+  if (!queues.length) {
+    toast("Nothing in the template can be built there.", true);
+    return;
+  }
+  markColoniesHandled(queues.map(([p]) => p.id));
+  updateOrders((orders) => {
+    orders.planet_queues = orders.planet_queues || {};
+    for (const [p, queue] of queues) orders.planet_queues[String(p.id)] = queue;
+  });
+  toast(queues.length === 1 ? `${queues[0][0].name} uses your template.` : `${queues.length} colonies use your template.`);
+}
+
+function renderColonyCard() {
+  const card = document.getElementById("colony-card");
+  if (!card) return;
+  const colonies = waitingColonies();
+  const tl = state.gameState?.timeline;
+  const isPast = state.gameState?.mode !== "multi" && tl && !tl.is_leaf;
+  const show = colonies.length > 0 && !isPast && !state.replayActive && !state.gameState.viewer_submitted;
+  card.classList.toggle("hidden", !show);
+  document.body.classList.toggle("colony-card-open", show);
+  if (!show) {
+    syncToastBottom();
+    return;
+  }
+  const items = colonyTemplateItems();
+  const usable = templateForPlanet(state.gameState, items, colonies[0]);
+  const one = colonies.length === 1;
+  document.getElementById("colony-card-title").textContent = one
+    ? `New colony: ${colonies[0].name}`
+    : `${colonies.length} new colonies`;
+  document.getElementById("colony-card-detail").textContent = usable.length
+    ? `Your template: ${describeTemplate(usable, state.gameState.view.empire.designs)}`
+    : "Nothing to build yet.";
+  const use = document.getElementById("btn-colony-card-use");
+  const choose = document.getElementById("btn-colony-card-choose");
+  use.textContent = !usable.length ? "Make a template" : one ? "Use template" : "Use for all";
+  choose.textContent = one ? "Open colony" : "Choose";
+  use.onclick = () => (usable.length ? applyColonyTemplate(colonies.map((p) => p.id)) : openColoniesModal());
+  choose.onclick = () => (one ? focusPlanet(colonies[0].id, { openSheetHalf: true }) : openColoniesModal());
+  document.getElementById("btn-colony-card-skip").onclick = () => {
+    markColoniesHandled(colonies.map((p) => p.id));
+    renderHud();
+  };
+  syncToastBottom();
+}
+
+/** The saved template, and which of the waiting colonies should get it. */
+function openColoniesModal() {
+  const body = document.getElementById("colonies-body");
+  if (!body || !state.gameState) return;
+  const items = colonyTemplateItems();
+  const colonies = waitingColonies();
+  const reports = new Map(state.gameState.view.planet_reports.map((r) => [r.id, r]));
+  const isAuto = (item) => String(item.kind).startsWith("Auto");
+  const holdsUp = items.some(isAuto) && !items.every(isAuto);
+  const template = items.length
+    ? `<p><strong>${escHtml(describeTemplate(items, state.gameState.view.empire.designs))}</strong></p>
+       ${holdsUp ? `<p>The items not marked Auto are built first. On a small colony that can hold up the rest for years.</p>` : ""}
+       <p class="muted">To change it, set up the build queue on any planet and press “Use for new colonies”. It is kept in this browser.</p>
+       <button id="btn-colonies-delete" type="button" class="btn btn-sm">Delete template</button>`
+    : `<p>You have no template yet. Set up the build queue on any planet, then press <strong>Use for new colonies</strong> above the queue. From then on it is offered for each colony you found.</p>
+       <p class="muted">Auto Mine and Auto Factory suit most colonies, because they keep going.</p>`;
+  const rows = colonies
+    .map((p) => {
+      const hab = reports.get(p.id)?.hab_now;
+      const detail = `${formatCompactPop(p.population)} people${hab == null ? "" : ` • ${hab}% habitable`}`;
+      return `<div class="colony-row">
+        ${items.length ? `<label><input type="checkbox" data-colony="${p.id}" checked /><span><strong>${escHtml(p.name)}</strong><span class="muted">${escHtml(detail)}</span></span></label>` : `<span><strong>${escHtml(p.name)}</strong><span class="muted">${escHtml(detail)}</span></span>`}
+        <button type="button" class="btn btn-sm" data-open-colony="${p.id}">Open</button>
+      </div>`;
+    })
+    .join("");
+  body.innerHTML = `${template}${colonies.length ? `<h3>Waiting for a build queue</h3>${rows}` : ""}
+    ${items.length && colonies.length ? `<button id="btn-colonies-apply" type="button" class="btn btn-primary"></button>` : ""}`;
+
+  const picked = () => [...body.querySelectorAll("[data-colony]:checked")].map((el) => Number(el.dataset.colony));
+  const apply = body.querySelector("#btn-colonies-apply");
+  const syncApply = () => {
+    if (!apply) return;
+    const n = picked().length;
+    apply.disabled = n === 0;
+    apply.textContent = n === 1 ? "Use template on 1 colony" : `Use template on ${n} colonies`;
+  };
+  syncApply();
+  body.querySelectorAll("[data-colony]").forEach((el) => el.addEventListener("change", syncApply));
+  apply?.addEventListener("click", () => {
+    const ids = picked();
+    closeModal("modal-colonies");
+    applyColonyTemplate(ids);
+  });
+  body.querySelectorAll("[data-open-colony]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      closeModal("modal-colonies");
+      focusPlanet(Number(btn.dataset.openColony), { openSheetHalf: true });
+    })
+  );
+  body.querySelector("#btn-colonies-delete")?.addEventListener("click", (ev) => {
+    if (!armTwoClickConfirm(ev.currentTarget, "Delete it?")) return;
+    colonyTemplates.save(...colonyTemplateKey(), []);
+    renderHud();
+    renderCurrentInspector();
+    openColoniesModal();
+  });
+  openModal("modal-colonies");
 }
 
 function renderAlertsContainers() {
@@ -725,6 +873,8 @@ function syncToastBottom() {
     if (specVisible && specH > 0) stackH += specH + 10;
     if (beside) stackH = Math.max(stackH, replayH + 10);
     else if (replayVisible && replayH > 0) stackH += replayH + 6 + (specVisible ? 0 : 4);
+    const cardH = document.getElementById("colony-card")?.offsetHeight || 0;
+    if (cardH) stackH += cardH + 4;
     if (pane) {
       pane.style.setProperty("--mob-bottom-stack-h", `${stackH}px`);
     }
@@ -3212,7 +3362,7 @@ function renderHud() {
     closeAlertsPopover();
     if (els.mobAlertsList) els.mobAlertsList.innerHTML = "";
   } else {
-    const alertsDigest = computePreTurnAlerts(gs, state.catalog);
+    const alertsDigest = computePreTurnAlerts(gs, state.catalog, waitingColonies().map((p) => p.id));
     state.lastAlertsDigest = alertsDigest;
     if (els.btnHudAlerts) {
       const nAl = alertsDigest.alerts.length;
@@ -3231,6 +3381,7 @@ function renderHud() {
     }
     renderAlertsContainers();
   }
+  renderColonyCard();
   applyMobileSheetState();
   placeMapToolbar();
 }
@@ -3331,6 +3482,10 @@ function renderCurrentInspector() {
     scannedFleet: state.scannedFleet,
     plotMode: starmap.plotMode,
     queueTemplate: state.queueTemplate,
+    colonyTemplate: colonyTemplateItems(),
+    onSaveColonyTemplate: saveColonyTemplate,
+    onUseColonyTemplate: applyColonyTemplate,
+    onShowColonyTemplate: openColoniesModal,
     isMobileQueue: isPhoneLayout(),
     hidePicker: isPhoneLayout() && !state.pickerOpen,
     mobileQueueX10: isPhoneLayout() && state.mobileQueueX10,
@@ -7129,6 +7284,7 @@ async function boot() {
     if (tb) ro.observe(tb);
     if (els.mobileSpectatorBar) ro.observe(els.mobileSpectatorBar);
     if (els.replayBar) ro.observe(els.replayBar);
+    ro.observe(document.getElementById("colony-card"));
   }
   wireStaticControls();
   applyLoadedGame(null, false, { clearLastGame: false, keepSpectateUrl: true });

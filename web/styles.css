@@ -650,6 +650,80 @@ body {
   stroke-width: 2.4;
 }
 
+/* Offers the saved build queue for colonies that have none yet */
+.colony-card {
+  position: absolute;
+  top: calc(var(--map-toolbar-h, 40px) + 20px);
+  left: 50%;
+  z-index: 7;
+  width: max-content;
+  max-width: min(560px, calc(100% - 24px));
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  transform: translateX(-50%);
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  background: var(--overlay-bg-strong);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+}
+
+.colony-card.hidden {
+  display: none;
+}
+
+#colony-card-title {
+  font-size: calc(16px * var(--fs-scale));
+}
+
+#colony-card-detail {
+  font-size: max(var(--fs-min), calc(13px * var(--fs-scale)));
+}
+
+#colonies-body p,
+#colonies-body h3 {
+  margin: 0;
+}
+
+.colony-template-row {
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.colony-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.colony-row label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1;
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.colony-row span > .muted {
+  display: block;
+}
+
+.colony-row input {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+}
+
+#btn-colonies-apply {
+  margin-top: 14px;
+}
+
 /* Sideways phones pick the report from a list; everywhere else it is a row of buttons */
 .reports-tab-select {
   display: none;
@@ -3275,6 +3349,31 @@ html[data-text-scale="130"] .toast-container {
     display: flex;
   }
 
+  .colony-card {
+    top: auto;
+    bottom: 8px;
+    left: 8px;
+    right: 8px;
+    width: auto;
+    max-width: none;
+    transform: none;
+  }
+
+  .colony-card .btn,
+  .colony-row .btn {
+    min-height: 44px;
+  }
+
+  #colony-card-detail {
+    font-size: calc(15px * var(--fs-scale));
+  }
+
+  /* It waits while the panel, a list or a route has the map */
+  :is(body.mobile-sheet-open, body.mobile-plot-active) .colony-card,
+  .starmap-pane:has(> .map-chooser:not(.hidden)) .colony-card {
+    display: none;
+  }
+
   /* The list takes the place of whatever stands at the foot of the map */
   .starmap-pane:has(> .map-chooser:not(.hidden)) :is(.replay-bar, .mobile-spectator-bar, .past-turn-banner) {
     visibility: hidden;
@@ -3970,7 +4069,9 @@ html[data-text-scale="130"] .toast-container {
 
   body.mobile-plot-active .toast-container,
   body.mobile-spectating .toast-container,
-  body.mobile-replay-active .toast-container {
+  body.mobile-replay-active .toast-container,
+  body.colony-card-open:not(.mobile-sheet-open) .toast-container {
+    bottom: auto !important;
     top: calc(52px + var(--map-toolbar-h, 44px) + 14px) !important;
   }
 
@@ -4654,6 +4755,27 @@ html[data-text-scale="130"] .toast-container {
     left: auto !important;
     right: 8px !important;
     width: min(340px, 48vw);
+  }
+
+  body.colony-card-open:not(.mobile-sheet-open) .toast-container {
+    top: 60px !important;
+    bottom: auto !important;
+  }
+
+  .colony-card {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 12px;
+  }
+
+  .colony-card-text {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .colony-card .row-actions {
+    flex-shrink: 0;
   }
 
   /* Over the map, not over the open panel */

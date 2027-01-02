@@ -2938,7 +2938,8 @@ export function simulateFleetRouteFuel(gameState, fleet, waypoints = null) {
   };
 }
 
-export function computePreTurnAlerts(gameState, catalog = null) {
+/** `newColonyIds`: colonies still without a first build queue, which are reported together. */
+export function computePreTurnAlerts(gameState, catalog = null, newColonyIds = []) {
   const view = gameState?.view;
   if (!view) return { alerts: [], dangerCount: 0, warnCount: 0, infoCount: 0 };
   const alerts = [];
@@ -3020,6 +3021,7 @@ export function computePreTurnAlerts(gameState, catalog = null) {
 
   // Colony checks: overdriven packet -> own world, blocked ship/packet queue, overcrowding, idle
   const idlePlanets = [];
+  const newColonySet = new Set(newColonyIds);
   for (const p of ownedPlanets) {
     const q = effectivePlanetQueue(gameState, p);
     const hasManualSb = q.some((it) => parseQueueKind(it.kind).type === "Starbase");
@@ -3093,7 +3095,7 @@ export function computePreTurnAlerts(gameState, catalog = null) {
         target: { type: "planet", id: p.id },
       });
     }
-    if (isPlanetIdle(gameState, p)) {
+    if (isPlanetIdle(gameState, p) && !newColonySet.has(p.id)) {
       idlePlanets.push(p);
     }
   }
@@ -3122,6 +3124,14 @@ export function computePreTurnAlerts(gameState, catalog = null) {
       label: `${replays.length} Battle Replay${replays.length > 1 ? "s" : ""}`,
       detail: "Current turn 10×10 tactical VCR ready",
       target: { type: "vcr", index: 0 },
+    });
+  }
+  if (newColonyIds.length > 0) {
+    alerts.push({
+      severity: "info",
+      label: newColonyIds.length === 1 ? "New colony" : `${newColonyIds.length} new colonies`,
+      detail: "Nothing to build yet",
+      target: { type: "new_colonies" },
     });
   }
   const showIdleCap = idlePlanets.length > 6 ? 5 : idlePlanets.length;

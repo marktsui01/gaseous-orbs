@@ -57,6 +57,7 @@ import {
   toggleFleetHoldWaypoints,
   zeroCost,
 } from "./api.js";
+import { sameQueue, templateForPlanet, templateItemsFrom } from "./colony_template.js";
 import { empireColor, formatCompactMass, formatCompactPop } from "./starmap.js";
 
 const BATTLE_PRIORITIES = [
@@ -242,6 +243,26 @@ export function renderInspector(container, ctx) {
   if (gameState.spectator) {
     applySpectatorReadOnlyGuard(container);
   }
+}
+
+/** Save this queue for new colonies, or fill an empty one from what was saved. */
+function colonyTemplateRowHtml(ctx, queue, owned) {
+  const { gameState, colonyTemplate = [] } = ctx;
+  if (gameState.spectator) return "";
+  const emp = gameState.view.empire;
+  const saveable = templateItemsFrom(queue, emp?.designs, emp?.race?.prt === "Ar");
+  const isTemplate = saveable.length > 0 && sameQueue(saveable, colonyTemplate);
+  const buttons = [];
+  if (isTemplate) buttons.push(`<span class="muted">Used for new colonies</span>`);
+  else if (saveable.length) {
+    buttons.push(`<button id="btn-colony-template-save" type="button" class="btn btn-sm" title="Offer this queue whenever you found a colony">Use for new colonies</button>`);
+  } else if (!queue.length && templateForPlanet(gameState, colonyTemplate, owned).length) {
+    buttons.push(`<button id="btn-colony-template-use" type="button" class="btn btn-sm btn-primary" title="Fill this queue from your new colony template">Use my template</button>`);
+  }
+  if (colonyTemplate.length) {
+    buttons.push(`<button id="btn-colony-template-show" type="button" class="btn btn-sm">Show template</button>`);
+  }
+  return buttons.length ? `<div class="row-actions colony-template-row">${buttons.join("")}</div>` : "";
 }
 
 function renderPlanetTab(container, ctx, selection) {
@@ -759,6 +780,7 @@ function renderPlanetTab(container, ctx, selection) {
           ${queue.length > 0 ? `<button id="btn-planet-clear-queue" class="btn btn-sm" title="Clear build queue">Clear</button>` : ""}
         </div>
       </div>
+      ${colonyTemplateRowHtml(ctx, queue, owned)}
       <div class="row-actions queue-quick" style="flex-wrap:wrap;">
         <button class="btn btn-sm" data-add-q="Mine:1" ${isArOrbital ? "disabled" : ""} title="Shift+Click for &times;10 (+10)">${x10Active ? "+10 Mines" : "+1 Mine"}</button>
         <button class="btn btn-sm" data-add-q="Mine:5" ${isArOrbital ? "disabled" : ""} title="Shift+Click for &times;10 (+50)">${x10Active ? "+50 Mines" : "+5 Mines"}</button>
@@ -897,6 +919,15 @@ function renderPlanetTab(container, ctx, selection) {
       return;
     }
     commitQueue([]);
+  });
+  container.querySelector("#btn-colony-template-save")?.addEventListener("click", () => {
+    ctx.onSaveColonyTemplate?.(queue);
+  });
+  container.querySelector("#btn-colony-template-use")?.addEventListener("click", () => {
+    ctx.onUseColonyTemplate?.([owned.id]);
+  });
+  container.querySelector("#btn-colony-template-show")?.addEventListener("click", () => {
+    ctx.onShowColonyTemplate?.();
   });
   container.querySelector("#btn-copy-queue")?.addEventListener("click", () => {
     ctx.onCopyQueueTemplate?.(queue);
