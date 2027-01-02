@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 mod legacy;
+mod royale;
 use legacy::Frozen;
 
 const TUNING_SEEDS: u64 = 1_000_000;
@@ -607,6 +608,8 @@ const USAGE: &str = "Usage:
   lab duel <bot> <bot> [--reps N] [--against <bot>]        small and medium map per rep; --against
                                                            plays another bot on the same maps
   lab league [--reps N]                                    every bot against every other
+  lab royale [--games N] [--size medium|large|huge]        all the bots and --experts (default joat)
+             [--experts joat,pp,...]                       on one map, everyone for themselves
 A <bot> can also be a house AI of any race: easy:wm, standard:wm, hard:wm or expert:wm for today's, or
 a frozen one from legacy/manifest.json, such as expert-2026-12:wm.
 Options: --final (seeds kept for the final check), --threads N, --no-expert,
@@ -706,6 +709,17 @@ fn main() {
                 let avg = row.iter().filter(|v| !v.is_nan()).sum::<f64>() / (BOTS.len() - 1) as f64;
                 println!("{:<14}{cells}   avg {avg:.0}", b.name);
             }
+        }
+        Some("royale") => {
+            let experts = flag("--experts").unwrap_or("joat").split(',');
+            let experts: Vec<Prt> = experts.map(|r| parse_stock_prt(r).expect("race")).collect();
+            let size = match flag("--size").unwrap_or("large") {
+                "medium" => UniverseSize::Medium,
+                "large" => UniverseSize::Large,
+                "huge" => UniverseSize::Huge,
+                other => panic!("unknown size '{other}'"),
+            };
+            royale::run(&experts, size, num("--games", 4) as u64, base, threads);
         }
         _ => {
             eprintln!("{USAGE}");

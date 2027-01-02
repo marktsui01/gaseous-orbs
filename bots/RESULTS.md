@@ -292,3 +292,29 @@ same scores before and after on four races.
 
 Expert's fuller lanes also give Wraith more to rob. Robberies a game, over 6 pairs each: 218 to 296 against `He`,
 and 78 to 150 against `Is`. Wraith still wins: 100% and 91.7%.
+
+## Battle royales
+
+All seven bots and some house Experts on one map, everyone for themselves, for 500 years (`lab royale`). Every game
+ran to the end and there were no faults. An even split would be 12.5% of the score with 8 players and 8.3% with 12.
+
+| Player | Medium, 8 players: wins of 16 | Share | Large, 8 players: wins of 24 | Share | Huge, 12 players: wins of 12 | Share |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Wraith | 12 | 32% | 6 | 17% | 3 | 13% |
+| Gatecrasher | 0 | 12% | 4 | 17% | 0 | 9% |
+| Warcaster | 2 | 10% | 7 | 12% | 2 | 7% |
+| Verdant | 0 | 9% | 4 | 15% | 1 | 9% |
+| Tripwire | 1 | 8% | 1 | 10% | 0 | 4% |
+| Magpie | 1 | 7% | 1 | 9% | 0 | 3% |
+| Locust | 0 | 6% | 0 | 7% | 0 | 5% |
+| Expert `Joat` | 0 | 13% | 1 | 13% | 0 | 7% |
+| Expert `Ar` | - | - | - | - | 5 | 14% |
+| Expert `Is` | - | - | - | - | 0 | 12% |
+| Expert `Ca` | - | - | - | - | 1 | 9% |
+| Expert `Pp` | - | - | - | - | 0 | 8% |
+
+- Wraith survived all 52 games, and its share grew every century on every map size.
+- Verdant leads for the first 200 years, then fades: 25% to 15% on large maps.
+- Warcaster is all or nothing. It won the most large games but came 4.8th on average.
+- Raiders swap worlds. Wraith and Magpie each took about 160 planets a game from the other on large maps, many of
+  them the same ones.
